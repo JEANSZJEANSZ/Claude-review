@@ -1,18 +1,15 @@
 import { promises as fsp } from 'node:fs';
 import path from 'node:path';
 import { baselinePath, storageDirFor, toRelPath } from '../shared/paths';
+import { isTextBuffer } from '../core/text';
 import type { BaselineRecord } from '../shared/types';
 
 export function encodeContent(
   buf: Buffer | undefined,
 ): Pick<BaselineRecord, 'existed' | 'isBinary' | 'encoding' | 'content'> {
   if (buf === undefined) return { existed: false, isBinary: false, encoding: 'utf8', content: '' };
-  const hasNul = buf.subarray(0, 8000).includes(0);
-  if (!hasNul) {
-    const text = buf.toString('utf8');
-    if (Buffer.from(text, 'utf8').equals(buf)) {
-      return { existed: true, isBinary: false, encoding: 'utf8', content: text };
-    }
+  if (isTextBuffer(buf)) {
+    return { existed: true, isBinary: false, encoding: 'utf8', content: buf.toString('utf8') };
   }
   return { existed: true, isBinary: true, encoding: 'base64', content: buf.toString('base64') };
 }
