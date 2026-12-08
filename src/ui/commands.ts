@@ -1,9 +1,8 @@
-import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { StaleHunkError } from '../core/apply';
 import { plural } from '../shared/plural';
 import { BaselineUnavailableError, BatchError, ReviewLockedError } from '../store/store';
-import { baselineUri } from './baselineProvider';
+import type { HunkView } from './hunkView';
 import type { PendingRef, StoreSet } from './stores';
 import { parseElement } from './tree';
 
@@ -45,7 +44,7 @@ function resolveTarget(set: StoreSet, arg: unknown): PendingRef | undefined {
   return active && set.find(active);
 }
 
-export function registerCommands(ctx: vscode.ExtensionContext, set: StoreSet, out: vscode.OutputChannel): void {
+export function registerCommands(ctx: vscode.ExtensionContext, set: StoreSet, out: vscode.OutputChannel, view: HunkView): void {
   const guard =
     (fn: (...args: unknown[]) => Promise<void>) =>
     async (...args: unknown[]): Promise<void> => {
@@ -60,6 +59,36 @@ export function registerCommands(ctx: vscode.ExtensionContext, set: StoreSet, ou
     const ref = resolveTarget(set, arg);
     if (!ref) void vscode.window.showInformationMessage('No pending Claude change for this file.');
     return ref;
+  };
+
+  /** Accept/reject one hunk: given as (relPath, hunkId, folderKey) or the hunk at the cursor. */
+  const hunkOp = async (verb: 'accept' | 'reject', args: unknown[]): Promise<void> => {
+    const [relPath, hunkId, folderKey] = args;
+    let ref: PendingRef | undefined;
+    let hunkIdToUse: string | undefined;
+    if (typeof relPath === 'string' && typeof hunkId === 'string') {
+      ref = set.pending().find((p) => p.file.relPath === relPath && (!folderKey || p.folder.uri.toString() === folderKey));
+      hunkIdToUse = hunkId;
+    } else {
+      ref = view.activeRef();
+      hunkIdToUse = ref && view.hunkAtCursor(ref)?.id;
+    }
+    if (!ref || !hunkIdToUse) {
+      void vscode.window.showInformationMessage('No pending Claude hunk here.');
+      return;
+    }
+    if (ref.store.running) {
+      void vscode.window.showWarningMessage(MSG_LOCKED);
+      return;
+    }
+    const hunk = ref.file.hunks.find((h) => h.id === hunkIdToUse);
+    if (verb === 'accept') await ref.store.acceptHunk(ref.file.relPath, hunkIdToUse);
+    else await ref.store.rejectHunk(ref.file.relPath, hunkIdToUse);
+    if (hunk) view.advance(ref, hunk);
+  };
+
+  const step = async (dir: 1 | -1): Promise<void> => {
+    if (!(await view.step(dir))) void vscode.window.showInformationMessage('No pending Claude hunks.');
   };
 
   /** Run one batch op per store; merge failures into one BatchError. */
@@ -128,21 +157,17 @@ export function registerCommands(ctx: vscode.ExtensionContext, set: StoreSet, ou
         await ref.store.rejectFile(ref.file.relPath);
       }),
     ),
-    // M3 version; Task 12 replaces this with the per-hunk view.
     vscode.commands.registerCommand(
       'claudeReview.openFile',
       guard(async (arg) => {
         const ref = target(arg);
-        if (!ref) return;
-        const left = baselineUri(ref.folder, ref.file.relPath);
-        const name = path.posix.basename(ref.file.relPath);
-        if (ref.file.status === 'deleted') {
-          await vscode.commands.executeCommand('vscode.open', left);
-          return;
-        }
-        await vscode.commands.executeCommand('vscode.diff', left, vscode.Uri.file(ref.file.absPath), `${name} (Claude changes)`);
+        if (ref) await view.show(ref);
       }),
     ),
+    vscode.commands.registerCommand('claudeReview.acceptHunk', guard((...a) => hunkOp('accept', a))),
+    vscode.commands.registerCommand('claudeReview.rejectHunk', guard((...a) => hunkOp('reject', a))),
+    vscode.commands.registerCommand('claudeReview.nextHunk', guard(() => step(1))),
+    vscode.commands.registerCommand('claudeReview.prevHunk', guard(() => step(-1))),
     vscode.commands.registerCommand(
       'claudeReview.reveal',
       guard(async () => {

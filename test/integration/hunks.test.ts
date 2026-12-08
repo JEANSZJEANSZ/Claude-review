@@ -1,0 +1,222 @@
+import * as assert from 'assert';
+import * as fs from 'fs';
+import * as path from 'path';
+import * as vscode from 'vscode';
+import { captureBaseline } from '../../src/hook/capture';
+import { writeState } from '../../src/hook/state';
+import { storageDirFor } from '../../src/shared/paths';
+import { retryTransient } from '../../src/shared/retry';
+
+async function testApi(): Promise<any> {
+  const ext = vscode.extensions.getExtension('local.claude-review')!;
+  return (await ext.activate())._test;
+}
+
+const wsDir = () => vscode.workspace.workspaceFolders![0].uri.fsPath;
+const storage = () => storageDirFor(wsDir(), process.env);
+const uri = (rel: string) => vscode.Uri.file(path.join(wsDir(), rel));
+const read = (rel: string) => fs.readFileSync(path.join(wsDir(), rel), 'utf8');
+
+async function waitFor(predicate: () => boolean | Promise<boolean>, timeoutMs = 8000): Promise<void> {
+  const end = Date.now() + timeoutMs;
+  for (;;) {
+    if (await predicate()) return;
+    if (Date.now() > end) throw new Error('waitFor: timed out');
+    await new Promise((r) => setTimeout(r, 50));
+  }
+}
+
+/** Claude Code + hooks: mark running, capture baseline, change the file, clear running. */
+async function simulateClaude(opts: { modify?: string; delete?: string; from?: string; to?: string }): Promise<void> {
+  const rel = (opts.modify ?? opts.delete)!;
+  const abs = path.join(wsDir(), rel);
+  if (opts.from !== undefined) fs.writeFileSync(abs, opts.from);
+  await writeState(storage(), true);
+  try {
+    await captureBaseline(wsDir(), rel, process.env);
+    if (opts.delete) fs.rmSync(abs);
+    else fs.writeFileSync(abs, opts.to ?? '');
+  } finally {
+    await writeState(storage(), false);
+  }
+  const api = await testApi();
+  await waitFor(async () => {
+    for (const s of api.stores.values()) await s.refresh();
+    return [...api.stores.values()].some((s: any) => s.files.some((f: any) => f.relPath === rel));
+  });
+}
+
+async function store(): Promise<any> {
+  return [...(await testApi()).stores.values()][0];
+}
+
+async function hunksOf(rel: string): Promise<any[]> {
+  return (await store()).files.find((f: any) => f.relPath === rel)?.hunks ?? [];
+}
+
+/** Open a document and wait until it shows what is on disk (a cached document may still be stale). */
+async function loadDoc(rel: string): Promise<vscode.TextDocument> {
+  const doc = await vscode.workspace.openTextDocument(uri(rel));
+  await waitFor(() => doc.getText() === read(rel));
+  return doc;
+}
+
+async function openText(rel: string, line = 0): Promise<vscode.TextEditor> {
+  const doc = await loadDoc(rel);
+  const ed = await vscode.window.showTextDocument(doc);
+  ed.selection = new vscode.Selection(line, 0, line, 0);
+  return ed;
+}
+
+suite('hunk review', () => {
+  const w = vscode.window as any;
+
+  setup(async () => {
+    await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+    const baselines = path.join(storage(), 'baselines');
+    for (const name of fs.existsSync(baselines) ? fs.readdirSync(baselines) : []) {
+      await retryTransient(async () => fs.rmSync(path.join(baselines, name), { force: true }));
+    }
+    await writeState(storage(), false);
+    for (const f of ['a.txt', 'b.txt']) fs.writeFileSync(path.join(wsDir(), f), 'original\n');
+    const api = await testApi();
+    for (const s of api.stores.values()) await s.refresh();
+  });
+
+  test('one CodeLens pair per hunk, below the hunk (above at EOF)', async () => {
+    await simulateClaude({ modify: 'a.txt', from: '1\n2\n3\n4\n', to: 'X\n2\n3\nY\n' });
+    await loadDoc('a.txt');
+    const lenses = await vscode.commands.executeCommand<vscode.CodeLens[]>('vscode.executeCodeLensProvider', uri('a.txt'));
+    assert.strictEqual(lenses.length, 2 * 2);
+    assert.deepStrictEqual(
+      lenses.map((l) => l.range.start.line),
+      [1, 1, 3, 3],
+    );
+    assert.deepStrictEqual(
+      lenses.map((l) => l.command?.title),
+      ['$(check) Accept', '$(close) Reject', '$(check) Accept', '$(close) Reject'],
+    );
+  });
+
+  test('hover on a changed line offers trusted Accept/Reject links', async () => {
+    await simulateClaude({ modify: 'a.txt', from: '1\n2\n', to: 'X\n2\n' });
+    await loadDoc('a.txt');
+    const hovers = await vscode.commands.executeCommand<vscode.Hover[]>('vscode.executeHoverProvider', uri('a.txt'), new vscode.Position(0, 0));
+    const text = hovers.flatMap((h) => h.contents).map((c) => (c as vscode.MarkdownString).value).join('\n');
+    assert.ok(text.includes('command:claudeReview.acceptHunk?'), text);
+    assert.ok(text.includes('command:claudeReview.rejectHunk?'), text);
+  });
+
+  test('rejectHunk at cursor restores only that hunk', async () => {
+    await simulateClaude({ modify: 'a.txt', from: '1\n2\n3\n4\n', to: 'X\n2\n3\nY\n' });
+    await openText('a.txt', 0);
+    await vscode.commands.executeCommand('claudeReview.rejectHunk');
+    assert.strictEqual(read('a.txt'), '1\n2\n3\nY\n');
+    assert.strictEqual((await hunksOf('a.txt')).length, 1);
+  });
+
+  test('acceptHunk then nextHunk moves cursor to remaining hunk', async () => {
+    await simulateClaude({ modify: 'a.txt', from: '1\n2\n3\n4\n', to: 'X\n2\n3\nY\n' });
+    await vscode.commands.executeCommand('claudeReview.openFile', 'a.txt');
+    await waitFor(() => vscode.window.activeTextEditor?.document.uri.scheme === 'file');
+    const ed = vscode.window.activeTextEditor!;
+    ed.selection = new vscode.Selection(0, 0, 0, 0);
+    await vscode.commands.executeCommand('claudeReview.acceptHunk');
+    assert.strictEqual((await hunksOf('a.txt')).length, 1);
+    assert.strictEqual(read('a.txt'), 'X\n2\n3\nY\n');
+    await waitFor(() => vscode.window.activeTextEditor?.selection.active.line === 3);
+    ed.selection = new vscode.Selection(0, 0, 0, 0);
+    await vscode.commands.executeCommand('claudeReview.nextHunk');
+    assert.strictEqual(vscode.window.activeTextEditor?.selection.active.line, 3);
+  });
+
+  test('nextHunk past the last hunk jumps to the first hunk of the next pending file', async () => {
+    await simulateClaude({ modify: 'a.txt', from: '1\n2\n', to: 'X\n2\n' });
+    await simulateClaude({ modify: 'b.txt', from: '1\n2\n', to: '1\nY\n' });
+    await openText('a.txt', 0);
+    await vscode.commands.executeCommand('claudeReview.nextHunk');
+    await waitFor(() => vscode.window.activeTextEditor?.document.uri.fsPath === uri('b.txt').fsPath);
+    await waitFor(() => vscode.window.activeTextEditor?.selection.active.line === 1);
+  });
+
+  test('reject on dirty buffer uses buffer text and keeps user edit elsewhere', async () => {
+    await simulateClaude({ modify: 'a.txt', from: '1\n2\n3\n4\n', to: 'X\n2\n3\nY\n' });
+    const ed = await openText('a.txt', 0);
+    await waitFor(() => ed.document.getText().replace(/\r\n/g, '\n') === 'X\n2\n3\nY\n');
+    const edit = new vscode.WorkspaceEdit();
+    edit.insert(ed.document.uri, ed.document.positionAt(ed.document.getText().length), 'user\n');
+    assert.ok(await vscode.workspace.applyEdit(edit));
+    await vscode.commands.executeCommand('claudeReview.rejectHunk');
+    assert.strictEqual(read('a.txt'), '1\n2\n3\nY\nuser\n');
+  });
+
+  test('Ctrl+Z after reject restores Claude version', async () => {
+    await simulateClaude({ modify: 'a.txt', from: '1\n2\n', to: 'X\n2\n' });
+    const ed = await openText('a.txt', 0);
+    await vscode.commands.executeCommand('claudeReview.rejectHunk');
+    assert.strictEqual(read('a.txt'), '1\n2\n');
+    await vscode.commands.executeCommand('undo');
+    assert.strictEqual(ed.document.getText().replace(/\r\n/g, '\n'), 'X\n2\n');
+    await vscode.commands.executeCommand('workbench.action.files.revert');
+  });
+
+  test('hunk commands are no-ops with a warning while running', async () => {
+    await simulateClaude({ modify: 'a.txt', from: '1\n2\n', to: 'X\n2\n' });
+    const [hunk] = await hunksOf('a.txt');
+    await writeState(storage(), true);
+    const s = await store();
+    await waitFor(async () => (await s.refresh(), s.running));
+    const orig = w.showWarningMessage;
+    const warnings: string[] = [];
+    w.showWarningMessage = async (m: string) => void warnings.push(m);
+    try {
+      await vscode.commands.executeCommand('claudeReview.rejectHunk', 'a.txt', hunk.id);
+      await vscode.commands.executeCommand('claudeReview.acceptHunk', 'a.txt', hunk.id);
+      await loadDoc('a.txt');
+      const lenses = await vscode.commands.executeCommand<vscode.CodeLens[]>('vscode.executeCodeLensProvider', uri('a.txt'));
+      assert.strictEqual(lenses.length, 0);
+    } finally {
+      w.showWarningMessage = orig;
+      await writeState(storage(), false);
+    }
+    assert.strictEqual(warnings.length, 2);
+    assert.strictEqual(read('a.txt'), 'X\n2\n');
+    assert.strictEqual((await hunksOf('a.txt')).length, 1);
+  });
+
+  test('resolving the last hunk closes the review tab and opens the file normally', async () => {
+    await simulateClaude({ modify: 'a.txt', from: '1\n2\n', to: 'X\n2\n' });
+    await vscode.commands.executeCommand('claudeReview.openFile', 'a.txt');
+    const isReviewTab = (t: vscode.Tab) => t.input instanceof vscode.TabInputTextDiff && t.input.original.scheme === 'claude-review';
+    const reviewTabs = () => vscode.window.tabGroups.all.flatMap((g) => g.tabs).filter(isReviewTab);
+    await waitFor(() => reviewTabs().length === 1);
+    await vscode.commands.executeCommand('claudeReview.acceptFile', 'a.txt');
+    await waitFor(() => reviewTabs().length === 0);
+    await waitFor(() => {
+      const ed = vscode.window.activeTextEditor;
+      return ed?.document.uri.fsPath === uri('a.txt').fsPath && vscode.window.tabGroups.activeTabGroup.activeTab?.input instanceof vscode.TabInputText;
+    });
+  });
+
+  test('inline diff settings are applied while a review tab is open and restored after', async () => {
+    const cfg = () => vscode.workspace.getConfiguration();
+    const before = [cfg().inspect('diffEditor.renderSideBySide')?.globalValue, cfg().inspect('diffEditor.codeLens')?.globalValue];
+    await simulateClaude({ modify: 'a.txt', from: '1\n2\n', to: 'X\n2\n' });
+    await vscode.commands.executeCommand('claudeReview.openFile', 'a.txt');
+    await waitFor(() => cfg().get('diffEditor.renderSideBySide') === false && cfg().get('diffEditor.codeLens') === true);
+    await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+    await waitFor(() => cfg().inspect('diffEditor.renderSideBySide')?.globalValue === before[0]);
+    await waitFor(() => cfg().inspect('diffEditor.codeLens')?.globalValue === before[1]);
+  });
+
+  test('deleted file: diff against an empty doc with Restore / Delete lenses', async () => {
+    await simulateClaude({ delete: 'a.txt', from: 'keep me\n' });
+    await vscode.commands.executeCommand('claudeReview.openFile', 'a.txt');
+    await waitFor(() => vscode.window.visibleTextEditors.some((e) => e.document.uri.fragment === 'empty'));
+    const empty = vscode.window.visibleTextEditors.find((e) => e.document.uri.fragment === 'empty')!;
+    const lenses = await vscode.commands.executeCommand<vscode.CodeLens[]>('vscode.executeCodeLensProvider', empty.document.uri);
+    assert.deepStrictEqual(lenses.map((l) => l.command?.title), ['Restore (Reject)', 'Delete (Accept)']);
+    await vscode.commands.executeCommand('claudeReview.rejectFile', empty.document.uri);
+    assert.strictEqual(read('a.txt'), 'keep me\n');
+  });
+});

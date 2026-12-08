@@ -4,8 +4,10 @@ import * as vscode from 'vscode';
 import { registerInstaller } from './install/installer';
 import { isEnabled, parseSettings } from './install/settings';
 import { BASELINE_SCHEME, BaselineContentProvider } from './ui/baselineProvider';
+import { HunkCodeLensProvider, HunkHoverProvider } from './ui/codeLens';
 import { registerCommands } from './ui/commands';
 import { ReviewDecorationProvider } from './ui/fileDecorations';
+import { HunkView } from './ui/hunkView';
 import { ReviewStatusBar } from './ui/statusBar';
 import { StoreSet } from './ui/stores';
 import { ReviewTreeProvider } from './ui/tree';
@@ -54,6 +56,8 @@ export function activate(ctx: vscode.ExtensionContext) {
     const decorations = new ReviewDecorationProvider(stores);
     const statusBar = new ReviewStatusBar(stores);
     const baselines = new BaselineContentProvider(stores);
+    const lenses = new HunkCodeLensProvider(stores);
+    const hunkView = new HunkView(ctx, stores);
     const setContext = () => {
       void vscode.commands.executeCommand('setContext', 'claudeReview.hasPending', stores.pending().length > 0);
       void vscode.commands.executeCommand('setContext', 'claudeReview.running', stores.running);
@@ -64,13 +68,17 @@ export function activate(ctx: vscode.ExtensionContext) {
       decorations,
       statusBar,
       baselines,
+      lenses,
+      hunkView,
       stores.onDidChange(setContext),
       vscode.window.registerTreeDataProvider('claudeReview.files', tree),
       vscode.window.registerFileDecorationProvider(decorations),
       vscode.workspace.registerTextDocumentContentProvider(BASELINE_SCHEME, baselines),
+      vscode.languages.registerCodeLensProvider([{ scheme: 'file' }, { scheme: BASELINE_SCHEME }], lenses),
+      vscode.languages.registerHoverProvider({ scheme: 'file' }, new HunkHoverProvider(stores)),
     );
     setContext();
-    registerCommands(ctx, stores, out);
+    registerCommands(ctx, stores, out, hunkView);
     trackEnabled(ctx);
     // Test-only API.
     return { _test: { stores: stores.stores, tree, decorations, statusBar } };

@@ -1,10 +1,11 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import { storageDirFor, toRelPath } from '../shared/paths';
+import { projectId, storageDirFor, toRelPath } from '../shared/paths';
 import type { PendingFile } from '../shared/types';
 import type { CurrentFileIO } from '../store/io';
 import { ReviewStore } from '../store/store';
+import { BASELINE_SCHEME } from './baselineProvider';
 
 const DEBOUNCE_MS = 150;
 
@@ -72,15 +73,21 @@ export class StoreSet implements vscode.Disposable {
     return [...this.entries.values()].some((e) => e.store.running);
   }
 
-  /** Pending entry for a file URI, if any. */
+  /** Pending entry for a `file:` URI or a `claude-review:` (baseline / empty) URI, if any. */
   find(uri: vscode.Uri): PendingRef | undefined {
-    if (uri.scheme !== 'file') return undefined;
-    const folder = vscode.workspace.getWorkspaceFolder(uri);
+    let folder: vscode.WorkspaceFolder | undefined;
+    let rel: string | undefined;
+    if (uri.scheme === 'file') {
+      folder = vscode.workspace.getWorkspaceFolder(uri);
+      const e = folder && this.entries.get(folder.uri.toString());
+      rel = e && toRelPath(e.folder.uri.fsPath, uri.fsPath);
+    } else if (uri.scheme === BASELINE_SCHEME) {
+      folder = this.folders().find((f) => projectId(f.uri.fsPath) === uri.query);
+      rel = uri.path.replace(/^\//, '');
+    }
     const e = folder && this.entries.get(folder.uri.toString());
-    if (!e) return undefined;
-    const rel = toRelPath(e.folder.uri.fsPath, uri.fsPath);
-    const file = rel === undefined ? undefined : this.lookup(e.store, rel);
-    return file && { folder: e.folder, store: e.store, file };
+    const file = e && rel !== undefined ? this.lookup(e.store, rel) : undefined;
+    return e && file && { folder: e.folder, store: e.store, file };
   }
 
   refreshAll(): Promise<void> {

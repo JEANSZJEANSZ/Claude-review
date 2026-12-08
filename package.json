@@ -77,6 +77,30 @@
         "command": "claudeReview.reveal",
         "title": "Show Changes",
         "category": "Claude Review"
+      },
+      {
+        "command": "claudeReview.acceptHunk",
+        "title": "Accept Hunk",
+        "category": "Claude Review",
+        "icon": "$(check)"
+      },
+      {
+        "command": "claudeReview.rejectHunk",
+        "title": "Reject Hunk",
+        "category": "Claude Review",
+        "icon": "$(close)"
+      },
+      {
+        "command": "claudeReview.nextHunk",
+        "title": "Next Hunk",
+        "category": "Claude Review",
+        "icon": "$(arrow-down)"
+      },
+      {
+        "command": "claudeReview.prevHunk",
+        "title": "Previous Hunk",
+        "category": "Claude Review",
+        "icon": "$(arrow-up)"
       }
     ],
     "viewsContainers": {
@@ -153,8 +177,78 @@
         {
           "command": "claudeReview.rejectAll",
           "when": "claudeReview.hasPending && !claudeReview.running"
+        },
+        {
+          "command": "claudeReview.acceptHunk",
+          "when": "claudeReview.fileHasHunks && !claudeReview.running"
+        },
+        {
+          "command": "claudeReview.rejectHunk",
+          "when": "claudeReview.fileHasHunks && !claudeReview.running"
+        },
+        {
+          "command": "claudeReview.nextHunk",
+          "when": "claudeReview.fileHasHunks && !claudeReview.running"
+        },
+        {
+          "command": "claudeReview.prevHunk",
+          "when": "claudeReview.fileHasHunks && !claudeReview.running"
+        }
+      ],
+      "editor/title": [
+        {
+          "command": "claudeReview.acceptFile",
+          "when": "claudeReview.fileHasHunks && !claudeReview.running",
+          "group": "navigation@1"
+        },
+        {
+          "command": "claudeReview.rejectFile",
+          "when": "claudeReview.fileHasHunks && !claudeReview.running",
+          "group": "navigation@2"
+        },
+        {
+          "command": "claudeReview.prevHunk",
+          "when": "claudeReview.fileHasHunks && !claudeReview.running",
+          "group": "navigation@3"
+        },
+        {
+          "command": "claudeReview.nextHunk",
+          "when": "claudeReview.fileHasHunks && !claudeReview.running",
+          "group": "navigation@4"
         }
       ]
-    }
+    },
+    "keybindings": [
+      {
+        "command": "claudeReview.acceptHunk",
+        "key": "ctrl+alt+y",
+        "when": "claudeReview.fileHasHunks && !claudeReview.running"
+      },
+      {
+        "command": "claudeReview.rejectHunk",
+        "key": "ctrl+alt+n",
+        "when": "claudeReview.fileHasHunks && !claudeReview.running"
+      },
+      {
+        "command": "claudeReview.acceptFile",
+        "key": "ctrl+alt+shift+y",
+        "when": "claudeReview.fileHasHunks && !claudeReview.running"
+      },
+      {
+        "command": "claudeReview.rejectFile",
+        "key": "ctrl+alt+shift+n",
+        "when": "claudeReview.fileHasHunks && !claudeReview.running"
+      },
+      {
+        "command": "claudeReview.nextHunk",
+        "key": "alt+f5",
+        "when": "claudeReview.fileHasHunks && !claudeReview.running"
+      },
+      {
+        "command": "claudeReview.prevHunk",
+        "key": "shift+alt+f5",
+        "when": "claudeReview.fileHasHunks && !claudeReview.running"
+      }
+    ]
   }
 }

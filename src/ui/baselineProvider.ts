@@ -9,6 +9,13 @@ export function baselineUri(folder: vscode.WorkspaceFolder, relPath: string): vs
   return vscode.Uri.from({ scheme: BASELINE_SCHEME, path: `/${relPath}`, query: projectId(folder.uri.fsPath) });
 }
 
+/** Same path as the baseline but served empty: the right side of a deleted file's diff. */
+export function emptyUri(folder: vscode.WorkspaceFolder, relPath: string): vscode.Uri {
+  return baselineUri(folder, relPath).with({ fragment: EMPTY_FRAGMENT });
+}
+
+export const EMPTY_FRAGMENT = 'empty';
+
 export class BaselineContentProvider implements vscode.TextDocumentContentProvider, vscode.Disposable {
   private readonly emitter = new vscode.EventEmitter<vscode.Uri>();
   readonly onDidChange = this.emitter.event;
@@ -23,6 +30,7 @@ export class BaselineContentProvider implements vscode.TextDocumentContentProvid
   }
 
   provideTextDocumentContent(uri: vscode.Uri): string {
+    if (uri.fragment === EMPTY_FRAGMENT) return '';
     const relPath = uri.path.replace(/^\//, '');
     const folder = this.set.folders().find((f) => projectId(f.uri.fsPath) === uri.query);
     const store = folder && this.set.storeFor(folder);
