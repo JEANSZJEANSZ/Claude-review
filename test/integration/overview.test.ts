@@ -122,8 +122,11 @@ suite('review overview tab', () => {
   });
 
   test('open message opens the inline diff beside', async () => {
+    await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(path.join(wsDir(), 'a.txt')), vscode.ViewColumn.One);
     await simulateClaude({ modify: 'a.txt' });
     await waitFor(() => overviewTabs().length === 1);
+    assert.strictEqual(vscode.window.tabGroups.all.length, 2, 'editor group plus overview group');
+    const groupsBefore = vscode.window.tabGroups.all.length;
     const overviewGroup = vscode.window.tabGroups.all.find((g) => g.tabs.some((t) => t.label === 'Claude Review'))!;
     (await testApi()).overview.post({ type: 'open', folderKey: folderKey(), relPath: 'a.txt' });
     const diffTab = () =>
@@ -132,6 +135,7 @@ suite('review overview tab', () => {
         .find(({ t }) => t.input instanceof vscode.TabInputTextDiff && t.input.original.scheme === 'claude-review');
     await waitFor(() => !!diffTab());
     assert.notStrictEqual(diffTab()!.g.viewColumn, overviewGroup.viewColumn);
+    assert.strictEqual(vscode.window.tabGroups.all.length, groupsBefore, 'no extra group created');
   });
 
   test('accept message accepts the file', async () => {
@@ -248,6 +252,8 @@ suite('review overview tab', () => {
   test('auto-open keeps focus where it was; the command takes focus', async () => {
     // The API cannot tell which of two editors in one group has keyboard focus, so assert the
     // preserveFocus option the panel is created with (visible tab, focus left alone).
+    const doc = await vscode.workspace.openTextDocument(path.join(wsDir(), 'a.txt'));
+    await vscode.window.showTextDocument(doc, vscode.ViewColumn.One);
     const w2 = vscode.window as any;
     const orig = w2.createWebviewPanel;
     const seen: boolean[] = [];
@@ -259,7 +265,11 @@ suite('review overview tab', () => {
       await simulateClaude({ modify: 'a.txt' });
       await waitFor(() => overviewTabs().length === 1);
       assert.deepStrictEqual(seen, [true]);
-      assert.strictEqual(overviewTabs()[0].group.activeTab?.label, 'Claude Review', 'visible');
+      assert.ok(
+        vscode.window.visibleTextEditors.some((e) => e.document.uri.fsPath === doc.uri.fsPath),
+        'the user text editor stays visible',
+      );
+      assert.notStrictEqual(overviewTabs()[0].group.viewColumn, vscode.window.activeTextEditor?.viewColumn);
       await closeOverview();
       await vscode.commands.executeCommand('claudeReview.openOverview');
       await waitFor(() => overviewTabs().length === 1);

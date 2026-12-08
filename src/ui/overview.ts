@@ -28,15 +28,18 @@ export class OverviewPanel implements vscode.Disposable {
     return this.panel !== undefined;
   }
 
-  /** Open the tab, or reveal and refresh it when already open. */
-  show(preserveFocus = false): void {
+  /**
+   * Open the tab, or reveal and refresh it when already open. `background` (auto-open on Stop) opens it beside
+   * the user's editor without taking focus; otherwise it opens in the active group with focus.
+   */
+  show(background = false): void {
     if (this.panel) {
-      this.panel.reveal(undefined, preserveFocus);
+      this.panel.reveal(undefined, background);
     } else {
       const panel = vscode.window.createWebviewPanel(
         'claudeReview.overview',
         'Claude Review',
-        { viewColumn: vscode.ViewColumn.Active, preserveFocus },
+        { viewColumn: background ? vscode.ViewColumn.Beside : vscode.ViewColumn.Active, preserveFocus: background },
         { enableScripts: true },
       );
       this.panel = panel;
@@ -63,8 +66,15 @@ export class OverviewPanel implements vscode.Disposable {
     }
     if (typeof m.folderKey !== 'string' || typeof m.relPath !== 'string') return;
     const arg = { relPath: m.relPath, folderKey: m.folderKey };
-    if (m.type === 'open') void vscode.commands.executeCommand(command, { ...arg, viewColumn: vscode.ViewColumn.Beside });
+    if (m.type === 'open') void vscode.commands.executeCommand(command, { ...arg, viewColumn: this.diffColumn() });
     else void vscode.commands.executeCommand(command, arg);
+  }
+
+  /** Group for the inline diff: the first visible group other than the overview's, else a new one beside. */
+  private diffColumn(): vscode.ViewColumn {
+    const mine = this.panel?.viewColumn;
+    const other = vscode.window.tabGroups.all.find((g) => g.viewColumn !== mine);
+    return other?.viewColumn ?? vscode.ViewColumn.Beside;
   }
 
   dispose(): void {
