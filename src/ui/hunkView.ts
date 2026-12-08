@@ -63,16 +63,17 @@ export class HunkView implements vscode.Disposable {
     return uri && this.set.find(uri);
   }
 
-  /** The hunk containing the cursor, else the nearest one below it, else the last one. */
+  /** The hunk containing the cursor, else the nearest one below it; undefined when there is none. */
   hunkAtCursor(ref: PendingRef): Hunk | undefined {
     const hunks = ref.file.hunks;
+    // A deleted file has no `file:` editor and a single hunk (the whole file).
+    if (ref.file.status === 'deleted') return hunks[0];
     const editor = this.fileEditor(ref);
-    if (!editor || hunks.length === 0) return hunks[0];
+    if (!editor) return undefined;
     const line = editor.selection.active.line;
     return (
       hunks.find((h) => line >= h.curStart && line < h.curStart + Math.max(h.curLines.length, 1)) ??
-      hunks.find((h) => h.curStart > line) ??
-      hunks[hunks.length - 1]
+      hunks.find((h) => h.curStart > line)
     );
   }
 

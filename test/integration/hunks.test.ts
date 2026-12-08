@@ -115,6 +115,42 @@ suite('hunk review', () => {
     assert.strictEqual((await hunksOf('a.txt')).length, 1);
   });
 
+  test('no-arg rejectHunk with the cursor below the last hunk does nothing', async () => {
+    await simulateClaude({ modify: 'a.txt', from: '1\n2\n3\n', to: 'X\n2\n3\n' });
+    await openText('a.txt', 2);
+    const orig = w.showInformationMessage;
+    const infos: string[] = [];
+    w.showInformationMessage = async (m: string) => void infos.push(m);
+    try {
+      await vscode.commands.executeCommand('claudeReview.rejectHunk');
+    } finally {
+      w.showInformationMessage = orig;
+    }
+    assert.deepStrictEqual(infos, ['No pending Claude hunk here.']);
+    assert.strictEqual(read('a.txt'), 'X\n2\n3\n');
+  });
+
+  test('rejectHunk with a stale hunk id changes nothing and shows the stale message', async () => {
+    await simulateClaude({ modify: 'a.txt', from: '1\n2\n', to: 'X\n2\n' });
+    const ed = await openText('a.txt', 0);
+    const [hunk] = await hunksOf('a.txt');
+    const edit = new vscode.WorkspaceEdit();
+    edit.replace(ed.document.uri, new vscode.Range(0, 0, 0, 1), 'Z');
+    assert.ok(await vscode.workspace.applyEdit(edit));
+    const orig = w.showErrorMessage;
+    const errors: string[] = [];
+    w.showErrorMessage = async (m: string) => void errors.push(m);
+    try {
+      await vscode.commands.executeCommand('claudeReview.rejectHunk', 'a.txt', hunk.id);
+    } finally {
+      w.showErrorMessage = orig;
+    }
+    assert.deepStrictEqual(errors, ['The file changed since this view was computed. Review refreshed; try again.']);
+    assert.strictEqual(read('a.txt'), 'X\n2\n');
+    assert.strictEqual(ed.document.getText().replace(/\r\n/g, '\n'), 'Z\n2\n');
+    await vscode.commands.executeCommand('workbench.action.files.revert');
+  });
+
   test('acceptHunk then nextHunk moves cursor to remaining hunk', async () => {
     await simulateClaude({ modify: 'a.txt', from: '1\n2\n3\n4\n', to: 'X\n2\n3\nY\n' });
     await vscode.commands.executeCommand('claudeReview.openFile', 'a.txt');
