@@ -175,6 +175,10 @@
       ],
       "commandPalette": [
         {
+          "command": "claudeReview.unlock",
+          "when": "claudeReview.stale"
+        },
+        {
           "command": "claudeReview.acceptFile",
           "when": "false"
         },

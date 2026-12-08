@@ -49,6 +49,7 @@ export class Lifecycle implements vscode.Disposable {
     const stale = this.set.running && this.now() - this.lastActivity > STALE_MS;
     if (stale === this.stale) return;
     this.stale = stale;
+    void vscode.commands.executeCommand('setContext', 'claudeReview.stale', stale);
     this.statusBar.setStale(stale);
   }
 
@@ -74,12 +75,16 @@ export class Lifecycle implements vscode.Disposable {
   }
 
   private async unlock(): Promise<void> {
+    this.check();
+    if (!this.stale) return;
     const ok = await vscode.window.showWarningMessage(
       'Claude has been running for over 30 minutes without activity; it may have crashed. Unlock the review?',
       { modal: true },
       'Unlock',
     );
-    if (ok !== 'Unlock') return;
+    // Activity or a new turn may have happened while the modal was open.
+    this.check();
+    if (ok !== 'Unlock' || !this.stale) return;
     try {
       for (const folder of this.set.folders()) {
         if (this.set.storeFor(folder)?.running) await writeState(storageDirFor(folder.uri.fsPath, process.env), false);

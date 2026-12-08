@@ -144,4 +144,39 @@ suite('turn lifecycle', () => {
     };
     await waitFor(() => modifiedText() === 'second edit while running\n', 1500);
   });
+
+  test('unlock when not stale does nothing', async () => {
+    const api = await testApi();
+    await writeState(storage(), true);
+    await allRunning(true);
+    let prompts = 0;
+    w.showWarningMessage = async () => {
+      prompts++;
+      return 'Unlock';
+    };
+    await vscode.commands.executeCommand('claudeReview.unlock');
+    assert.strictEqual(prompts, 0);
+    assert.ok([...api.stores.values()].every((s: any) => s.running));
+  });
+
+  test('activity while the unlock modal is open keeps the lock', async () => {
+    const api = await testApi();
+    let clock = Date.now();
+    api.lifecycle.setNow(() => clock);
+    await writeState(storage(), true);
+    await allRunning(true);
+    clock += 31 * 60_000;
+    api.lifecycle.check();
+    assert.strictEqual(api.statusBar.text, 'Claude Review: locked (stale)');
+    w.showWarningMessage = async () => {
+      // Claude wakes up and records a new baseline while the modal is showing.
+      await captureBaseline(wsDir(), 'a.txt', process.env);
+      fs.writeFileSync(path.join(wsDir(), 'a.txt'), 'late edit\n');
+      await waitFor(() => [...api.stores.values()].some((s: any) => s.files.length === 1));
+      return 'Unlock';
+    };
+    await vscode.commands.executeCommand('claudeReview.unlock');
+    assert.ok([...api.stores.values()].every((s: any) => s.running));
+    assert.ok(api.statusBar.text.includes('editing'), api.statusBar.text);
+  });
 });
