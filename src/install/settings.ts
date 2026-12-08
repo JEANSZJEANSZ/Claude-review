@@ -17,31 +17,49 @@ export function hookCommand(hookJsPath: string, event: HookEvent): string {
   return `node "${hookJsPath.replaceAll('\\', '/')}" ${MARKER} ${event}`;
 }
 
+const MARKER_RE = /(^|\s)--claude-review(\s|$)/;
+
 function isOurs(h: any): boolean {
-  return !!h && typeof h.command === 'string' && h.command.includes(MARKER);
+  return !!h && typeof h.command === 'string' && MARKER_RE.test(h.command);
 }
 
-/** Deep copy with our hook objects, empty groups, empty event arrays, empty hooks key removed. */
+/**
+ * Deep copy with our hook objects removed. A matcher group, event array or `hooks`
+ * object is dropped only when it became empty because we removed entries from it.
+ */
 function strip(settings: Json): Json {
   const out: Json = JSON.parse(JSON.stringify(settings));
+  if (out.hooks === undefined) return out;
   const hooks = out.hooks;
-  if (!hooks || typeof hooks !== 'object' || Array.isArray(hooks)) return out;
+  if (!hooks || typeof hooks !== 'object' || Array.isArray(hooks)) {
+    throw new SettingsParseError('"hooks" in settings.local.json must be an object');
+  }
+  let removedAny = false;
   for (const ev of Object.keys(hooks)) {
     const groups = hooks[ev];
-    if (!Array.isArray(groups)) continue;
+    if (!Array.isArray(groups)) {
+      throw new SettingsParseError(`"hooks.${ev}" in settings.local.json must be an array`);
+    }
+    let removedInEvent = false;
     const kept: any[] = [];
     for (const g of groups) {
       if (g && Array.isArray(g.hooks)) {
         const had = g.hooks.length;
         g.hooks = g.hooks.filter((h: any) => !isOurs(h));
-        if (g.hooks.length === 0 && had > 0) continue;
+        if (g.hooks.length < had) {
+          removedInEvent = true;
+          if (g.hooks.length === 0) continue;
+        }
       }
       kept.push(g);
     }
-    if (kept.length === 0) delete hooks[ev];
-    else hooks[ev] = kept;
+    if (removedInEvent) {
+      removedAny = true;
+      if (kept.length === 0) delete hooks[ev];
+      else hooks[ev] = kept;
+    }
   }
-  if (Object.keys(hooks).length === 0) delete out.hooks;
+  if (removedAny && Object.keys(hooks).length === 0) delete out.hooks;
   return out;
 }
 
@@ -51,12 +69,12 @@ export function removeHooks(settings: object): object {
 
 export function mergeHooks(settings: object, hookJsPath: string): object {
   const out = strip(settings as Json);
-  if (!out.hooks || typeof out.hooks !== 'object' || Array.isArray(out.hooks)) out.hooks = {};
+  if (out.hooks === undefined) out.hooks = {};
   for (const ev of EVENTS) {
     const group: Json = {};
     if (ev === 'PreToolUse') group.matcher = PRE_TOOL_MATCHER;
     group.hooks = [{ type: 'command', command: hookCommand(hookJsPath, ev) }];
-    if (!Array.isArray(out.hooks[ev])) out.hooks[ev] = [];
+    if (out.hooks[ev] === undefined) out.hooks[ev] = [];
     out.hooks[ev].push(group);
   }
   return out;

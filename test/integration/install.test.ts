@@ -1,5 +1,6 @@
 import * as assert from 'assert';
 import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 import * as vscode from 'vscode';
 
@@ -9,6 +10,8 @@ suite('install', () => {
     await ext.activate();
     const folder = vscode.workspace.workspaceFolders![0];
     const file = path.join(folder.uri.fsPath, '.claude', 'settings.local.json');
+    const real = (p: string) => fs.realpathSync(p).toLowerCase();
+    assert.ok(real(folder.uri.fsPath).startsWith(real(os.tmpdir())), 'workspace must be under tmpdir');
     fs.rmSync(path.dirname(file), { recursive: true, force: true });
 
     const w = vscode.window as any;
@@ -30,6 +33,34 @@ suite('install', () => {
       assert.deepStrictEqual(JSON.parse(after), {});
     } finally {
       w.showInformationMessage = orig;
+    }
+  });
+
+  test('malformed JSON untouched; disable without entries is a no-op', async () => {
+    const folder = vscode.workspace.workspaceFolders![0];
+    const file = path.join(folder.uri.fsPath, '.claude', 'settings.local.json');
+    const real = (p: string) => fs.realpathSync(p).toLowerCase();
+    assert.ok(real(folder.uri.fsPath).startsWith(real(os.tmpdir())), 'workspace must be under tmpdir');
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const w = vscode.window as any;
+    const origInfo = w.showInformationMessage;
+    const origErr = w.showErrorMessage;
+    const errors: string[] = [];
+    w.showInformationMessage = async (_m: string, opts: any) => (opts && opts.modal ? 'Write' : undefined);
+    w.showErrorMessage = async (m: string) => { errors.push(m); return undefined; };
+    try {
+      fs.writeFileSync(file, '{ // x');
+      await vscode.commands.executeCommand('claudeReview.enable');
+      assert.strictEqual(fs.readFileSync(file, 'utf8'), '{ // x');
+      assert.strictEqual(errors.length, 1);
+
+      const odd = '{\n\t"model":   "opus"\n}';
+      fs.writeFileSync(file, odd);
+      await vscode.commands.executeCommand('claudeReview.disable');
+      assert.strictEqual(fs.readFileSync(file, 'utf8'), odd);
+    } finally {
+      w.showInformationMessage = origInfo;
+      w.showErrorMessage = origErr;
     }
   });
 });

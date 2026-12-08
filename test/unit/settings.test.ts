@@ -62,4 +62,39 @@ describe('settings', () => {
     const merged = deepFreeze(mergeHooks(user, P));
     expect(() => removeHooks(merged)).not.toThrow();
   });
+
+  test('user empty containers survive merge and remove of nothing', () => {
+    expect(removeHooks({ hooks: {} })).toEqual({ hooks: {} });
+    expect(removeHooks({ hooks: { Stop: [] } })).toEqual({ hooks: { Stop: [] } });
+    expect(removeHooks({ hooks: { Stop: [{ hooks: [] }] } })).toEqual({ hooks: { Stop: [{ hooks: [] }] } });
+    const m = mergeHooks({ hooks: { Notification: [] } }, P) as any;
+    expect(m.hooks.Notification).toEqual([]);
+    expect((removeHooks(m) as any).hooks.Notification).toEqual([]);
+  });
+  test('marker must be a whole argument', () => {
+    const user = { hooks: { Stop: [{ hooks: [{ type: 'command', command: 'mytool --claude-review-foo' }] }] } };
+    expect(isEnabled(user)).toBe(false);
+    expect(removeHooks(mergeHooks(user, P))).toEqual(user);
+    expect((mergeHooks(user, P) as any).hooks.Stop).toHaveLength(2);
+  });
+  test('non-object hooks or non-array event throws', () => {
+    expect(() => mergeHooks({ hooks: 5 }, P)).toThrow(SettingsParseError);
+    expect(() => removeHooks({ hooks: [] })).toThrow(SettingsParseError);
+    expect(() => mergeHooks({ hooks: null }, P)).toThrow(SettingsParseError);
+    expect(() => mergeHooks({ hooks: { Stop: {} } }, P)).toThrow(SettingsParseError);
+    expect(() => removeHooks({ hooks: { Stop: 'x' } })).toThrow(SettingsParseError);
+  });
+  test('mixed group keeps user hook, survives merge then remove', () => {
+    const user = {
+      hooks: {
+        Stop: [{ matcher: 'x', hooks: [{ type: 'command', command: 'a' }, { type: 'command', command: 'b' }] }],
+        PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'lint' }] }],
+      },
+    };
+    expect(removeHooks(mergeHooks(user, P))).toEqual(user);
+    const mixed = JSON.parse(JSON.stringify(user));
+    mixed.hooks.Stop[0].hooks.splice(1, 0, { type: 'command', command: hookCommand(P, 'Stop') });
+    expect(removeHooks(mixed)).toEqual(user);
+    expect(removeHooks(mergeHooks(mixed, P))).toEqual(user);
+  });
 });

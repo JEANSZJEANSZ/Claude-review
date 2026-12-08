@@ -81,7 +81,12 @@ export function registerInstaller(ctx: vscode.ExtensionContext, out: vscode.Outp
       await vscode.commands.executeCommand('vscode.diff', left, right, 'Claude Review: settings.local.json (current vs proposed)');
       const answer = await vscode.window.showInformationMessage('Write these hook entries?', { modal: true }, 'Write');
       if (answer !== 'Write') return;
-      writeSettings(file, mergeHooks(parseSettings(readText(file) ?? ''), hookJs));
+      if (readText(file) !== oldText) {
+        void vscode.window.showErrorMessage('Claude Review: settings.local.json changed while previewing; run Enable again.');
+        return;
+      }
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, newText, 'utf8');
       void vscode.window.showInformationMessage('Claude Review enabled for this workspace.');
     } catch (e) {
       reportError(e, out);
@@ -98,7 +103,12 @@ export function registerInstaller(ctx: vscode.ExtensionContext, out: vscode.Outp
         void vscode.window.showInformationMessage('Claude Review: no settings file here; nothing to disable.');
         return;
       }
-      writeSettings(file, removeHooks(parseSettings(text)));
+      const parsed = parseSettings(text);
+      if (!isEnabled(parsed)) {
+        void vscode.window.showInformationMessage('Claude Review hooks are not enabled in this workspace.');
+        return;
+      }
+      writeSettings(file, removeHooks(parsed));
       void vscode.window.showInformationMessage('Claude Review disabled for this workspace.');
     } catch (e) {
       reportError(e, out);
