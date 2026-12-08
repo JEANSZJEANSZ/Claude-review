@@ -54,7 +54,7 @@ settings, other diff editors (for example git diffs) also render inline while a 
 
 3. Reload the window if prompted.
 
-Requires `node` on your `PATH`. Claude Code already requires it.
+Requires `node` on PATH: the hooks run as `node …/dist/hook.js`.
 
 ## Enable per workspace
 
@@ -126,19 +126,23 @@ Unlock clears the running flag only; it does not change any file.
   generators, do not appear in the review.
 - **JSONC settings files are refused.** If `.claude/settings.local.json` contains comments or trailing commas,
   Enable stops with an error and does not modify the file. Fix the file to plain JSON, then run Enable again.
-- **Requires `node` on `PATH`.** The hooks run as `node hook.js`.
+- **Requires `node` on `PATH`.** The hooks run as `node …/dist/hook.js`.
 - **Binary and non-UTF-8 files** get file-level Accept / Reject only, with no hunks.
 - **Conflict rule: Claude wins.** There is no merge. If you edit a pending file, your edits appear as part of
   the pending diff.
-- **Inline diff settings are global.** See "Inline diff editor settings" above. If VS Code quits with a review
-  tab open, the two `diffEditor` settings stay at their review values until you change them back.
+- **Inline diff settings are global.** See "Inline diff editor settings" above. Windows coordinate: the settings
+  are restored when the last window with a review tab closes it (or is closed). If VS Code crashes, or the
+  extension is disabled or uninstalled while a review tab is open, `diffEditor.renderSideBySide` and
+  `diffEditor.codeLens` may stay changed. To reset them, delete both keys from your user settings. To avoid this,
+  close review tabs before disabling or uninstalling. A change you make to either setting during a review is kept.
 
 ## Uninstall
 
-1. Run **Claude Review: Disable for this Workspace** in each workspace where you enabled it. This removes the
+1. Close any open review tabs, so the two `diffEditor` settings are restored (see Limitations).
+2. Run **Claude Review: Disable for this Workspace** in each workspace where you enabled it. This removes the
    hook entries from `.claude/settings.local.json`. Do this first, while the extension is still installed.
-2. Uninstall the extension from the Extensions view (or `code --uninstall-extension local.claude-review`).
-3. Optionally delete `~/.claude-review/`.
+3. Uninstall the extension from the Extensions view (or `code --uninstall-extension local.claude-review`).
+4. Optionally delete `~/.claude-review/`.
 
 ## Development
 

@@ -7,6 +7,7 @@ import { BASELINE_SCHEME, BaselineContentProvider } from './ui/baselineProvider'
 import { HunkCodeLensProvider, HunkHoverProvider } from './ui/codeLens';
 import { registerCommands } from './ui/commands';
 import { ReviewDecorationProvider } from './ui/fileDecorations';
+import { DiffSettings } from './ui/diffSettings';
 import { HunkView } from './ui/hunkView';
 import { OverviewPanel, watchStop } from './ui/overview';
 import { Lifecycle } from './ui/lifecycle';
@@ -43,6 +44,8 @@ function trackEnabled(ctx: vscode.ExtensionContext): void {
   update();
 }
 
+let activeHunkView: HunkView | undefined;
+
 export function activate(ctx: vscode.ExtensionContext) {
   const out = vscode.window.createOutputChannel('Claude Review');
   ctx.subscriptions.push(out);
@@ -60,6 +63,7 @@ export function activate(ctx: vscode.ExtensionContext) {
     const baselines = new BaselineContentProvider(stores);
     const lenses = new HunkCodeLensProvider(stores);
     const hunkView = new HunkView(ctx, stores);
+    activeHunkView = hunkView;
     const overview = new OverviewPanel(stores);
     const lifecycle = new Lifecycle(stores, statusBar);
     ctx.subscriptions.push(
@@ -89,6 +93,8 @@ export function activate(ctx: vscode.ExtensionContext) {
         decorations,
         statusBar,
         lifecycle,
+        createDiffSettings: (windowId: string, now: () => number, state: vscode.Memento = ctx.globalState) =>
+          new DiffSettings(state, windowId, now),
         overview: { panel: overview, html: () => overview.html, post: (msg: unknown) => overview.handle(msg) },
       },
     };
@@ -98,4 +104,7 @@ export function activate(ctx: vscode.ExtensionContext) {
   }
 }
 
-export function deactivate(): void {}
+/** Best-effort: give the user's diffEditor settings back if this window was the last live owner. */
+export async function deactivate(): Promise<void> {
+  await activeHunkView?.shutdown().catch(() => undefined);
+}

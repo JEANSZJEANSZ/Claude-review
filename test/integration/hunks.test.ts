@@ -156,13 +156,13 @@ suite('hunk review', () => {
     w.showErrorMessage = async (m: string) => void errors.push(m);
     try {
       await vscode.commands.executeCommand('claudeReview.rejectHunk', 'a.txt', hunk.id);
+      assert.deepStrictEqual(errors, ['The file changed since this view was computed. Review refreshed; try again.']);
+      assert.strictEqual(read('a.txt'), 'X\n2\n');
+      assert.strictEqual(ed.document.getText().replace(/\r\n/g, '\n'), 'Z\n2\n');
     } finally {
       w.showErrorMessage = orig;
+      await vscode.commands.executeCommand('workbench.action.files.revert');
     }
-    assert.deepStrictEqual(errors, ['The file changed since this view was computed. Review refreshed; try again.']);
-    assert.strictEqual(read('a.txt'), 'X\n2\n');
-    assert.strictEqual(ed.document.getText().replace(/\r\n/g, '\n'), 'Z\n2\n');
-    await vscode.commands.executeCommand('workbench.action.files.revert');
   });
 
   test('acceptHunk then nextHunk moves cursor to remaining hunk', async () => {

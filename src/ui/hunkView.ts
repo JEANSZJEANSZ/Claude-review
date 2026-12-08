@@ -4,19 +4,12 @@ import { projectId } from '../shared/paths';
 import type { Hunk } from '../shared/types';
 import { BASELINE_SCHEME, baselineUri, emptyUri } from './baselineProvider';
 import { hunkLensLine, hunkStartLine } from './codeLens';
+import { DiffSettings } from './diffSettings';
 import type { PendingRef, StoreSet } from './stores';
-
-/** Settings flipped (globally) while a review diff tab is open. */
-const DIFF_SETTINGS: Record<string, boolean> = {
-  'diffEditor.renderSideBySide': false,
-  'diffEditor.codeLens': true,
-};
-const SAVED_KEY = 'claudeReview.savedDiffSettings';
-type Saved = Record<string, { had: boolean; value: unknown }>;
 
 /** Inline diff editor review of one pending file, hunk navigation, and the settings that go with it. */
 export class HunkView implements vscode.Disposable {
-  private cfgChain: Promise<unknown> = Promise.resolve();
+  private readonly diffSettings: DiffSettings;
   private closeChain: Promise<unknown> = Promise.resolve();
   private readonly subs: vscode.Disposable[] = [];
 
@@ -24,6 +17,7 @@ export class HunkView implements vscode.Disposable {
     private readonly ctx: vscode.ExtensionContext,
     private readonly set: StoreSet,
   ) {
+    this.diffSettings = new DiffSettings(ctx.globalState);
     this.subs.push(
       vscode.window.tabGroups.onDidChangeTabs(() => void this.syncSettings()),
       vscode.window.onDidChangeActiveTextEditor(() => this.updateContext()),
@@ -38,6 +32,12 @@ export class HunkView implements vscode.Disposable {
 
   dispose(): void {
     for (const s of this.subs) s.dispose();
+    this.diffSettings.dispose();
+  }
+
+  /** Leave as a settings owner and wait for the restore (used by `deactivate`). */
+  shutdown(): Promise<void> {
+    return this.diffSettings.release();
   }
 
   /** Open the review view: inline diff vs the baseline (or a plain editor when there is no text baseline). */
@@ -188,28 +188,6 @@ export class HunkView implements vscode.Disposable {
 
   /** Inline mode + diff CodeLens while a review tab is open; restore the user's values after. */
   private syncSettings(): Promise<void> {
-    const run = this.cfgChain.then(async () => {
-      const open = this.reviewTabs().length > 0;
-      const saved = this.ctx.globalState.get<Saved>(SAVED_KEY);
-      const cfg = vscode.workspace.getConfiguration();
-      if (open && !saved) {
-        const record: Saved = {};
-        for (const [key, value] of Object.entries(DIFF_SETTINGS)) {
-          if (cfg.get(key) === value) continue;
-          const prior = cfg.inspect(key)?.globalValue;
-          record[key] = { had: prior !== undefined, value: prior };
-        }
-        if (Object.keys(record).length === 0) return;
-        await this.ctx.globalState.update(SAVED_KEY, record); // record first: a crash can still restore
-        for (const key of Object.keys(record)) await cfg.update(key, DIFF_SETTINGS[key], vscode.ConfigurationTarget.Global);
-      } else if (!open && saved) {
-        for (const [key, s] of Object.entries(saved)) {
-          await cfg.update(key, s.had ? s.value : undefined, vscode.ConfigurationTarget.Global);
-        }
-        await this.ctx.globalState.update(SAVED_KEY, undefined);
-      }
-    });
-    this.cfgChain = run.catch(() => undefined);
-    return run;
+    return this.diffSettings.sync(this.reviewTabs().length > 0).catch(() => undefined);
   }
 }
