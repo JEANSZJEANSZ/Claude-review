@@ -68,4 +68,31 @@ describe('apply', () => {
     applyAccept(base, h);
     expect(JSON.stringify(h)).toBe(snap);
   });
+
+  describe('empty-side hunks', () => {
+    const cases: [string, string, string][] = [
+      ['insertion middle', 'a\nc\n', 'a\nb\nc\n'],
+      ['insertion start', 'b\nc\n', 'a\nb\nc\n'],
+      ['insertion end', 'a\nb\n', 'a\nb\nc\n'],
+      ['deletion middle', 'a\nb\nc\n', 'a\nc\n'],
+      ['deletion start', 'a\nb\nc\n', 'b\nc\n'],
+      ['deletion whole tail', 'a\nb\nc\n', 'a\n'],
+      ['insertion at no-final-newline edge', 'a\nb', 'a\nb\nc'],
+      ['deletion at no-final-newline edge', 'a\nb\nc', 'a\nb'],
+    ];
+    for (const [name, b, c] of cases) {
+      test(name, () => {
+        const hs = computeHunks(b, c);
+        expect(hs).toHaveLength(1);
+        expect(applyAccept(b, hs[0])).toBe(c);
+        expect(applyReject(c, hs[0])).toBe(b);
+      });
+    }
+  });
+  test('applyReject does not mutate inputs', () => {
+    const [h] = computeHunks(base, cur);
+    const snap = JSON.stringify(h);
+    applyReject(cur, h);
+    expect(JSON.stringify(h)).toBe(snap);
+  });
 });

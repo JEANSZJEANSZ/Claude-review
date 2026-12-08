@@ -19,12 +19,22 @@ function replaceRange(text: string, start: number, expected: string[], replaceme
   return lines.join('');
 }
 
-/** Move baseline toward current: replace hunk.baseLines with hunk.curLines. */
+/**
+ * Move baseline toward current: replace hunk.baseLines with hunk.curLines.
+ * Precondition: `baseline` must be the exact text `hunk` was computed from by `computeHunks`.
+ * The stale check only catches gross mismatches; callers must recompute hunks from live text
+ * and apply to that same string within one operation.
+ */
 export function applyAccept(baseline: string, hunk: Hunk): string {
   return replaceRange(baseline, hunk.baseStart, hunk.baseLines, hunk.curLines);
 }
 
-/** Move current back toward baseline: replace hunk.curLines with hunk.baseLines. */
+/**
+ * Move current back toward baseline: replace hunk.curLines with hunk.baseLines.
+ * Precondition: `current` must be the exact text `hunk` was computed from by `computeHunks`.
+ * The stale check only catches gross mismatches; callers must recompute hunks from live text
+ * and apply to that same string within one operation.
+ */
 export function applyReject(current: string, hunk: Hunk): string {
   return replaceRange(current, hunk.curStart, hunk.curLines, hunk.baseLines);
 }
