@@ -65,6 +65,7 @@ export class Lifecycle implements vscode.Disposable {
     // Any change to the running flag or the set of pending changes counts as activity.
     const signature = JSON.stringify([
       this.last.running,
+      [...this.set.stores.values()].map((st) => st.stateUpdatedAt),
       this.set.pending().map((p) => [p.folder.uri.toString(), p.file.relPath, p.file.status, p.file.hunks.length]),
     ]);
     if (signature !== this.signature) {

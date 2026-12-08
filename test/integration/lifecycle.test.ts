@@ -179,4 +179,44 @@ suite('turn lifecycle', () => {
     assert.ok([...api.stores.values()].every((s: any) => s.running));
     assert.ok(api.statusBar.text.includes('editing'), api.statusBar.text);
   });
+
+  const stateStamps = (api: any) => [...api.stores.values()].map((s: any) => s.stateUpdatedAt).join();
+
+  test('a state.json rewrite without file changes resets the stale timer', async () => {
+    const api = await testApi();
+    let clock = Date.now();
+    api.lifecycle.setNow(() => clock);
+    await writeState(storage(), true);
+    await allRunning(true);
+    clock += 29 * 60_000;
+    api.lifecycle.check();
+    const before = stateStamps(api);
+    await new Promise((r) => setTimeout(r, 5));
+    await writeState(storage(), true);
+    await waitFor(() => stateStamps(api) !== before);
+    clock += 2 * 60_000;
+    api.lifecycle.check();
+    assert.ok(api.statusBar.text.includes('editing'), api.statusBar.text);
+  });
+
+  test('a new turn while the unlock modal is open keeps the lock', async () => {
+    const api = await testApi();
+    let clock = Date.now();
+    api.lifecycle.setNow(() => clock);
+    await writeState(storage(), true);
+    await allRunning(true);
+    clock += 31 * 60_000;
+    api.lifecycle.check();
+    assert.strictEqual(api.statusBar.text, 'Claude Review: locked (stale)');
+    w.showWarningMessage = async () => {
+      const before = stateStamps(api);
+      await new Promise((r) => setTimeout(r, 5));
+      await writeState(storage(), true);
+      await waitFor(() => stateStamps(api) !== before);
+      return 'Unlock';
+    };
+    await vscode.commands.executeCommand('claudeReview.unlock');
+    assert.ok([...api.stores.values()].every((s: any) => s.running));
+    assert.ok(api.statusBar.text.includes('editing'), api.statusBar.text);
+  });
 });

@@ -103,6 +103,7 @@ export class ReviewStore {
   private readonly io: CurrentFileIO;
   private _files: readonly PendingFile[] = [];
   private _running = false;
+  private _stateUpdatedAt = '';
   private baseTexts = new Map<string, string>();
   private readonly listeners = new Set<() => void>();
   private opChain: Promise<unknown> = Promise.resolve();
@@ -120,6 +121,11 @@ export class ReviewStore {
 
   get running(): boolean {
     return this._running;
+  }
+
+  /** `updatedAt` of the last read state.json; changes whenever a turn starts or stops. */
+  get stateUpdatedAt(): string {
+    return this._stateUpdatedAt;
   }
 
   onDidChange(listener: () => void): { dispose(): void } {
@@ -290,7 +296,8 @@ export class ReviewStore {
   }
 
   private async doRefresh(): Promise<void> {
-    const running = (await readState(this.storageDir)).running;
+    const state = await readState(this.storageDir);
+    const running = state.running;
     const dir = path.join(this.storageDir, 'baselines');
     let names: string[] = [];
     try {
@@ -321,6 +328,7 @@ export class ReviewStore {
 
     this._files = files;
     this._running = running;
+    this._stateUpdatedAt = state.updatedAt;
     this.baseTexts = baseTexts;
     for (const l of [...this.listeners]) {
       try {
