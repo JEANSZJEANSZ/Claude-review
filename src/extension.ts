@@ -9,6 +9,7 @@ import { registerCommands } from './ui/commands';
 import { ReviewDecorationProvider } from './ui/fileDecorations';
 import { HunkView } from './ui/hunkView';
 import { OverviewPanel, watchStop } from './ui/overview';
+import { Lifecycle } from './ui/lifecycle';
 import { ReviewStatusBar } from './ui/statusBar';
 import { StoreSet } from './ui/stores';
 import { ReviewTreeProvider } from './ui/tree';
@@ -60,10 +61,7 @@ export function activate(ctx: vscode.ExtensionContext) {
     const lenses = new HunkCodeLensProvider(stores);
     const hunkView = new HunkView(ctx, stores);
     const overview = new OverviewPanel(stores);
-    const setContext = () => {
-      void vscode.commands.executeCommand('setContext', 'claudeReview.hasPending', stores.pending().length > 0);
-      void vscode.commands.executeCommand('setContext', 'claudeReview.running', stores.running);
-    };
+    const lifecycle = new Lifecycle(stores, statusBar);
     ctx.subscriptions.push(
       stores,
       tree,
@@ -73,15 +71,14 @@ export function activate(ctx: vscode.ExtensionContext) {
       lenses,
       hunkView,
       overview,
+      lifecycle,
       watchStop(stores, overview),
-      stores.onDidChange(setContext),
       vscode.window.registerTreeDataProvider('claudeReview.files', tree),
       vscode.window.registerFileDecorationProvider(decorations),
       vscode.workspace.registerTextDocumentContentProvider(BASELINE_SCHEME, baselines),
       vscode.languages.registerCodeLensProvider([{ scheme: 'file' }, { scheme: BASELINE_SCHEME }], lenses),
       vscode.languages.registerHoverProvider({ scheme: 'file' }, new HunkHoverProvider(stores)),
     );
-    setContext();
     registerCommands(ctx, stores, out, hunkView, overview);
     trackEnabled(ctx);
     // Test-only API.
@@ -91,6 +88,7 @@ export function activate(ctx: vscode.ExtensionContext) {
         tree,
         decorations,
         statusBar,
+        lifecycle,
         overview: { panel: overview, post: (msg: unknown) => overview.handle(msg) },
       },
     };

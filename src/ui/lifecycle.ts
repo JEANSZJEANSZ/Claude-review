@@ -1,0 +1,91 @@
+import * as vscode from 'vscode';
+import { writeState } from '../hook/state';
+import { storageDirFor } from '../shared/paths';
+import type { ReviewStatusBar } from './statusBar';
+import type { StoreSet } from './stores';
+
+/** `running` this long without any baseline or state change means Claude crashed before its Stop hook. */
+export const STALE_MS = 30 * 60_000;
+const CHECK_INTERVAL_MS = 30_000;
+
+/**
+ * Turn lifecycle: keeps the `claudeReview.hasPending` / `claudeReview.running` context keys in sync and
+ * guards against a stale `running` flag (no Stop hook ran) by offering an Unlock.
+ */
+export class Lifecycle implements vscode.Disposable {
+  private readonly subs: vscode.Disposable[] = [];
+  private readonly timer: NodeJS.Timeout;
+  private signature = '';
+  private lastActivity: number;
+  private stale = false;
+  private last = { hasPending: false, running: false };
+
+  constructor(
+    private readonly set: StoreSet,
+    private readonly statusBar: ReviewStatusBar,
+    private now: () => number = Date.now,
+  ) {
+    this.lastActivity = now();
+    this.subs.push(
+      set.onDidChange(() => this.onChange()),
+      vscode.commands.registerCommand('claudeReview.unlock', () => this.unlock()),
+    );
+    this.timer = setInterval(() => this.check(), CHECK_INTERVAL_MS);
+    this.onChange();
+  }
+
+  /** Test hook: swap the clock. */
+  setNow(now: () => number): void {
+    this.now = now;
+    this.lastActivity = now();
+  }
+
+  contextValues(): { hasPending: boolean; running: boolean } {
+    return { ...this.last };
+  }
+
+  /** Re-evaluate the stale rule against the clock. */
+  check(): void {
+    const stale = this.set.running && this.now() - this.lastActivity > STALE_MS;
+    if (stale === this.stale) return;
+    this.stale = stale;
+    this.statusBar.setStale(stale);
+  }
+
+  dispose(): void {
+    clearInterval(this.timer);
+    for (const s of this.subs) s.dispose();
+  }
+
+  private onChange(): void {
+    this.last = { hasPending: this.set.pending().length > 0, running: this.set.running };
+    void vscode.commands.executeCommand('setContext', 'claudeReview.hasPending', this.last.hasPending);
+    void vscode.commands.executeCommand('setContext', 'claudeReview.running', this.last.running);
+    // Any change to the running flag or the set of pending changes counts as activity.
+    const signature = JSON.stringify([
+      this.last.running,
+      this.set.pending().map((p) => [p.folder.uri.toString(), p.file.relPath, p.file.status, p.file.hunks.length]),
+    ]);
+    if (signature !== this.signature) {
+      this.signature = signature;
+      this.lastActivity = this.now();
+    }
+    this.check();
+  }
+
+  private async unlock(): Promise<void> {
+    const ok = await vscode.window.showWarningMessage(
+      'Claude has been running for over 30 minutes without activity; it may have crashed. Unlock the review?',
+      { modal: true },
+      'Unlock',
+    );
+    if (ok !== 'Unlock') return;
+    try {
+      for (const folder of this.set.folders()) {
+        if (this.set.storeFor(folder)?.running) await writeState(storageDirFor(folder.uri.fsPath, process.env), false);
+      }
+    } catch (e) {
+      void vscode.window.showErrorMessage(`Claude Review: could not unlock: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+}

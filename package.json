@@ -107,6 +107,11 @@
         "title": "Open Review Tab",
         "category": "Claude Review",
         "icon": "$(list-flat)"
+      },
+      {
+        "command": "claudeReview.unlock",
+        "title": "Unlock Stale Review",
+        "category": "Claude Review"
       }
     ],
     "viewsContainers": {
