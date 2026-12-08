@@ -5,6 +5,7 @@ import { computeHunks } from '../core/diff';
 import { decodeBaseline, isTextBuffer } from '../core/text';
 import { readState } from '../hook/state';
 import { plural } from '../shared/plural';
+import { retryTransient } from '../shared/retry';
 import { baselinePath, fileId, toRelPath } from '../shared/paths';
 import type { BaselineRecord, FileStatus, Hunk, PendingFile } from '../shared/types';
 import type { CurrentFileIO } from './io';
@@ -250,7 +251,7 @@ export class ReviewStore {
   private async readRecordFile(file: string): Promise<BaselineRecord | 'invalid' | undefined> {
     let text: string;
     try {
-      text = await fsp.readFile(file, 'utf8');
+      text = await retryTransient(() => fsp.readFile(file, 'utf8'));
     } catch (e) {
       if (errCode(e) === 'ENOENT') return undefined;
       throw e;
@@ -279,12 +280,13 @@ export class ReviewStore {
   private async writeBaseline(relPath: string, rec: BaselineRecord): Promise<void> {
     const target = baselinePath(this.storageDir, relPath);
     const tmp = `${target}.tmp`;
-    await fsp.writeFile(tmp, JSON.stringify(rec));
-    await fsp.rename(tmp, target);
+    await retryTransient(() => fsp.writeFile(tmp, JSON.stringify(rec)));
+    // A concurrent refresh reading the target makes rename fail with EPERM on Windows.
+    await retryTransient(() => fsp.rename(tmp, target));
   }
 
   private async deleteBaseline(relPath: string): Promise<void> {
-    await fsp.rm(baselinePath(this.storageDir, relPath), { force: true });
+    await retryTransient(() => fsp.rm(baselinePath(this.storageDir, relPath), { force: true }));
   }
 
   private async doRefresh(): Promise<void> {
@@ -309,7 +311,7 @@ export class ReviewStore {
       if (a.resolved) {
         // While Claude runs, a just-captured baseline equals current until the edit lands:
         // keep it (hidden) so the edit is still reviewed.
-        if (!running) await fsp.rm(file, { force: true });
+        if (!running) await retryTransient(() => fsp.rm(file, { force: true }));
         continue;
       }
       files.push({ relPath: rec.relPath, absPath: abs, status: a.status, isBinary: a.isBinary, hunks: a.hunks });

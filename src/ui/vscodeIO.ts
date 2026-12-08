@@ -2,6 +2,7 @@ import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { StaleHunkError } from '../core/apply';
 import { isTextBuffer } from '../core/text';
+import { retryTransient } from '../shared/retry';
 import type { CurrentFileIO } from '../store/io';
 import {
   editPreservesBytes,
@@ -36,7 +37,7 @@ function isNotFound(e: unknown): boolean {
 
 async function readDisk(uri: vscode.Uri): Promise<Buffer | undefined> {
   try {
-    return Buffer.from(await vscode.workspace.fs.readFile(uri));
+    return Buffer.from(await retryTransient(() => vscode.workspace.fs.readFile(uri)));
   } catch (e) {
     if (isNotFound(e)) return undefined;
     throw e;
@@ -121,13 +122,14 @@ export function createVscodeIO(): CurrentFileIO {
         }
       }
       await vscode.workspace.fs.createDirectory(vscode.Uri.file(path.dirname(absPath)));
-      await vscode.workspace.fs.writeFile(uri, bytes);
+      // Retry: right after doc.save() Windows may still hold the file (EBUSY).
+      await retryTransient(() => vscode.workspace.fs.writeFile(uri, bytes));
     },
 
     async remove(absPath) {
       checkFresh(absPath);
       try {
-        await vscode.workspace.fs.delete(vscode.Uri.file(absPath), { useTrash: false });
+        await retryTransient(() => vscode.workspace.fs.delete(vscode.Uri.file(absPath), { useTrash: false }));
       } catch (e) {
         if (!isNotFound(e)) throw e;
       }

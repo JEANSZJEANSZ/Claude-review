@@ -7,6 +7,7 @@ import { StaleHunkError } from '../../src/core/apply';
 import { captureBaseline } from '../../src/hook/capture';
 import { writeState } from '../../src/hook/state';
 import { storageDirFor } from '../../src/shared/paths';
+import { retryTransient } from '../../src/shared/retry';
 import { createVscodeIO } from '../../src/ui/vscodeIO';
 
 const real = (p: string) => fs.realpathSync(p).toLowerCase();
@@ -34,18 +35,28 @@ async function waitFor(predicate: () => boolean | Promise<boolean>, timeoutMs = 
   }
 }
 
-/** Do what Claude Code + the hook do: capture the baseline, then change the file on disk. */
+/**
+ * Do what Claude Code + the hooks do: UserPromptSubmit marks running, PreToolUse captures the
+ * baseline, the tool changes the file, Stop clears running. Without the running bracket a
+ * refresh landing between capture and write sees baseline == current and (correctly) discards
+ * the baseline, which made tests flaky.
+ */
 async function simulateClaude(opts: {
   modify?: string;
   create?: string;
   content?: string | Buffer;
 }): Promise<void> {
   const ws = wsDir();
-  for (const rel of [opts.modify, opts.create]) {
-    if (rel) await captureBaseline(ws, rel, process.env);
+  await writeState(storage(), true);
+  try {
+    for (const rel of [opts.modify, opts.create]) {
+      if (rel) await captureBaseline(ws, rel, process.env);
+    }
+    if (opts.modify) fs.writeFileSync(path.join(ws, opts.modify), opts.content ?? 'changed by claude\n');
+    if (opts.create) fs.writeFileSync(path.join(ws, opts.create), 'brand new\n');
+  } finally {
+    await writeState(storage(), false);
   }
-  if (opts.modify) fs.writeFileSync(path.join(ws, opts.modify), opts.content ?? 'changed by claude\n');
-  if (opts.create) fs.writeFileSync(path.join(ws, opts.create), 'brand new\n');
 }
 
 async function treeLabels(): Promise<string[]> {
@@ -85,7 +96,13 @@ suite('review panel', () => {
 
   setup(async () => {
     await vscode.commands.executeCommand('workbench.action.closeAllEditors');
-    fs.rmSync(path.join(storage(), 'baselines'), { recursive: true, force: true });
+    // Clear baseline files, never the baselines dir itself: the extension watches it, and on
+    // Windows deleting a watched directory (or a file a refresh still holds open) fails with
+    // EPERM / ENOTEMPTY. The product never deletes that dir either.
+    const baselines = path.join(storage(), 'baselines');
+    for (const name of fs.existsSync(baselines) ? fs.readdirSync(baselines) : []) {
+      await retryTransient(async () => fs.rmSync(path.join(baselines, name), { force: true }));
+    }
     await writeState(storage(), false);
     fs.writeFileSync(path.join(wsDir(), 'a.txt'), 'original\n');
     fs.rmSync(path.join(wsDir(), 'new.txt'), { force: true });

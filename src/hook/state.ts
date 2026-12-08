@@ -1,5 +1,6 @@
 import { promises as fsp } from 'node:fs';
 import { statePath } from '../shared/paths';
+import { retryTransient } from '../shared/retry';
 import type { ReviewState } from '../shared/types';
 
 export async function writeState(storageDir: string, running: boolean): Promise<void> {
@@ -7,8 +8,9 @@ export async function writeState(storageDir: string, running: boolean): Promise<
   const file = statePath(storageDir);
   const tmp = `${file}.tmp`;
   const state: ReviewState = { running, updatedAt: new Date().toISOString() };
-  await fsp.writeFile(tmp, JSON.stringify(state));
-  await fsp.rename(tmp, file);
+  await retryTransient(() => fsp.writeFile(tmp, JSON.stringify(state)));
+  // The extension may be reading state.json; Windows then fails the rename with EPERM.
+  await retryTransient(() => fsp.rename(tmp, file));
 }
 
 export async function readState(storageDir: string): Promise<ReviewState> {
