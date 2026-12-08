@@ -1,7 +1,9 @@
 {
   "name": "claude-review",
   "displayName": "Claude Review",
-  "version": "0.0.1",
+  "description": "Cursor-style batch review of Claude Code edits: review, accept or reject every change Claude makes, per hunk, per file or all at once.",
+  "icon": "media/icon.png",
+  "version": "0.1.0",
   "publisher": "local",
   "private": true,
   "license": "UNLICENSED",
@@ -18,7 +20,7 @@
     "test": "vitest run",
     "compile:int": "node -e \"require('fs').rmSync('out',{recursive:true,force:true})\" && tsc -p tsconfig.int.json",
     "test:int": "npm run build && npm run compile:int && vscode-test",
-    "package": "vsce package"
+    "package": "vsce package --no-dependencies --allow-missing-repository --skip-license"
   },
   "dependencies": {
     "diff": "^9.0.0"

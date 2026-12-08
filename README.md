@@ -1,1 +1,150 @@
-# differ-claude
+# Claude Review
+
+Cursor-style batch review for changes made by Claude Code in VS Code and Cursor.
+
+Claude Code writes its edits straight to disk. Claude Review lets Claude finish its whole task first, then
+shows you every change across every file in one place. You accept or reject each hunk, each file, or
+everything at once. Nothing needs git, and the review works in folders that are not repositories.
+
+<!-- screenshot: review tab (the "Claude Review" overview tab listing pending files) -->
+
+<!-- screenshot: hunk view (inline diff with per-hunk Accept | Reject lenses) -->
+
+## Features
+
+- **Tracks Claude's file edits.** Changes made with Claude's `Write`, `Edit`, `MultiEdit` and `NotebookEdit`
+  tools are recorded before they are applied. Pending changes accumulate across prompts until you review them.
+- **Review tab.** When Claude finishes a turn with pending changes, a `Claude Review` tab opens listing every
+  changed file (added, modified or deleted) with line counts, per-file Accept / Reject buttons, and Accept All /
+  Reject All in the header. Clicking a file opens its diff beside the list. The tab opens once per completed
+  turn, never while Claude is still working. Turn this off with the `claudeReview.openOverviewOnStop` setting.
+- **Sidebar tree.** The `Changes` view in the Claude Review activity bar container lists pending files, with
+  Accept File / Reject File on each row and Accept All / Reject All in the title bar. Files also get decorations
+  in the Explorer.
+- **Inline diff with per-hunk actions.** Each file opens in VS Code's inline diff editor. Every hunk has
+  `$(check) Accept   $(close) Reject` lenses on the line below it, and hovering a hunk shows clickable
+  Accept / Reject links. The editor title bar has Accept File, Reject File, Previous Hunk and Next Hunk.
+- **Status bar.** Shows the number of pending files and changes, and `Claude editing...` while Claude runs.
+- **Safe while Claude runs.** Accept and Reject are disabled while a Claude turn is in progress, so the review
+  never races Claude's writes.
+
+### Inline diff editor settings
+
+While a review diff tab is open, the extension sets `diffEditor.renderSideBySide` to `false` (inline mode) and
+`diffEditor.codeLens` to `true` (so the Accept / Reject lenses render). When the last review diff tab closes it
+restores your previous values. If you already prefer inline mode, nothing changes. Because these are user
+settings, other diff editors (for example git diffs) also render inline while a review tab is open.
+
+## Install
+
+1. Build the package (or use a `claude-review-0.1.0.vsix` you were given):
+
+   ```sh
+   npm install
+   npm run package
+   ```
+
+   This produces `claude-review-0.1.0.vsix` in the project folder.
+
+2. Install the `.vsix`:
+
+   - **VS Code:** `code --install-extension claude-review-0.1.0.vsix`, or open the Extensions view, click
+     `...` and choose **Install from VSIX...**.
+   - **Cursor:** open the Extensions view, click `...` and choose **Install from VSIX...**.
+
+3. Reload the window if prompted.
+
+Requires `node` on your `PATH`. Claude Code already requires it.
+
+## Enable per workspace
+
+Review is off until you enable it for a workspace:
+
+1. Open the workspace folder (single folder or multi-root workspace).
+2. Run **Claude Review: Enable for this Workspace** from the Command Palette.
+3. Check the preview. The extension shows a diff of `.claude/settings.local.json` (current vs proposed) and asks
+   for confirmation before writing. It adds three hook entries (`UserPromptSubmit`, `PreToolUse`, `Stop`) and keeps
+   every hook you already have.
+
+Use **Claude Review: Disable for this Workspace** to remove only the extension's hook entries. Hooks are written
+to `.claude/settings.local.json`, which is normally git-ignored, not to the shared `settings.json`.
+
+## Keybindings
+
+| Command | Keybinding | Context |
+|---|---|---|
+| `claudeReview.acceptHunk` | `ctrl+alt+y` | `claudeReview.fileHasHunks && !claudeReview.running` |
+| `claudeReview.rejectHunk` | `ctrl+alt+n` | `claudeReview.fileHasHunks && !claudeReview.running` |
+| `claudeReview.acceptFile` | `ctrl+alt+shift+y` | `claudeReview.fileHasHunks && !claudeReview.running` |
+| `claudeReview.rejectFile` | `ctrl+alt+shift+n` | `claudeReview.fileHasHunks && !claudeReview.running` |
+| `claudeReview.nextHunk` | `alt+f5` | `claudeReview.fileHasHunks && !claudeReview.running` |
+| `claudeReview.prevHunk` | `shift+alt+f5` | `claudeReview.fileHasHunks && !claudeReview.running` |
+
+Other commands (in the Command Palette): Accept All, Reject All, Open Review Tab, Show Changes, and Unlock
+Stale Review. Rebind keys in
+**Keyboard Shortcuts** as usual.
+
+## How it works
+
+- Claude Code calls `hook.js` (shipped in the extension) on `UserPromptSubmit`, `PreToolUse` and `Stop`.
+- Before the first edit to a file in a review cycle, the hook saves that file's original content as a
+  **baseline**. Later edits never overwrite the baseline, so each review compares against the state before
+  Claude first touched the file.
+- The extension diffs each baseline against the file on disk. Accepting a hunk moves the baseline toward the
+  current file. Rejecting a hunk moves the file back toward the baseline, through the editor where possible so
+  Ctrl+Z undoes the reject.
+- A file is pending while its baseline and current content differ. When everything is resolved, the baseline is
+  deleted.
+
+### Where data is stored
+
+Everything lives outside your project, under `~/.claude-review/` (on Windows, `%USERPROFILE%\.claude-review\`).
+Each workspace has its own folder, named by a 16-character hash of the project directory:
+
+```
+~/.claude-review/<project-hash>/
+  baselines/<file-hash>.json   one per pending file: original content and encoding
+  state.json                   { running, updatedAt }
+  hook.log                     hook errors, if any
+```
+
+Set the `CLAUDE_REVIEW_HOME` environment variable to use a different base folder. Nothing is written into your
+repository, and no git commits or `.gitignore` changes are made.
+
+### Stale review and Unlock
+
+The hook marks `running` while Claude works and clears it on `Stop`. If Claude crashes or is killed mid-turn,
+the flag can stay set and block Accept and Reject. After 30 minutes without activity, the status bar shows
+`Claude Review: locked (stale)`; clicking it asks to confirm and then unlocks. You can also run
+**Claude Review: Unlock Stale Review** from the Command Palette (it is only offered while the review is stale).
+Unlock clears the running flag only; it does not change any file.
+
+## Limitations
+
+- **Bash tool changes are not tracked.** Only Claude's file tools (`Write`, `Edit`, `MultiEdit`,
+  `NotebookEdit`) are recorded. Files changed through the `Bash` tool, such as `sed -i`, `rm`, `mv` or code
+  generators, do not appear in the review.
+- **JSONC settings files are refused.** If `.claude/settings.local.json` contains comments or trailing commas,
+  Enable stops with an error and does not modify the file. Fix the file to plain JSON, then run Enable again.
+- **Requires `node` on `PATH`.** The hooks run as `node hook.js`.
+- **Binary and non-UTF-8 files** get file-level Accept / Reject only, with no hunks.
+- **Conflict rule: Claude wins.** There is no merge. If you edit a pending file, your edits appear as part of
+  the pending diff.
+- **Inline diff settings are global.** See "Inline diff editor settings" above. If VS Code quits with a review
+  tab open, the two `diffEditor` settings stay at their review values until you change them back.
+
+## Uninstall
+
+1. Run **Claude Review: Disable for this Workspace** in each workspace where you enabled it. This removes the
+   hook entries from `.claude/settings.local.json`. Do this first, while the extension is still installed.
+2. Uninstall the extension from the Extensions view (or `code --uninstall-extension local.claude-review`).
+3. Optionally delete `~/.claude-review/`.
+
+## Development
+
+```sh
+npm run build      # bundle src/ into dist/ with esbuild
+npm test           # unit tests (vitest)
+npm run test:int   # integration tests in VS Code (@vscode/test-electron)
+npm run package    # create claude-review-<version>.vsix
+```

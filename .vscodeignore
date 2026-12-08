@@ -1,4 +1,7 @@
 **
+!package.json
+!README.md
+!CHANGELOG.md
+!media/icon.png
 !dist/extension.js
 !dist/hook.js
-!package.json
