@@ -436,4 +436,30 @@ describe('ReviewStore', () => {
     await nodeFileIO.remove(p);
     expect(existsSync(p)).toBe(false);
   });
+
+  test('only the in-op live read asks for forWrite; refresh reads do not', async () => {
+    write(proj, 'a.txt', 'one\ntwo\n');
+    await capture('a.txt');
+    write(proj, 'a.txt', 'one\nTWO\n');
+    const calls: Array<{ op: string; forWrite: boolean }> = [];
+    let phase = 'refresh';
+    const spy: CurrentFileIO = {
+      read: (p, opts) => {
+        calls.push({ op: phase, forWrite: opts?.forWrite === true });
+        return nodeFileIO.read(p, opts);
+      },
+      write: (p, d) => nodeFileIO.write(p, d),
+      remove: (p) => nodeFileIO.remove(p),
+    };
+    const s = new ReviewStore({ projectDir: proj, storageDir, io: spy });
+    await s.refresh();
+    expect(calls.every((c) => !c.forWrite)).toBe(true);
+    calls.length = 0;
+    phase = 'op';
+    await s.rejectHunk('a.txt', s.files[0].hunks[0].id);
+    // mutate() refreshes before and after; exactly the live read in between is forWrite.
+    expect(calls.filter((c) => c.forWrite)).toHaveLength(1);
+    expect(calls.filter((c) => !c.forWrite).length).toBeGreaterThan(0);
+    expect(read(proj, 'a.txt')).toBe('one\ntwo\n');
+  });
 });

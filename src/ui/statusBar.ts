@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import { plural } from '../shared/plural';
 import type { StoreSet } from './stores';
 
 /** Left status bar entry: pending counts, a spinner while Claude edits, hidden otherwise. */
@@ -27,7 +28,7 @@ export class ReviewStatusBar implements vscode.Disposable {
     } else if (pending.length > 0) {
       // A file without line hunks (binary, empty added file) still counts as one change.
       const hunks = pending.reduce((n, p) => n + (p.file.hunks.length || 1), 0);
-      this.item.text = `$(diff) Claude Review: ${pending.length} files, ${hunks} changes`;
+      this.item.text = `$(diff) Claude Review: ${plural(pending.length, 'file')}, ${plural(hunks, 'change')}`;
       this.item.tooltip = 'Show Claude changes';
     } else {
       this.item.hide();

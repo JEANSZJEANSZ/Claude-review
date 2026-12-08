@@ -3,7 +3,14 @@ import * as vscode from 'vscode';
 import { StaleHunkError } from '../core/apply';
 import { isTextBuffer } from '../core/text';
 import type { CurrentFileIO } from '../store/io';
-import { editPreservesBytes, isStaleWrite, type DocSnapshot, type ReadStamp } from './freshness';
+import {
+  editPreservesBytes,
+  isStaleWrite,
+  readSettled,
+  type DocSnapshot,
+  type DocState,
+  type ReadStamp,
+} from './freshness';
 
 const isWin = process.platform === 'win32';
 const keyOf = (p: string) => (isWin ? path.resolve(p).toLowerCase() : path.resolve(p));
@@ -16,6 +23,12 @@ function openDoc(absPath: string): vscode.TextDocument | undefined {
 function snapshot(doc: vscode.TextDocument | undefined): DocSnapshot | undefined {
   return doc && { version: doc.version, isDirty: doc.isDirty, text: doc.getText() };
 }
+
+function docState(doc: vscode.TextDocument | undefined): DocState {
+  return doc && { version: doc.version, isDirty: doc.isDirty };
+}
+
+const MAX_READ_ATTEMPTS = 3;
 
 function isNotFound(e: unknown): boolean {
   return e instanceof vscode.FileSystemError && e.code === 'FileNotFound';
@@ -45,7 +58,8 @@ async function readDisk(uri: vscode.Uri): Promise<Buffer | undefined> {
  *   newline) may alter the bytes. Otherwise (mixed EOLs, other EOL, BOM, binary, or a save that
  *   changed bytes) it writes the bytes with workspace.fs and VS Code reloads the document.
  * - `write` / `remove` refuse with StaleHunkError when the open document changed after the
- *   store's `read` (see freshness.ts).
+ *   store's `read(…, { forWrite: true })`, or when an open document has no such stamp
+ *   (see freshness.ts). Reads without forWrite (store refreshes) never stamp.
  */
 export function createVscodeIO(): CurrentFileIO {
   const stamps = new Map<string, ReadStamp>();
@@ -61,19 +75,29 @@ export function createVscodeIO(): CurrentFileIO {
   };
 
   return {
-    async read(absPath) {
-      const doc = openDoc(absPath);
-      if (doc?.isDirty) {
-        const text = doc.getText();
-        stamps.set(keyOf(absPath), { version: doc.version, text });
-        return Buffer.from(text, 'utf8');
+    async read(absPath, opts) {
+      const key = keyOf(absPath);
+      const stamp = (s: ReadStamp) => {
+        // Only an op's own read may stamp; refresh reads must never replace an op's stamp.
+        if (opts?.forWrite) stamps.set(key, s);
+      };
+      for (let attempt = 1; ; attempt++) {
+        const doc = openDoc(absPath);
+        const before = docState(doc);
+        if (doc?.isDirty) {
+          // Synchronous: text and version are consistent.
+          const text = doc.getText();
+          stamp({ version: doc.version, text });
+          return Buffer.from(text, 'utf8');
+        }
+        const bytes = await readDisk(vscode.Uri.file(absPath));
+        // The editor may have changed while we awaited the disk. Re-read (bounded); if it never
+        // settles, stamp the PRE-read state so write sees the newer version and refuses.
+        if (readSettled(before, docState(openDoc(absPath))) || attempt >= MAX_READ_ATTEMPTS) {
+          stamp({ version: before?.version, text: bytes && isTextBuffer(bytes) ? bytes.toString('utf8') : undefined });
+          return bytes;
+        }
       }
-      const bytes = await readDisk(vscode.Uri.file(absPath));
-      stamps.set(keyOf(absPath), {
-        version: doc?.version,
-        text: bytes && isTextBuffer(bytes) ? bytes.toString('utf8') : undefined,
-      });
-      return bytes;
     },
 
     async write(absPath, data) {

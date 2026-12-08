@@ -4,6 +4,7 @@ import { StaleHunkError, applyAccept, applyReject } from '../core/apply';
 import { computeHunks } from '../core/diff';
 import { decodeBaseline, isTextBuffer } from '../core/text';
 import { readState } from '../hook/state';
+import { plural } from '../shared/plural';
 import { baselinePath, fileId, toRelPath } from '../shared/paths';
 import type { BaselineRecord, FileStatus, Hunk, PendingFile } from '../shared/types';
 import type { CurrentFileIO } from './io';
@@ -218,7 +219,7 @@ export class ReviewStore {
       }
     }
     if (errors.length > 0) {
-      throw new BatchError(errors, relPaths, `Failed to ${verb} ${errors.length} of ${snapshot.length} file(s)`);
+      throw new BatchError(errors, relPaths, `Failed to ${verb} ${errors.length} of ${plural(snapshot.length, 'file')}`);
     }
   }
 
@@ -271,7 +272,7 @@ export class ReviewStore {
     if (rec === undefined) throw new BaselineUnavailableError(relPath, 'missing');
     if (rec === 'invalid') throw new BaselineUnavailableError(relPath, 'not-ready');
     const abs = this.absPathFor(rec.relPath)!;
-    const a = analyze(rec, await this.io.read(abs));
+    const a = analyze(rec, await this.io.read(abs, { forWrite: true }));
     return { rec, a, abs };
   }
 

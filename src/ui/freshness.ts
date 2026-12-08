@@ -24,19 +24,34 @@ const lf = (s: string) => s.replace(/\r\n/g, '\n');
 /**
  * True when writing over `doc` would discard a change made after the stamped read.
  * - doc closed now: nothing in the editor to lose.
- * - no stamp (write without a read): nothing to compare against.
+ * - no stamp (write without a forWrite read) while the doc is open: we cannot prove the
+ *   write is based on what the editor shows, so refuse.
  * - doc open at read: any version change is a change.
  * - doc opened after the read: stale if it has unsaved edits or shows different text.
  *   EOLs are compared loosely because the document model normalizes mixed line endings.
  */
 export function isStaleWrite(stamp: ReadStamp | undefined, doc: DocSnapshot | undefined): boolean {
-  if (!doc || !stamp) return false;
+  if (!doc) return false;
+  if (!stamp) return true;
   if (stamp.version !== undefined) return doc.version !== stamp.version;
   if (doc.isDirty) return true;
   return stamp.text !== undefined && lf(doc.text) !== lf(stamp.text);
 }
 
-export type Eol = '\n' | '\r\n';
+/** Document state relevant to a read: undefined = no open document. */
+export type DocState = { version: number; isDirty: boolean } | undefined;
+
+/**
+ * Whether a disk read that awaited between `before` and `after` returned bytes matching the
+ * editor state stamped with `before`. If the document was opened, closed, edited or dirtied
+ * during the read, the bytes may not be what the stamp claims: re-read.
+ */
+export function readSettled(before: DocState, after: DocState): boolean {
+  if (!before || !after) return !before && !after;
+  return before.version === after.version && before.isDirty === after.isDirty;
+}
+
+export type Eol ='\n' | '\r\n';
 
 /** The single EOL used by `text`, 'none' when it has no line breaks, 'mixed' otherwise. */
 export function eolOf(text: string): Eol | 'none' | 'mixed' {

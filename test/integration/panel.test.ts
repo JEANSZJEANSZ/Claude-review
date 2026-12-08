@@ -191,14 +191,81 @@ suite('review panel', () => {
     const doc = await vscode.workspace.openTextDocument(abs);
     await vscode.window.showTextDocument(doc);
     const io = createVscodeIO();
-    await io.read(abs);
+    await io.read(abs, { forWrite: true });
     const edit = new vscode.WorkspaceEdit();
     edit.insert(doc.uri, new vscode.Position(0, 0), 'user typing ');
     assert.ok(await vscode.workspace.applyEdit(edit));
+    // A refresh-style read after the edit must not replace the op's stamp.
+    await io.read(abs);
     await assert.rejects(io.write(abs, 'from store\n'), StaleHunkError);
     assert.strictEqual(read('a.txt'), 'original\n');
     assert.strictEqual(doc.getText(), 'user typing original\n');
     await vscode.commands.executeCommand('workbench.action.revertAndCloseActiveEditor');
+  });
+
+  test('vscodeIO: open document needs a forWrite stamp; fresh stamp writes', async () => {
+    const abs = path.join(wsDir(), 'a.txt');
+    const doc = await vscode.workspace.openTextDocument(abs);
+    await vscode.window.showTextDocument(doc);
+    const io = createVscodeIO();
+    await io.read(abs); // refresh read: no stamp
+    await assert.rejects(io.write(abs, 'from store\n'), StaleHunkError);
+    await io.read(abs, { forWrite: true });
+    await io.write(abs, 'from store\n');
+    assert.strictEqual(read('a.txt'), 'from store\n');
+    assert.ok(!doc.isDirty);
+  });
+
+  /** Open `rel`, wait until it shows `expected`, then type `typed` at the end (unsaved). */
+  async function openAndType(rel: string, expected: string, typed: string): Promise<vscode.TextDocument> {
+    const doc = await vscode.workspace.openTextDocument(path.join(wsDir(), rel));
+    await vscode.window.showTextDocument(doc);
+    const lf = (s: string) => s.replace(/\r\n/g, '\n');
+    await waitFor(() => lf(doc.getText()) === lf(expected));
+    const edit = new vscode.WorkspaceEdit();
+    edit.insert(doc.uri, doc.positionAt(doc.getText().length), typed);
+    assert.ok(await vscode.workspace.applyEdit(edit));
+    assert.ok(doc.isDirty);
+    return doc;
+  }
+
+  test('rejectHunk uses the dirty buffer and keeps the unsaved line', async () => {
+    fs.writeFileSync(path.join(wsDir(), 'lf.txt'), 'l1\nl2\nl3\n');
+    await simulateClaude({ modify: 'lf.txt', content: 'l1\nL2\nl3\n' });
+    const doc = await openAndType('lf.txt', 'l1\nL2\nl3\n', 'user\n');
+    const api = await testApi();
+    const store = [...api.stores.values()][0];
+    await store.refresh();
+    const f = store.files.find((x: any) => x.relPath === 'lf.txt');
+    const hunk = f.hunks.find((h: any) => h.curLines.join('') === 'L2\n');
+    assert.ok(hunk, 'Claude hunk computed against the buffer');
+    await store.rejectHunk('lf.txt', hunk.id);
+    assert.strictEqual(read('lf.txt'), 'l1\nl2\nl3\nuser\n');
+    assert.strictEqual(doc.getText(), 'l1\nl2\nl3\nuser\n');
+    assert.ok(!doc.isDirty);
+  });
+
+  test('rejectFile on a dirty buffer restores the baseline and saves', async () => {
+    fs.writeFileSync(path.join(wsDir(), 'lf.txt'), 'l1\nl2\nl3\n');
+    await simulateClaude({ modify: 'lf.txt', content: 'l1\nL2\nl3\n' });
+    const doc = await openAndType('lf.txt', 'l1\nL2\nl3\n', 'user\n');
+    await waitFor(async () => (await treeLabels()).includes('lf.txt'));
+    await vscode.commands.executeCommand('claudeReview.rejectFile', 'lf.txt');
+    assert.strictEqual(read('lf.txt'), 'l1\nl2\nl3\n');
+    assert.strictEqual(doc.getText(), 'l1\nl2\nl3\n');
+    assert.ok(!doc.isDirty);
+    assert.deepStrictEqual(await treeLabels(), []);
+  });
+
+  test('rejectFile on a dirty buffer with mixed-EOL baseline: byte-exact, doc clean', async () => {
+    const abs = path.join(wsDir(), 'mixed.txt');
+    fs.writeFileSync(abs, 'a\r\nb\nc\r\n');
+    await simulateClaude({ modify: 'mixed.txt', content: 'a\r\nB\nc\r\n' });
+    const doc = await openAndType('mixed.txt', 'a\r\nB\nc\r\n', 'user');
+    await waitFor(async () => (await treeLabels()).includes('mixed.txt'));
+    await vscode.commands.executeCommand('claudeReview.rejectFile', 'mixed.txt');
+    assert.strictEqual(fs.readFileSync(abs, 'latin1'), 'a\r\nb\nc\r\n');
+    await waitFor(() => !doc.isDirty && !doc.getText().includes('user'));
   });
 
   test('rejectFile with the file open and dirty-free keeps bytes exact (LF, edit+save path)', async () => {
@@ -228,6 +295,7 @@ suite('review panel', () => {
   test('rejectFile on an added file asks first', async () => {
     await simulateClaude({ create: 'new.txt' });
     await waitFor(async () => (await treeLabels()).includes('new.txt'));
+    assert.strictEqual((await testApi()).statusBar.text, '$(diff) Claude Review: 1 file, 1 change');
     const orig = w.showWarningMessage;
     const prompts: string[] = [];
     let answer: 'yes' | 'no' = 'no';

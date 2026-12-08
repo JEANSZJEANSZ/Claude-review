@@ -1,6 +1,7 @@
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { StaleHunkError } from '../core/apply';
+import { plural } from '../shared/plural';
 import { BaselineUnavailableError, BatchError, ReviewLockedError } from '../store/store';
 import { baselineUri } from './baselineProvider';
 import type { PendingRef, StoreSet } from './stores';
@@ -21,7 +22,7 @@ function report(e: unknown, set: StoreSet, out: vscode.OutputChannel): void {
   else if (e instanceof AggregateError) {
     const rel = e instanceof BatchError ? e.relPaths[0] : undefined;
     const first = e.errors[0];
-    msg = `${e.errors.length} files could not be updated: ${rel ? `${rel}: ` : ''}${text(first)}`;
+    msg = `${plural(e.errors.length, 'file')} could not be updated: ${rel ? `${rel}: ` : ''}${text(first)}`;
   } else msg = `Claude Review: ${text(e)}`;
   const stale = e instanceof StaleHunkError || (e instanceof AggregateError && e.errors.some((x) => x instanceof StaleHunkError));
   if (stale) void set.refreshAll();
@@ -82,7 +83,7 @@ export function registerCommands(ctx: vscode.ExtensionContext, set: StoreSet, ou
       }
     }
     if (errors.length === 1 && relPaths[0] === '') throw errors[0];
-    if (errors.length > 0) throw new BatchError(errors, relPaths, `${errors.length} file(s) failed`);
+    if (errors.length > 0) throw new BatchError(errors, relPaths, `${plural(errors.length, 'file')} failed`);
   };
 
   ctx.subscriptions.push(
@@ -96,7 +97,7 @@ export function registerCommands(ctx: vscode.ExtensionContext, set: StoreSet, ou
         const n = set.pending().length;
         if (n === 0) return;
         const ok = await vscode.window.showWarningMessage(
-          `Reject all changes in ${n} files? Added files will be deleted.`,
+          `Reject all changes in ${plural(n, 'file')}? Added files will be deleted.`,
           { modal: true },
           'Reject All',
         );

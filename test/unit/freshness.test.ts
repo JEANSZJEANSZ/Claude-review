@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { editPreservesBytes, eolOf, isStaleWrite } from '../../src/ui/freshness';
+import { plural } from '../../src/shared/plural';
+import { editPreservesBytes, eolOf, isStaleWrite, readSettled } from '../../src/ui/freshness';
 
 describe('isStaleWrite', () => {
   const doc = (version: number, text = 'x\n', isDirty = false) => ({ version, text, isDirty });
@@ -7,8 +8,9 @@ describe('isStaleWrite', () => {
   it('is never stale when the document is closed at write time', () => {
     expect(isStaleWrite({ version: 3, text: 'x\n' }, undefined)).toBe(false);
   });
-  it('is not stale without a stamp', () => {
-    expect(isStaleWrite(undefined, doc(1))).toBe(false);
+  it('refuses an open document that has no forWrite stamp', () => {
+    expect(isStaleWrite(undefined, doc(1))).toBe(true);
+    expect(isStaleWrite(undefined, undefined)).toBe(false);
   });
   it('compares versions when the doc was open at read time', () => {
     expect(isStaleWrite({ version: 3, text: 'x\n' }, doc(3))).toBe(false);
@@ -38,5 +40,26 @@ describe('eolOf / editPreservesBytes', () => {
     expect(editPreservesBytes('a\nb\n', '\r\n')).toBe(false);
     expect(editPreservesBytes('a\r\nb\n', '\r\n')).toBe(false);
     expect(editPreservesBytes('﻿a\n', '\n')).toBe(false);
+  });
+});
+
+describe('readSettled', () => {
+  it('settled when nothing changed during the disk read', () => {
+    expect(readSettled(undefined, undefined)).toBe(true);
+    expect(readSettled({ version: 2, isDirty: false }, { version: 2, isDirty: false })).toBe(true);
+  });
+  it('unsettled when a keystroke, dirtying, open or close happened during the read', () => {
+    expect(readSettled({ version: 2, isDirty: false }, { version: 3, isDirty: false })).toBe(false);
+    expect(readSettled({ version: 2, isDirty: false }, { version: 2, isDirty: true })).toBe(false);
+    expect(readSettled(undefined, { version: 1, isDirty: false })).toBe(false);
+    expect(readSettled({ version: 1, isDirty: false }, undefined)).toBe(false);
+  });
+});
+
+describe('plural', () => {
+  it('pluralizes counts', () => {
+    expect(plural(1, 'file')).toBe('1 file');
+    expect(plural(0, 'file')).toBe('0 files');
+    expect(plural(2, 'change')).toBe('2 changes');
   });
 });
