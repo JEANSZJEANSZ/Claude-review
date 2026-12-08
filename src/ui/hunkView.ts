@@ -3,7 +3,7 @@ import * as vscode from 'vscode';
 import { projectId } from '../shared/paths';
 import type { Hunk } from '../shared/types';
 import { BASELINE_SCHEME, baselineUri, emptyUri } from './baselineProvider';
-import { hunkStartLine } from './codeLens';
+import { hunkLensLine, hunkStartLine } from './codeLens';
 import type { PendingRef, StoreSet } from './stores';
 
 /** Settings flipped (globally) while a review diff tab is open. */
@@ -63,7 +63,10 @@ export class HunkView implements vscode.Disposable {
     return uri && this.set.find(uri);
   }
 
-  /** The hunk containing the cursor, else the nearest one below it; undefined when there is none. */
+  /**
+   * The hunk containing the cursor; else the hunk whose lens line (the first unchanged line below it) is the cursor line;
+   * else the nearest one below it; undefined when there is none.
+   */
   hunkAtCursor(ref: PendingRef): Hunk | undefined {
     const hunks = ref.file.hunks;
     // A deleted file has no `file:` editor and a single hunk (the whole file).
@@ -73,6 +76,7 @@ export class HunkView implements vscode.Disposable {
     const line = editor.selection.active.line;
     return (
       hunks.find((h) => line >= h.curStart && line < h.curStart + Math.max(h.curLines.length, 1)) ??
+      hunks.find((h) => hunkLensLine(editor.document, h) === line) ??
       hunks.find((h) => h.curStart > line)
     );
   }

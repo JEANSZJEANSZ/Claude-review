@@ -115,6 +115,20 @@ suite('hunk review', () => {
     assert.strictEqual((await hunksOf('a.txt')).length, 1);
   });
 
+  test('no-arg rejectHunk with the cursor on a hunk\'s lens line rejects that hunk', async () => {
+    await simulateClaude({ modify: 'a.txt', from: '1\n2\n3\n4\n', to: 'X\n2\n3\n4\n' });
+    await openText('a.txt', 1);
+    await vscode.commands.executeCommand('claudeReview.rejectHunk');
+    assert.strictEqual(read('a.txt'), '1\n2\n3\n4\n');
+  });
+
+  test('pure deletion: cursor on the lens line rejects it', async () => {
+    await simulateClaude({ modify: 'a.txt', from: '1\n2\n3\n', to: '1\n3\n' });
+    await openText('a.txt', 1);
+    await vscode.commands.executeCommand('claudeReview.rejectHunk');
+    assert.strictEqual(read('a.txt'), '1\n2\n3\n');
+  });
+
   test('no-arg rejectHunk with the cursor below the last hunk does nothing', async () => {
     await simulateClaude({ modify: 'a.txt', from: '1\n2\n3\n', to: 'X\n2\n3\n' });
     await openText('a.txt', 2);
