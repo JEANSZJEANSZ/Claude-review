@@ -65,13 +65,17 @@ async function readDisk(uri: vscode.Uri): Promise<Buffer | undefined> {
 export function createVscodeIO(): CurrentFileIO {
   const stamps = new Map<string, ReadStamp>();
 
+  /**
+   * Throws StaleHunkError if the editor changed since the stamped read. Called synchronously
+   * right before EVERY mutation attempt (each retry included), never only once up front, so a
+   * retry sleeping after a passed check cannot overwrite a newer keystroke. The stamp stays
+   * until the write/remove finishes; our own WorkspaceEdit re-stamps it.
+   */
   const checkFresh = (absPath: string): vscode.TextDocument | undefined => {
-    const key = keyOf(absPath);
     const doc = openDoc(absPath);
-    if (isStaleWrite(stamps.get(key), snapshot(doc))) {
+    if (isStaleWrite(stamps.get(keyOf(absPath)), snapshot(doc))) {
       throw new StaleHunkError(`${path.basename(absPath)} changed in the editor since it was read`);
     }
-    stamps.delete(key);
     return doc;
   };
 
@@ -102,39 +106,60 @@ export function createVscodeIO(): CurrentFileIO {
     },
 
     async write(absPath, data) {
-      const doc = checkFresh(absPath);
-      const uri = vscode.Uri.file(absPath);
-      const bytes = typeof data === 'string' ? Buffer.from(data, 'utf8') : data;
-      const text = typeof data === 'string' ? data : isTextBuffer(data) ? data.toString('utf8') : undefined;
-
-      if (doc && text !== undefined) {
-        const exact = editPreservesBytes(text, doc.eol === vscode.EndOfLine.CRLF ? '\r\n' : '\n');
-        // A dirty document must be saved first even on the byte-exact path below; otherwise it
-        // would keep the user's old unsaved text and conflict with the new file on disk.
-        if (exact || doc.isDirty) {
-          const edit = new vscode.WorkspaceEdit();
-          edit.replace(uri, new vscode.Range(doc.positionAt(0), doc.positionAt(doc.getText().length)), text);
-          if ((await vscode.workspace.applyEdit(edit)) && doc.isDirty) await doc.save();
-          if (exact) {
-            const disk = await readDisk(uri);
-            if (disk && disk.equals(bytes)) return;
-          }
-        }
+      const key = keyOf(absPath);
+      try {
+        await writeChecked(absPath, data);
+      } finally {
+        stamps.delete(key);
       }
-      await vscode.workspace.fs.createDirectory(vscode.Uri.file(path.dirname(absPath)));
-      // Retry: right after doc.save() Windows may still hold the file (EBUSY).
-      await retryTransient(() => vscode.workspace.fs.writeFile(uri, bytes));
     },
 
     async remove(absPath) {
-      checkFresh(absPath);
       try {
-        await retryTransient(() => vscode.workspace.fs.delete(vscode.Uri.file(absPath), { useTrash: false }));
+        await retryTransient(() => {
+          checkFresh(absPath);
+          return vscode.workspace.fs.delete(vscode.Uri.file(absPath), { useTrash: false });
+        });
       } catch (e) {
         if (!isNotFound(e)) throw e;
+      } finally {
+        stamps.delete(keyOf(absPath));
       }
     },
   };
+
+  async function writeChecked(absPath: string, data: string | Buffer): Promise<void> {
+    const doc = checkFresh(absPath);
+    const uri = vscode.Uri.file(absPath);
+    const bytes = typeof data === 'string' ? Buffer.from(data, 'utf8') : data;
+    const text = typeof data === 'string' ? data : isTextBuffer(data) ? data.toString('utf8') : undefined;
+
+    if (doc && text !== undefined) {
+      const exact = editPreservesBytes(text, doc.eol === vscode.EndOfLine.CRLF ? '\r\n' : '\n');
+      // A dirty document must be saved first even on the byte-exact path below; otherwise it
+      // would keep the user's old unsaved text and conflict with the new file on disk.
+      if (exact || doc.isDirty) {
+        const edit = new vscode.WorkspaceEdit();
+        edit.replace(uri, new vscode.Range(doc.positionAt(0), doc.positionAt(doc.getText().length)), text);
+        checkFresh(absPath);
+        const applied = await vscode.workspace.applyEdit(edit);
+        // Our own edit bumped the version: re-stamp so later checks only flag foreign edits.
+        if (applied) stamps.set(keyOf(absPath), { version: doc.version, text: doc.getText() });
+        if (applied && doc.isDirty) await doc.save();
+        if (exact) {
+          const disk = await readDisk(uri);
+          if (disk && disk.equals(bytes)) return;
+        }
+      }
+    }
+    await vscode.workspace.fs.createDirectory(vscode.Uri.file(path.dirname(absPath)));
+    // Retry: right after doc.save() Windows may still hold the file (EBUSY). Each attempt
+    // re-checks freshness; StaleHunkError is not transient, so it is never retried.
+    await retryTransient(() => {
+      checkFresh(absPath);
+      return vscode.workspace.fs.writeFile(uri, bytes);
+    });
+  }
 }
 
 export const vscodeIO: CurrentFileIO = createVscodeIO();
