@@ -16,7 +16,7 @@
     "build": "node esbuild.mjs",
     "watch": "node esbuild.mjs --watch",
     "test": "vitest run",
-    "compile:int": "tsc -p tsconfig.int.json",
+    "compile:int": "node -e \"require('fs').rmSync('out',{recursive:true,force:true})\" && tsc -p tsconfig.int.json",
     "test:int": "npm run build && npm run compile:int && vscode-test",
     "package": "vsce package"
   },
@@ -43,7 +43,118 @@
       {
         "command": "claudeReview.disable",
         "title": "Claude Review: Disable for this Workspace"
+      },
+      {
+        "command": "claudeReview.acceptAll",
+        "title": "Accept All",
+        "category": "Claude Review",
+        "icon": "$(check-all)"
+      },
+      {
+        "command": "claudeReview.rejectAll",
+        "title": "Reject All",
+        "category": "Claude Review",
+        "icon": "$(discard)"
+      },
+      {
+        "command": "claudeReview.acceptFile",
+        "title": "Accept File",
+        "category": "Claude Review",
+        "icon": "$(check)"
+      },
+      {
+        "command": "claudeReview.rejectFile",
+        "title": "Reject File",
+        "category": "Claude Review",
+        "icon": "$(close)"
+      },
+      {
+        "command": "claudeReview.openFile",
+        "title": "Open Changes",
+        "category": "Claude Review"
+      },
+      {
+        "command": "claudeReview.reveal",
+        "title": "Show Changes",
+        "category": "Claude Review"
       }
-    ]
+    ],
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "claudeReview",
+          "title": "Claude Review",
+          "icon": "$(diff)"
+        }
+      ]
+    },
+    "views": {
+      "claudeReview": [
+        {
+          "id": "claudeReview.files",
+          "name": "Changes"
+        }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "claudeReview.files",
+        "contents": "No pending Claude changes.",
+        "when": "claudeReview.enabled"
+      },
+      {
+        "view": "claudeReview.files",
+        "contents": "No pending Claude changes.\n[Enable for this Workspace](command:claudeReview.enable)",
+        "when": "!claudeReview.enabled"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "claudeReview.acceptAll",
+          "when": "view == claudeReview.files && claudeReview.hasPending && !claudeReview.running",
+          "group": "navigation@1"
+        },
+        {
+          "command": "claudeReview.rejectAll",
+          "when": "view == claudeReview.files && claudeReview.hasPending && !claudeReview.running",
+          "group": "navigation@2"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "claudeReview.acceptFile",
+          "when": "view == claudeReview.files && viewItem == pendingFile && !claudeReview.running",
+          "group": "inline@1"
+        },
+        {
+          "command": "claudeReview.rejectFile",
+          "when": "view == claudeReview.files && viewItem == pendingFile && !claudeReview.running",
+          "group": "inline@2"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "claudeReview.acceptFile",
+          "when": "false"
+        },
+        {
+          "command": "claudeReview.rejectFile",
+          "when": "false"
+        },
+        {
+          "command": "claudeReview.openFile",
+          "when": "false"
+        },
+        {
+          "command": "claudeReview.acceptAll",
+          "when": "claudeReview.hasPending && !claudeReview.running"
+        },
+        {
+          "command": "claudeReview.rejectAll",
+          "when": "claudeReview.hasPending && !claudeReview.running"
+        }
+      ]
+    }
   }
 }

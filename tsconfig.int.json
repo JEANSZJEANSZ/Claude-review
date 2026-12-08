@@ -1,5 +1,5 @@
 {
   "extends": "./tsconfig.json",
-  "compilerOptions": { "noEmit": false, "outDir": "out", "rootDir": "test/integration", "types": ["node", "mocha"] },
+  "compilerOptions": { "noEmit": false, "outDir": "out", "rootDir": ".", "types": ["node", "mocha"] },
   "include": ["test/integration"]
 }

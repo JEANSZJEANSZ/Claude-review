@@ -30,6 +30,17 @@ export class BaselineUnavailableError extends Error {
   }
 }
 
+/** AggregateError from acceptAll/rejectAll; relPaths[i] is the file errors[i] belongs to. */
+export class BatchError extends AggregateError {
+  readonly relPaths: string[];
+  constructor(errors: unknown[], relPaths: string[], message: string) {
+    super(errors, message);
+    this.name = 'BatchError';
+    this.relPaths = relPaths;
+    Object.setPrototypeOf(this, BatchError.prototype);
+  }
+}
+
 interface Analysis {
   resolved: boolean;
   status: FileStatus;
@@ -192,19 +203,22 @@ export class ReviewStore {
   private async forEachFile(verb: string, op: (relPath: string) => Promise<void>): Promise<void> {
     const snapshot = this._files.map((f) => f.relPath);
     const errors: unknown[] = [];
+    const relPaths: string[] = [];
     for (const rel of snapshot) {
       if ((await readState(this.storageDir)).running) {
         errors.push(new ReviewLockedError());
+        relPaths.push(rel);
         break;
       }
       try {
         await op(rel);
       } catch (e) {
         errors.push(e);
+        relPaths.push(rel);
       }
     }
     if (errors.length > 0) {
-      throw new AggregateError(errors, `Failed to ${verb} ${errors.length} of ${snapshot.length} file(s)`);
+      throw new BatchError(errors, relPaths, `Failed to ${verb} ${errors.length} of ${snapshot.length} file(s)`);
     }
   }
 

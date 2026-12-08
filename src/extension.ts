@@ -1,13 +1,82 @@
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { registerInstaller } from './install/installer';
+import { isEnabled, parseSettings } from './install/settings';
+import { BASELINE_SCHEME, BaselineContentProvider } from './ui/baselineProvider';
+import { registerCommands } from './ui/commands';
+import { ReviewDecorationProvider } from './ui/fileDecorations';
+import { ReviewStatusBar } from './ui/statusBar';
+import { StoreSet } from './ui/stores';
+import { ReviewTreeProvider } from './ui/tree';
+import { vscodeIO } from './ui/vscodeIO';
 
-export function activate(ctx: vscode.ExtensionContext): void {
+function folderEnabled(folder: vscode.WorkspaceFolder): boolean {
+  try {
+    const text = fs.readFileSync(path.join(folder.uri.fsPath, '.claude', 'settings.local.json'), 'utf8');
+    return isEnabled(parseSettings(text));
+  } catch {
+    return false;
+  }
+}
+
+/** Keeps the `claudeReview.enabled` context key (welcome view button) in sync with settings. */
+function trackEnabled(ctx: vscode.ExtensionContext): void {
+  const update = () =>
+    void vscode.commands.executeCommand(
+      'setContext',
+      'claudeReview.enabled',
+      (vscode.workspace.workspaceFolders ?? []).some(folderEnabled),
+    );
+  const watcher = vscode.workspace.createFileSystemWatcher('**/.claude/settings.local.json');
+  ctx.subscriptions.push(
+    watcher,
+    watcher.onDidCreate(update),
+    watcher.onDidChange(update),
+    watcher.onDidDelete(update),
+    vscode.workspace.onDidChangeWorkspaceFolders(update),
+  );
+  update();
+}
+
+export function activate(ctx: vscode.ExtensionContext) {
   const out = vscode.window.createOutputChannel('Claude Review');
   ctx.subscriptions.push(out);
   try {
     registerInstaller(ctx, out);
   } catch (e) {
     out.appendLine(`activation error: ${e instanceof Error ? e.stack ?? e.message : String(e)}`);
+  }
+
+  try {
+    const stores = new StoreSet(vscodeIO, out);
+    const tree = new ReviewTreeProvider(stores);
+    const decorations = new ReviewDecorationProvider(stores);
+    const statusBar = new ReviewStatusBar(stores);
+    const baselines = new BaselineContentProvider(stores);
+    const setContext = () => {
+      void vscode.commands.executeCommand('setContext', 'claudeReview.hasPending', stores.pending().length > 0);
+      void vscode.commands.executeCommand('setContext', 'claudeReview.running', stores.running);
+    };
+    ctx.subscriptions.push(
+      stores,
+      tree,
+      decorations,
+      statusBar,
+      baselines,
+      stores.onDidChange(setContext),
+      vscode.window.registerTreeDataProvider('claudeReview.files', tree),
+      vscode.window.registerFileDecorationProvider(decorations),
+      vscode.workspace.registerTextDocumentContentProvider(BASELINE_SCHEME, baselines),
+    );
+    setContext();
+    registerCommands(ctx, stores, out);
+    trackEnabled(ctx);
+    // Test-only API.
+    return { _test: { stores: stores.stores, tree, decorations, statusBar } };
+  } catch (e) {
+    out.appendLine(`activation error: ${e instanceof Error ? e.stack ?? e.message : String(e)}`);
+    return undefined;
   }
 }
 
