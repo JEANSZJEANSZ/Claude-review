@@ -1,0 +1,220 @@
+import * as assert from 'assert';
+import * as fs from 'fs';
+import * as path from 'path';
+import * as vscode from 'vscode';
+import { captureBaseline } from '../../src/hook/capture';
+import { writeState } from '../../src/hook/state';
+import { storageDirFor } from '../../src/shared/paths';
+import { retryTransient } from '../../src/shared/retry';
+
+async function testApi(): Promise<any> {
+  const ext = vscode.extensions.getExtension('local.claude-review')!;
+  return (await ext.activate())._test;
+}
+
+const wsDir = () => vscode.workspace.workspaceFolders![0].uri.fsPath;
+const folderKey = () => vscode.workspace.workspaceFolders![0].uri.toString();
+const storage = () => storageDirFor(wsDir(), process.env);
+const read = (rel: string) => fs.readFileSync(path.join(wsDir(), rel), 'utf8');
+
+async function waitFor(predicate: () => boolean | Promise<boolean>, timeoutMs = 8000): Promise<void> {
+  const end = Date.now() + timeoutMs;
+  for (;;) {
+    if (await predicate()) return;
+    if (Date.now() > end) throw new Error('waitFor: timed out');
+    await new Promise((r) => setTimeout(r, 50));
+  }
+}
+
+async function simulateClaude(opts: { modify?: string; create?: string }): Promise<void> {
+  const ws = wsDir();
+  await writeState(storage(), true);
+  // A real turn lasts long enough for the extension to observe running=true; wait for it.
+  const api = await testApi();
+  await waitFor(() => [...api.stores.values()].every((s: any) => s.running));
+  try {
+    for (const rel of [opts.modify, opts.create]) if (rel) await captureBaseline(ws, rel, process.env);
+    if (opts.modify) fs.writeFileSync(path.join(ws, opts.modify), 'changed by claude\n');
+    if (opts.create) fs.writeFileSync(path.join(ws, opts.create), 'brand new\n');
+  } finally {
+    await writeState(storage(), false);
+  }
+}
+
+const overviewTabs = () =>
+  vscode.window.tabGroups.all.flatMap((g) => g.tabs).filter((t) => t.input instanceof vscode.TabInputWebview && t.label === 'Claude Review');
+
+const pendingCount = async () => {
+  const api = await testApi();
+  return [...api.stores.values()].reduce((n: number, s: any) => n + s.files.length, 0);
+};
+
+suite('review overview tab', () => {
+  const w = vscode.window as any;
+
+  async function closeOverview(): Promise<void> {
+    await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+    await waitFor(() => overviewTabs().length === 0);
+  }
+
+  setup(async () => {
+    await vscode.workspace.getConfiguration('claudeReview').update('openOverviewOnStop', undefined, vscode.ConfigurationTarget.Global);
+    await closeOverview();
+    const baselines = path.join(storage(), 'baselines');
+    for (const name of fs.existsSync(baselines) ? fs.readdirSync(baselines) : []) {
+      await retryTransient(async () => fs.rmSync(path.join(baselines, name), { force: true }));
+    }
+    await writeState(storage(), false);
+    fs.writeFileSync(path.join(wsDir(), 'a.txt'), 'original\n');
+    fs.rmSync(path.join(wsDir(), 'new.txt'), { force: true });
+    const api = await testApi();
+    for (const s of api.stores.values()) await s.refresh();
+    await waitFor(async () => (await pendingCount()) === 0);
+    await closeOverview();
+  });
+
+  teardown(async () => {
+    await vscode.workspace.getConfiguration('claudeReview').update('openOverviewOnStop', undefined, vscode.ConfigurationTarget.Global);
+    await closeOverview();
+  });
+
+  test('opens on Stop when pending', async () => {
+    await simulateClaude({ modify: 'a.txt', create: 'new.txt' });
+    await waitFor(() => overviewTabs().length === 1);
+    assert.strictEqual(overviewTabs()[0].label, 'Claude Review');
+    assert.ok((await testApi()).overview.panel.isOpen);
+  });
+
+  test('does not open on Stop when nothing pending', async () => {
+    await writeState(storage(), true);
+    const api = await testApi();
+    await waitFor(() => [...api.stores.values()].every((s: any) => s.running));
+    await writeState(storage(), false);
+    await new Promise((r) => setTimeout(r, 800));
+    assert.strictEqual(overviewTabs().length, 0);
+  });
+
+  test('does not open when openOverviewOnStop is false', async () => {
+    await vscode.workspace.getConfiguration('claudeReview').update('openOverviewOnStop', false, vscode.ConfigurationTarget.Global);
+    await simulateClaude({ modify: 'a.txt' });
+    await waitFor(async () => (await pendingCount()) === 1);
+    await new Promise((r) => setTimeout(r, 800));
+    assert.strictEqual(overviewTabs().length, 0);
+  });
+
+  test('does not reopen after user closes it without a new turn', async () => {
+    await simulateClaude({ modify: 'a.txt', create: 'new.txt' });
+    await waitFor(() => overviewTabs().length === 1);
+    await closeOverview();
+    const api = await testApi();
+    for (const s of api.stores.values()) await s.refresh();
+    await new Promise((r) => setTimeout(r, 600));
+    assert.strictEqual(overviewTabs().length, 0);
+  });
+
+  test('single instance', async () => {
+    await simulateClaude({ modify: 'a.txt' });
+    await waitFor(async () => (await pendingCount()) === 1);
+    await vscode.commands.executeCommand('claudeReview.openOverview');
+    await vscode.commands.executeCommand('claudeReview.openOverview');
+    await waitFor(() => overviewTabs().length >= 1);
+    assert.strictEqual(overviewTabs().length, 1);
+  });
+
+  test('open message opens the inline diff beside', async () => {
+    await simulateClaude({ modify: 'a.txt' });
+    await waitFor(() => overviewTabs().length === 1);
+    const overviewGroup = vscode.window.tabGroups.all.find((g) => g.tabs.some((t) => t.label === 'Claude Review'))!;
+    (await testApi()).overview.post({ type: 'open', folderKey: folderKey(), relPath: 'a.txt' });
+    const diffTab = () =>
+      vscode.window.tabGroups.all
+        .flatMap((g) => g.tabs.map((t) => ({ g, t })))
+        .find(({ t }) => t.input instanceof vscode.TabInputTextDiff && t.input.original.scheme === 'claude-review');
+    await waitFor(() => !!diffTab());
+    assert.notStrictEqual(diffTab()!.g.viewColumn, overviewGroup.viewColumn);
+  });
+
+  test('accept message accepts the file', async () => {
+    await simulateClaude({ modify: 'a.txt' });
+    await waitFor(() => overviewTabs().length === 1);
+    (await testApi()).overview.post({ type: 'accept', folderKey: folderKey(), relPath: 'a.txt' });
+    await waitFor(async () => (await pendingCount()) === 0);
+    assert.strictEqual(read('a.txt'), 'changed by claude\n');
+  });
+
+  test('reject on added file asks to confirm', async () => {
+    await simulateClaude({ create: 'new.txt' });
+    await waitFor(() => overviewTabs().length === 1);
+    const orig = w.showWarningMessage;
+    const prompts: string[] = [];
+    w.showWarningMessage = async (m: string) => {
+      prompts.push(m);
+      return undefined;
+    };
+    try {
+      (await testApi()).overview.post({ type: 'reject', folderKey: folderKey(), relPath: 'new.txt' });
+      await waitFor(() => prompts.length === 1);
+    } finally {
+      w.showWarningMessage = orig;
+    }
+    assert.ok(prompts[0].includes('will be deleted'));
+    assert.ok(fs.existsSync(path.join(wsDir(), 'new.txt')));
+  });
+
+  test('accept targets the folder named by folderKey', async () => {
+    await simulateClaude({ modify: 'a.txt' });
+    await waitFor(() => overviewTabs().length === 1);
+    const origInfo = w.showInformationMessage;
+    w.showInformationMessage = async () => undefined;
+    try {
+      (await testApi()).overview.post({ type: 'accept', folderKey: 'file:///no/such/folder', relPath: 'a.txt' });
+      await new Promise((r) => setTimeout(r, 500));
+      assert.strictEqual(await pendingCount(), 1);
+    } finally {
+      w.showInformationMessage = origInfo;
+    }
+    (await testApi()).overview.post({ type: 'accept', folderKey: folderKey(), relPath: 'a.txt' });
+    await waitFor(async () => (await pendingCount()) === 0);
+  });
+
+  test('buttons do nothing while running', async () => {
+    await simulateClaude({ modify: 'a.txt' });
+    await waitFor(() => overviewTabs().length === 1);
+    await writeState(storage(), true);
+    const api = await testApi();
+    await waitFor(() => [...api.stores.values()].every((s: any) => s.running));
+    const origErr = w.showErrorMessage;
+    const errors: string[] = [];
+    w.showErrorMessage = async (m: string) => {
+      errors.push(m);
+      return undefined;
+    };
+    try {
+      api.overview.post({ type: 'accept', folderKey: folderKey(), relPath: 'a.txt' });
+      await waitFor(() => errors.length === 1);
+    } finally {
+      w.showErrorMessage = origErr;
+      await writeState(storage(), false);
+    }
+    assert.strictEqual(await pendingCount(), 1);
+    assert.strictEqual(read('a.txt'), 'changed by claude\n');
+  });
+
+  test('closes after last file resolved', async () => {
+    await simulateClaude({ modify: 'a.txt' });
+    await waitFor(() => overviewTabs().length === 1);
+    await vscode.commands.executeCommand('claudeReview.acceptAll');
+    await waitFor(() => overviewTabs().length === 0, 6000);
+    assert.ok(!(await testApi()).overview.panel.isOpen);
+  });
+
+  test('dispose during pending refresh throws nothing', async () => {
+    await simulateClaude({ modify: 'a.txt' });
+    await waitFor(() => overviewTabs().length === 1);
+    const api = await testApi();
+    for (const s of api.stores.values()) void s.refresh();
+    await closeOverview();
+    for (const s of api.stores.values()) await s.refresh();
+    assert.ok(!api.overview.panel.isOpen);
+  });
+});

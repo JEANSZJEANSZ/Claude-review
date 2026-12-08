@@ -40,11 +40,18 @@ function resolveTarget(set: StoreSet, arg: unknown): PendingRef | undefined {
     if (el) return undefined;
     return set.pending().find((p) => p.file.relPath === arg);
   }
+  if (typeof arg === 'object' && arg !== null && 'relPath' in arg && 'folderKey' in arg) {
+    const { relPath, folderKey } = arg as { relPath: string; folderKey: string };
+    return set.pending().find((p) => p.folder.uri.toString() === folderKey && p.file.relPath === relPath);
+  }
   const active = vscode.window.activeTextEditor?.document.uri;
   return active && set.find(active);
 }
 
-export function registerCommands(ctx: vscode.ExtensionContext, set: StoreSet, out: vscode.OutputChannel, view: HunkView): void {
+export function registerCommands(ctx: vscode.ExtensionContext, set: StoreSet, out: vscode.OutputChannel,
+  view: HunkView,
+  overview: { show(): void },
+): void {
   const guard =
     (fn: (...args: unknown[]) => Promise<void>) =>
     async (...args: unknown[]): Promise<void> => {
@@ -161,13 +168,15 @@ export function registerCommands(ctx: vscode.ExtensionContext, set: StoreSet, ou
       'claudeReview.openFile',
       guard(async (arg) => {
         const ref = target(arg);
-        if (ref) await view.show(ref);
+        const viewColumn = (arg as { viewColumn?: vscode.ViewColumn } | undefined)?.viewColumn;
+        if (ref) await view.show(ref, { viewColumn });
       }),
     ),
     vscode.commands.registerCommand('claudeReview.acceptHunk', guard((...a) => hunkOp('accept', a))),
     vscode.commands.registerCommand('claudeReview.rejectHunk', guard((...a) => hunkOp('reject', a))),
     vscode.commands.registerCommand('claudeReview.nextHunk', guard(() => step(1))),
     vscode.commands.registerCommand('claudeReview.prevHunk', guard(() => step(-1))),
+    vscode.commands.registerCommand('claudeReview.openOverview', () => overview.show()),
     vscode.commands.registerCommand(
       'claudeReview.reveal',
       guard(async () => {

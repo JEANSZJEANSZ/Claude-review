@@ -101,6 +101,12 @@
         "title": "Previous Hunk",
         "category": "Claude Review",
         "icon": "$(arrow-up)"
+      },
+      {
+        "command": "claudeReview.openOverview",
+        "title": "Open Review Tab",
+        "category": "Claude Review",
+        "icon": "$(list-flat)"
       }
     ],
     "viewsContainers": {
@@ -143,6 +149,11 @@
           "command": "claudeReview.rejectAll",
           "when": "view == claudeReview.files && claudeReview.hasPending && !claudeReview.running",
           "group": "navigation@2"
+        },
+        {
+          "command": "claudeReview.openOverview",
+          "when": "view == claudeReview.files && claudeReview.hasPending",
+          "group": "navigation@0"
         }
       ],
       "view/item/context": [
@@ -249,6 +260,16 @@
         "key": "shift+alt+f5",
         "when": "claudeReview.fileHasHunks && !claudeReview.running"
       }
-    ]
+    ],
+    "configuration": {
+      "title": "Claude Review",
+      "properties": {
+        "claudeReview.openOverviewOnStop": {
+          "type": "boolean",
+          "default": true,
+          "description": "Open the Claude Review tab when Claude finishes a turn with pending changes."
+        }
+      }
+    }
   }
 }

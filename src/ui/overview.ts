@@ -1,0 +1,116 @@
+import * as crypto from 'node:crypto';
+import * as vscode from 'vscode';
+import type { StoreSet } from './stores';
+import { buildOverviewModel, renderOverviewHtml } from './overviewModel';
+
+const CLOSE_DELAY_MS = 1500;
+
+const COMMANDS: Record<string, string> = {
+  accept: 'claudeReview.acceptFile',
+  reject: 'claudeReview.rejectFile',
+  acceptAll: 'claudeReview.acceptAll',
+  rejectAll: 'claudeReview.rejectAll',
+};
+
+/** The `Claude Review` editor tab: a live list of pending files. A view over the stores, no state of its own. */
+export class OverviewPanel implements vscode.Disposable {
+  private panel: vscode.WebviewPanel | undefined;
+  private closeTimer: NodeJS.Timeout | undefined;
+  private lastHtml = '';
+  private hadFiles = false;
+  private readonly sub: vscode.Disposable;
+
+  constructor(private readonly set: StoreSet) {
+    this.sub = set.onDidChange(() => this.refresh());
+  }
+
+  get isOpen(): boolean {
+    return this.panel !== undefined;
+  }
+
+  /** Open the tab, or reveal and refresh it when already open. */
+  show(): void {
+    if (this.panel) {
+      this.panel.reveal();
+    } else {
+      const panel = vscode.window.createWebviewPanel('claudeReview.overview', 'Claude Review', vscode.ViewColumn.Active, {
+        enableScripts: true,
+      });
+      this.panel = panel;
+      this.lastHtml = '';
+      this.hadFiles = false;
+      panel.webview.onDidReceiveMessage((m) => this.handle(m));
+      panel.onDidDispose(() => {
+        this.clearTimer();
+        this.panel = undefined;
+      });
+    }
+    this.refresh();
+  }
+
+  /** Handle a webview message (also the test entry point). */
+  handle(msg: unknown): void {
+    const m = msg as { type?: unknown; folderKey?: unknown; relPath?: unknown } | undefined;
+    if (!m || typeof m.type !== 'string') return;
+    if (m.type === 'acceptAll' || m.type === 'rejectAll') {
+      void vscode.commands.executeCommand(COMMANDS[m.type]);
+      return;
+    }
+    if (typeof m.folderKey !== 'string' || typeof m.relPath !== 'string') return;
+    const arg = { relPath: m.relPath, folderKey: m.folderKey };
+    if (m.type === 'open') void vscode.commands.executeCommand('claudeReview.openFile', { ...arg, viewColumn: vscode.ViewColumn.Beside });
+    else if (COMMANDS[m.type]) void vscode.commands.executeCommand(COMMANDS[m.type], arg);
+  }
+
+  dispose(): void {
+    this.sub.dispose();
+    this.clearTimer();
+    const p = this.panel;
+    this.panel = undefined;
+    p?.dispose();
+  }
+
+  private refresh(): void {
+    const panel = this.panel;
+    if (!panel) return;
+    const model = buildOverviewModel(
+      this.set.running,
+      this.set.pending().map((p) => ({ folderKey: p.folder.uri.toString(), folderName: p.folder.name, file: p.file })),
+    );
+    // Nonce is fixed per panel render; skip identical re-renders so the scroll position survives.
+    const nonce = crypto.randomBytes(16).toString('base64');
+    const html = renderOverviewHtml(model, nonce, panel.webview.cspSource);
+    const key = html.replaceAll(nonce, '');
+    if (key !== this.lastHtml) {
+      this.lastHtml = key;
+      panel.webview.html = html;
+    }
+    if (model.fileCount > 0) {
+      this.hadFiles = true;
+      this.clearTimer();
+    } else if (this.hadFiles && !this.closeTimer) {
+      this.closeTimer = setTimeout(() => {
+        this.closeTimer = undefined;
+        this.panel?.dispose();
+      }, CLOSE_DELAY_MS);
+    }
+  }
+
+  private clearTimer(): void {
+    if (this.closeTimer) clearTimeout(this.closeTimer);
+    this.closeTimer = undefined;
+  }
+}
+
+/** Open the overview when Claude finishes a turn (running true -> false) with pending files. */
+export function watchStop(set: StoreSet, panel: OverviewPanel): vscode.Disposable {
+  let wasRunning = set.running;
+  return set.onDidChange(() => {
+    const running = set.running;
+    const stopped = wasRunning && !running;
+    wasRunning = running;
+    if (!stopped || set.pending().length === 0) return;
+    if (!vscode.workspace.getConfiguration('claudeReview').get<boolean>('openOverviewOnStop', true)) return;
+    panel.show();
+  });
+}

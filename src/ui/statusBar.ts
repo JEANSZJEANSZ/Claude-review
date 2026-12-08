@@ -11,7 +11,7 @@ export class ReviewStatusBar implements vscode.Disposable {
 
   constructor(private readonly set: StoreSet) {
     this.item.name = 'Claude Review';
-    this.item.command = 'claudeReview.reveal';
+    this.item.command = 'claudeReview.openOverview';
     this.sub = set.onDidChange(() => this.update());
     this.update();
   }

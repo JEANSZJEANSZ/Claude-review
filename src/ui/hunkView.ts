@@ -41,16 +41,16 @@ export class HunkView implements vscode.Disposable {
   }
 
   /** Open the review view: inline diff vs the baseline (or a plain editor when there is no text baseline). */
-  async show(ref: PendingRef, opts: { line?: number } = {}): Promise<void> {
+  async show(ref: PendingRef, opts: { line?: number; viewColumn?: vscode.ViewColumn } = {}): Promise<void> {
     const fileUri = vscode.Uri.file(ref.file.absPath);
     const title = `${path.posix.basename(ref.file.relPath)} (Claude changes)`;
     const left = baselineUri(ref.folder, ref.file.relPath);
     if (ref.file.isBinary) {
-      await vscode.commands.executeCommand('vscode.open', fileUri);
+      await vscode.commands.executeCommand('vscode.open', fileUri, opts.viewColumn);
       return;
     }
     const right = ref.file.status === 'deleted' ? emptyUri(ref.folder, ref.file.relPath) : fileUri;
-    await vscode.commands.executeCommand('vscode.diff', left, right, title);
+    await vscode.commands.executeCommand('vscode.diff', left, right, title, opts.viewColumn === undefined ? undefined : { viewColumn: opts.viewColumn });
     if (opts.line !== undefined) {
       const editor = await this.waitForEditor(ref);
       if (editor) this.reveal(editor, opts.line);

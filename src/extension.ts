@@ -8,6 +8,7 @@ import { HunkCodeLensProvider, HunkHoverProvider } from './ui/codeLens';
 import { registerCommands } from './ui/commands';
 import { ReviewDecorationProvider } from './ui/fileDecorations';
 import { HunkView } from './ui/hunkView';
+import { OverviewPanel, watchStop } from './ui/overview';
 import { ReviewStatusBar } from './ui/statusBar';
 import { StoreSet } from './ui/stores';
 import { ReviewTreeProvider } from './ui/tree';
@@ -58,6 +59,7 @@ export function activate(ctx: vscode.ExtensionContext) {
     const baselines = new BaselineContentProvider(stores);
     const lenses = new HunkCodeLensProvider(stores);
     const hunkView = new HunkView(ctx, stores);
+    const overview = new OverviewPanel(stores);
     const setContext = () => {
       void vscode.commands.executeCommand('setContext', 'claudeReview.hasPending', stores.pending().length > 0);
       void vscode.commands.executeCommand('setContext', 'claudeReview.running', stores.running);
@@ -70,6 +72,8 @@ export function activate(ctx: vscode.ExtensionContext) {
       baselines,
       lenses,
       hunkView,
+      overview,
+      watchStop(stores, overview),
       stores.onDidChange(setContext),
       vscode.window.registerTreeDataProvider('claudeReview.files', tree),
       vscode.window.registerFileDecorationProvider(decorations),
@@ -78,10 +82,18 @@ export function activate(ctx: vscode.ExtensionContext) {
       vscode.languages.registerHoverProvider({ scheme: 'file' }, new HunkHoverProvider(stores)),
     );
     setContext();
-    registerCommands(ctx, stores, out, hunkView);
+    registerCommands(ctx, stores, out, hunkView, overview);
     trackEnabled(ctx);
     // Test-only API.
-    return { _test: { stores: stores.stores, tree, decorations, statusBar } };
+    return {
+      _test: {
+        stores: stores.stores,
+        tree,
+        decorations,
+        statusBar,
+        overview: { panel: overview, post: (msg: unknown) => overview.handle(msg) },
+      },
+    };
   } catch (e) {
     out.appendLine(`activation error: ${e instanceof Error ? e.stack ?? e.message : String(e)}`);
     return undefined;
