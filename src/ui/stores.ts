@@ -116,7 +116,7 @@ export class StoreSet implements vscode.Disposable {
     const key = folder.uri.toString();
     if (this.entries.has(key)) return;
     const storageDir = storageDirFor(folder.uri.fsPath, process.env);
-    const store = new ReviewStore({ projectDir: folder.uri.fsPath, storageDir, io: this.io });
+    const store = new ReviewStore({ projectDir: folder.uri.fsPath, storageDir, io: this.io, log: (m) => this.out.appendLine(m) });
     const entry: Entry = { folder, store, disposables: [], timer: undefined };
     entry.disposables.push(store.onDidChange(() => this.emitter.fire()));
     for (const w of this.watch(storageDir, () => this.schedule(entry))) {

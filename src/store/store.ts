@@ -101,6 +101,8 @@ export class ReviewStore {
   private readonly projectDir: string;
   private readonly storageDir: string;
   private readonly io: CurrentFileIO;
+  private readonly log: (message: string) => void;
+  private readonly loggedInvalid = new Set<string>();
   private _files: readonly PendingFile[] = [];
   private _running = false;
   private _stateUpdatedAt = '';
@@ -109,7 +111,8 @@ export class ReviewStore {
   private opChain: Promise<unknown> = Promise.resolve();
   private refreshChain: Promise<unknown> = Promise.resolve();
 
-  constructor(opts: { projectDir: string; storageDir: string; io: CurrentFileIO }) {
+  constructor(opts: { projectDir: string; storageDir: string; io: CurrentFileIO; log?: (message: string) => void }) {
+    this.log = opts.log ?? (() => undefined);
     this.projectDir = opts.projectDir;
     this.storageDir = opts.storageDir;
     this.io = opts.io;
@@ -312,7 +315,16 @@ export class ReviewStore {
       if (!name.endsWith('.json')) continue;
       const file = path.join(dir, name);
       const rec = await this.readRecordFile(file);
-      if (rec === undefined || rec === 'invalid') continue; // gone, or not ready: skip, keep file
+      if (rec === undefined) continue; // gone
+      if (rec === 'invalid') {
+        // Corrupt or hook mid-write: skip, keep the file; log once per name.
+        if (!this.loggedInvalid.has(name)) {
+          this.loggedInvalid.add(name);
+          this.log(`skipping unreadable baseline ${name}`);
+        }
+        continue;
+      }
+      this.loggedInvalid.delete(name);
       const abs = this.absPathFor(rec.relPath)!;
       const a = analyze(rec, await this.io.read(abs));
       if (a.resolved) {
