@@ -33,5 +33,17 @@
     "esbuild": "^0.28.2",
     "typescript": "~5.9",
     "vitest": "^3.2.7"
+  },
+  "contributes": {
+    "commands": [
+      {
+        "command": "claudeReview.enable",
+        "title": "Claude Review: Enable for this Workspace"
+      },
+      {
+        "command": "claudeReview.disable",
+        "title": "Claude Review: Disable for this Workspace"
+      }
+    ]
   }
 }
