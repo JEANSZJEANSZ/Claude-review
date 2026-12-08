@@ -24,6 +24,11 @@ export class OverviewPanel implements vscode.Disposable {
     this.sub = set.onDidChange(() => this.refresh());
   }
 
+  /** Current HTML of the open tab (test hook); undefined when closed. */
+  get html(): string | undefined {
+    return this.panel?.webview.html;
+  }
+
   get isOpen(): boolean {
     return this.panel !== undefined;
   }

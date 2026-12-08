@@ -100,10 +100,18 @@ suite('edge cases', () => {
     assert.strictEqual((await hunksOf('a.txt')).length, 1);
     const edit = new vscode.WorkspaceEdit();
     edit.replace(doc.uri, new vscode.Range(2, 0, 2, 1), 'Z');
-    const t0 = Date.now();
-    assert.ok(await vscode.workspace.applyEdit(edit));
-    await waitFor(async () => (await hunksOf('a.txt')).length === 2, 300);
-    assert.ok(Date.now() - t0 < 300 + 100);
+    const w = vscode.window as any;
+    const origErr = w.showErrorMessage;
+    const errors: string[] = [];
+    w.showErrorMessage = async (m: string) => void errors.push(m);
+    try {
+      assert.ok(await vscode.workspace.applyEdit(edit));
+      await waitFor(async () => (await hunksOf('a.txt')).length === 2, 300);
+      await new Promise((r) => setTimeout(r, 200));
+    } finally {
+      w.showErrorMessage = origErr;
+    }
+    assert.deepStrictEqual(errors, []);
     await vscode.commands.executeCommand('workbench.action.files.revert');
   });
 
@@ -119,6 +127,8 @@ suite('edge cases', () => {
     assert.strictEqual(read('a.txt'), '1\n2\n');
     assert.strictEqual(doc.getText().replace(/\r\n/g, '\n'), '1\n2\n');
     assert.ok(!doc.isDirty, 'buffer saved');
+    await vscode.window.showTextDocument(doc);
+    assert.strictEqual(vscode.window.activeTextEditor?.document, doc);
     await vscode.commands.executeCommand('undo');
     assert.strictEqual(doc.getText().replace(/\r\n/g, '\n'), 'X\n2\nuser\n');
     await vscode.commands.executeCommand('workbench.action.files.revert');

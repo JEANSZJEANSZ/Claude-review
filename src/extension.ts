@@ -89,7 +89,7 @@ export function activate(ctx: vscode.ExtensionContext) {
         decorations,
         statusBar,
         lifecycle,
-        overview: { panel: overview, post: (msg: unknown) => overview.handle(msg) },
+        overview: { panel: overview, html: () => overview.html, post: (msg: unknown) => overview.handle(msg) },
       },
     };
   } catch (e) {
