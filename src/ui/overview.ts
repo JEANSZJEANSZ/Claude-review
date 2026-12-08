@@ -5,12 +5,12 @@ import { buildOverviewModel, renderOverviewHtml } from './overviewModel';
 
 const CLOSE_DELAY_MS = 1500;
 
-const COMMANDS: Record<string, string> = {
-  accept: 'claudeReview.acceptFile',
-  reject: 'claudeReview.rejectFile',
-  acceptAll: 'claudeReview.acceptAll',
-  rejectAll: 'claudeReview.rejectAll',
-};
+const COMMANDS = new Map<string, string>([
+  ['accept', 'claudeReview.acceptFile'],
+  ['reject', 'claudeReview.rejectFile'],
+  ['acceptAll', 'claudeReview.acceptAll'],
+  ['rejectAll', 'claudeReview.rejectAll'],
+]);
 
 /** The `Claude Review` editor tab: a live list of pending files. A view over the stores, no state of its own. */
 export class OverviewPanel implements vscode.Disposable {
@@ -29,13 +29,16 @@ export class OverviewPanel implements vscode.Disposable {
   }
 
   /** Open the tab, or reveal and refresh it when already open. */
-  show(): void {
+  show(preserveFocus = false): void {
     if (this.panel) {
-      this.panel.reveal();
+      this.panel.reveal(undefined, preserveFocus);
     } else {
-      const panel = vscode.window.createWebviewPanel('claudeReview.overview', 'Claude Review', vscode.ViewColumn.Active, {
-        enableScripts: true,
-      });
+      const panel = vscode.window.createWebviewPanel(
+        'claudeReview.overview',
+        'Claude Review',
+        { viewColumn: vscode.ViewColumn.Active, preserveFocus },
+        { enableScripts: true },
+      );
       this.panel = panel;
       this.lastHtml = '';
       this.hadFiles = false;
@@ -52,14 +55,16 @@ export class OverviewPanel implements vscode.Disposable {
   handle(msg: unknown): void {
     const m = msg as { type?: unknown; folderKey?: unknown; relPath?: unknown } | undefined;
     if (!m || typeof m.type !== 'string') return;
+    const command = m.type === 'open' ? 'claudeReview.openFile' : COMMANDS.get(m.type);
+    if (!command) return;
     if (m.type === 'acceptAll' || m.type === 'rejectAll') {
-      void vscode.commands.executeCommand(COMMANDS[m.type]);
+      void vscode.commands.executeCommand(command);
       return;
     }
     if (typeof m.folderKey !== 'string' || typeof m.relPath !== 'string') return;
     const arg = { relPath: m.relPath, folderKey: m.folderKey };
-    if (m.type === 'open') void vscode.commands.executeCommand('claudeReview.openFile', { ...arg, viewColumn: vscode.ViewColumn.Beside });
-    else if (COMMANDS[m.type]) void vscode.commands.executeCommand(COMMANDS[m.type], arg);
+    if (m.type === 'open') void vscode.commands.executeCommand(command, { ...arg, viewColumn: vscode.ViewColumn.Beside });
+    else void vscode.commands.executeCommand(command, arg);
   }
 
   dispose(): void {
@@ -111,6 +116,6 @@ export function watchStop(set: StoreSet, panel: OverviewPanel): vscode.Disposabl
     wasRunning = running;
     if (!stopped || set.pending().length === 0) return;
     if (!vscode.workspace.getConfiguration('claudeReview').get<boolean>('openOverviewOnStop', true)) return;
-    panel.show();
+    panel.show(true); // pop up visibly, but never take keyboard focus from what the user is doing
   });
 }

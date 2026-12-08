@@ -217,4 +217,55 @@ suite('review overview tab', () => {
     for (const s of api.stores.values()) await s.refresh();
     assert.ok(!api.overview.panel.isOpen);
   });
+
+  test('messages with prototype-ish types are ignored', async () => {
+    await simulateClaude({ modify: 'a.txt' });
+    await waitFor(() => overviewTabs().length === 1);
+    const orig = vscode.commands.executeCommand;
+    let calls = 0;
+    (vscode.commands as any).executeCommand = (...a: unknown[]) => {
+      if (String(a[0]).startsWith('claudeReview.')) calls++;
+      return (orig as any)(...a);
+    };
+    const rejections: unknown[] = [];
+    const onRej = (e: unknown) => rejections.push(e);
+    process.on('unhandledRejection', onRej);
+    try {
+      const { overview } = await testApi();
+      for (const type of ['constructor', '__proto__', 'toString', 'hasOwnProperty']) {
+        overview.post({ type, folderKey: folderKey(), relPath: 'a.txt' });
+      }
+      await new Promise((r) => setTimeout(r, 300));
+    } finally {
+      process.off('unhandledRejection', onRej);
+      (vscode.commands as any).executeCommand = orig;
+    }
+    assert.strictEqual(calls, 0);
+    assert.deepStrictEqual(rejections, []);
+    assert.strictEqual(await pendingCount(), 1);
+  });
+
+  test('auto-open keeps focus where it was; the command takes focus', async () => {
+    // The API cannot tell which of two editors in one group has keyboard focus, so assert the
+    // preserveFocus option the panel is created with (visible tab, focus left alone).
+    const w2 = vscode.window as any;
+    const orig = w2.createWebviewPanel;
+    const seen: boolean[] = [];
+    w2.createWebviewPanel = (type: string, title: string, show: any, opts: any) => {
+      seen.push(!!show.preserveFocus);
+      return orig.call(vscode.window, type, title, show, opts);
+    };
+    try {
+      await simulateClaude({ modify: 'a.txt' });
+      await waitFor(() => overviewTabs().length === 1);
+      assert.deepStrictEqual(seen, [true]);
+      assert.strictEqual(overviewTabs()[0].group.activeTab?.label, 'Claude Review', 'visible');
+      await closeOverview();
+      await vscode.commands.executeCommand('claudeReview.openOverview');
+      await waitFor(() => overviewTabs().length === 1);
+      assert.deepStrictEqual(seen, [true, false]);
+    } finally {
+      w2.createWebviewPanel = orig;
+    }
+  });
 });
