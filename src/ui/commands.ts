@@ -84,13 +84,19 @@ export function registerCommands(ctx: vscode.ExtensionContext, set: StoreSet, ou
   /** True when the command comes from the review editor of `ref` (not from typing in another editor). */
   const inReviewEditor = (ref: PendingRef): boolean => {
     const active = view.activeRef();
-    return !!active && active.store === ref.store && active.file.relPath === ref.file.relPath;
+    // focusedOn: a click on the review page (a webview) must not count, even if Cursor still reports the file's
+    // editor as activeTextEditor.
+    return !!active && active.store === ref.store && active.file.relPath === ref.file.relPath && view.focusedOn(ref);
   };
 
-  /** True for the overview's `{relPath, folderKey}` and the tree's element ids, or from the file's own editor. */
+  /**
+   * Whether a file-level Accept/Reject should jump to the next change in the editor: from a tree row, or while the
+   * file's own review editor is active. Not from the review page or the chat view (`{relPath, folderKey}`) with no
+   * editor of that file open: the page moves its own highlight, and opening an editor there is unexpected.
+   */
   const fromUiArg = (arg: unknown, ref: PendingRef): boolean => {
     if (typeof arg === 'string') return parseElement(arg) !== undefined; // a bare relPath is a programmatic call
-    return (typeof arg === 'object' && arg !== null && 'folderKey' in arg) || inReviewEditor(ref);
+    return inReviewEditor(ref);
   };
 
   /** Accept/reject one hunk: given as (relPath, hunkId, folderKey) or the hunk at the cursor. */

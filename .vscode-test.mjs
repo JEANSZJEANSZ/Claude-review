@@ -19,7 +19,8 @@ const multiFile = join(multi, 'multi.code-workspace');
 writeFileSync(multiFile, JSON.stringify({ folders: [{ path: 'alpha' }, { path: 'beta' }] }));
 const multiHome = mkdtempSync(join(tmpdir(), 'claude-review-home-'));
 
-const mocha = { ui: 'tdd', timeout: 20000 };
+// MOCHA_GREP=<text> runs only the matching tests (handy while iterating).
+const mocha = { ui: 'tdd', timeout: 20000, ...(process.env.MOCHA_GREP ? { grep: process.env.MOCHA_GREP } : {}) };
 
 export default defineConfig([
   {

@@ -296,6 +296,39 @@ suite('review overview tab', () => {
     await waitFor(async () => (await pendingCount()) === 0);
   });
 
+  test('Keep File on the page keeps the file without opening any editor', async () => {
+    await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+    await simulateClaude({ modify: 'a.txt', create: 'new.txt' });
+    await waitFor(async () => overviewTabs().length === 1 && (await pendingCount()) === 2);
+    await waitFor(() => vscode.window.visibleTextEditors.length === 0);
+    (await testApi()).overview.post({ type: 'accept', folderKey: folderKey(), relPath: 'a.txt' });
+    await waitFor(async () => (await pendingCount()) === 1);
+    await new Promise((r) => setTimeout(r, 500)); // the old jump-to-next opened new.txt here
+    assert.deepStrictEqual(vscode.window.visibleTextEditors.map((e) => e.document.uri.fsPath), []);
+    assert.strictEqual(overviewTabs().length, 1);
+  });
+
+  test('Keep File after Open in Editor: the diff tab closes, the plain file is not opened', async () => {
+    await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+    await simulateClaude({ modify: 'a.txt', create: 'new.txt' });
+    await waitFor(async () => overviewTabs().length === 1 && (await pendingCount()) === 2);
+    const api = await testApi();
+    const aPath = path.join(wsDir(), 'a.txt');
+    const isA = (t: vscode.Tab) => t.input instanceof vscode.TabInputTextDiff && t.input.modified.fsPath === aPath;
+    const allTabs = () => vscode.window.tabGroups.all.flatMap((g) => g.tabs);
+    api.overview.post({ type: 'open', folderKey: folderKey(), relPath: 'a.txt' });
+    await waitFor(() => allTabs().some(isA));
+    await vscode.commands.executeCommand('claudeReview.openOverview'); // back to the page; a.txt's diff stays the group's last text tab
+    await waitFor(() => vscode.window.tabGroups.activeTabGroup.activeTab?.label === 'Claude Review');
+    api.overview.post({ type: 'accept', folderKey: folderKey(), relPath: 'a.txt' });
+    await waitFor(async () => (await pendingCount()) === 1);
+    await waitFor(() => !allTabs().some(isA)); // its review diff is closed
+    await new Promise((r) => setTimeout(r, 500));
+    const opened = allTabs().filter((t) => t.input instanceof vscode.TabInputText && t.input.uri.fsPath === aPath);
+    assert.strictEqual(opened.length, 0, 'a.txt must not be reopened as a plain editor');
+    assert.strictEqual(vscode.window.tabGroups.activeTabGroup.activeTab?.label, 'Claude Review');
+  });
+
   test('buttons do nothing while running', async () => {
     await simulateClaude({ modify: 'a.txt' });
     await waitFor(() => overviewTabs().length === 1);

@@ -73,6 +73,19 @@ export class HunkView implements vscode.Disposable {
   }
 
   /** Pending file behind the active editor (either side of a review diff). */
+  /**
+   * Whether the focused tab (active tab of the active group) shows `ref`'s file, as a review diff or plain editor.
+   * Unlike `activeTextEditor`, this is false while a webview such as the review page has focus (Cursor keeps
+   * reporting the last text editor as active then).
+   */
+  focusedOn(ref: PendingRef): boolean {
+    const input = vscode.window.tabGroups.activeTabGroup.activeTab?.input;
+    const uri =
+      input instanceof vscode.TabInputTextDiff ? input.modified : input instanceof vscode.TabInputText ? input.uri : undefined;
+    const r = uri && this.set.find(uri);
+    return !!r && r.store === ref.store && r.file.relPath === ref.file.relPath;
+  }
+
   activeRef(): PendingRef | undefined {
     const uri = vscode.window.activeTextEditor?.document.uri;
     return uri && this.set.find(uri);
@@ -242,7 +255,9 @@ export class HunkView implements vscode.Disposable {
         const ref = this.set.find(input.original);
         if (ref && (ref.file.status === 'deleted' || (!ref.file.isBinary && ref.file.hunks.length > 0))) continue;
         const fileUri = this.fileUriOf(input.original);
-        const doReopen = reopen && tab.isActive && fileUri && (await this.exists(fileUri));
+        // Reopen the plain file only if the user was looking at this diff (active tab of the focused group), not
+        // when it merely sat behind the review page in its group.
+        const doReopen = reopen && tab.isActive && tab.group.isActive && fileUri && (await this.exists(fileUri));
         await vscode.window.tabGroups.close(tab);
         if (doReopen) await vscode.window.showTextDocument(fileUri);
       }
