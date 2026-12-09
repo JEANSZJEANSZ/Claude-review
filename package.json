@@ -150,7 +150,7 @@
           "type": "webview",
           "id": "claudeReview.chatBar",
           "name": "Claude Review",
-          "when": "claudeReview.hasPending && claudeReview.claudeCodeInstalled"
+          "when": "claudeReview.hasPending && claudeReview.claudeCodeInstalled && !claude-code:doesNotSupportSecondarySidebar"
         }
       ],
       "claude-sidebar": [
@@ -158,7 +158,7 @@
           "type": "webview",
           "id": "claudeReview.chatBarPrimary",
           "name": "Claude Review",
-          "when": "claudeReview.hasPending && claudeReview.claudeCodeInstalled"
+          "when": "claudeReview.hasPending && claudeReview.claudeCodeInstalled && claude-code:doesNotSupportSecondarySidebar"
         }
       ]
     },

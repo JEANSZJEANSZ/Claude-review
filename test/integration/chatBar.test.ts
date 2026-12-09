@@ -50,16 +50,18 @@ suite('chat bar (Claude sidebar view)', () => {
     for (const s of api.stores.values()) await s.refresh();
   });
 
-  test('is contributed into both Claude Code sidebar containers, shown only with pending changes', () => {
+  test('is contributed into the Claude Code sidebar that holds the chat, only with pending changes', () => {
     const views = vscode.extensions.getExtension('local.claude-review')!.packageJSON.contributes.views;
     assert.deepStrictEqual(
       [views['claude-sidebar-secondary'][0].id, views['claude-sidebar'][0].id],
       ['claudeReview.chatBar', 'claudeReview.chatBarPrimary'],
     );
-    for (const c of ['claude-sidebar-secondary', 'claude-sidebar']) {
-      assert.strictEqual(views[c][0].type, 'webview');
-      assert.strictEqual(views[c][0].when, 'claudeReview.hasPending && claudeReview.claudeCodeInstalled');
-    }
+    // Same condition Claude Code uses for its own chat view in each container: otherwise our view alone
+    // makes the unused container (an extra "Claude Code" activity-bar icon) appear.
+    const base = 'claudeReview.hasPending && claudeReview.claudeCodeInstalled';
+    assert.strictEqual(views['claude-sidebar-secondary'][0].when, `${base} && !claude-code:doesNotSupportSecondarySidebar`);
+    assert.strictEqual(views['claude-sidebar'][0].when, `${base} && claude-code:doesNotSupportSecondarySidebar`);
+    for (const c of ['claude-sidebar-secondary', 'claude-sidebar']) assert.strictEqual(views[c][0].type, 'webview');
   });
 
   test('without the Claude Code extension the views stay hidden (no fallback into the Explorer)', () => {
