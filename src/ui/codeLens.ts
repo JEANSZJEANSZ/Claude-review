@@ -5,7 +5,7 @@ import { controlsMode, onControlsConfigChange } from './controls';
 import type { PendingRef, StoreSet } from './stores';
 
 /** Number of real lines in a document (a trailing newline does not start another line). */
-function contentLines(doc: vscode.TextDocument): number {
+export function contentLines(doc: vscode.TextDocument): number {
   return doc.lineAt(doc.lineCount - 1).text === '' ? doc.lineCount - 1 : doc.lineCount;
 }
 
@@ -25,7 +25,7 @@ export function hunkArgs(ref: PendingRef, h: Hunk): [string, string, string] {
   return [ref.file.relPath, h.id, ref.folder.uri.toString()];
 }
 
-/** Accept / Reject lenses per hunk (fallback for the Undo / Keep chips); Restore / Delete lenses on a deleted file's empty side. */
+/** Accept / Reject lenses per hunk (fallback for the Undo / Keep pills); Restore / Delete lenses on a deleted file's empty side. */
 export class HunkCodeLensProvider implements vscode.CodeLensProvider, vscode.Disposable {
   private readonly emitter = new vscode.EventEmitter<void>();
   readonly onDidChangeCodeLenses = this.emitter.event;
@@ -39,7 +39,7 @@ export class HunkCodeLensProvider implements vscode.CodeLensProvider, vscode.Dis
     const ref = this.set.find(doc.uri);
     if (!ref || ref.store.running || ref.file.isBinary) return [];
     if (doc.uri.scheme === 'claude-review') return doc.uri.fragment === EMPTY_FRAGMENT ? this.deletedLenses(ref, doc) : [];
-    if (ref.file.status === 'deleted' || controlsMode(doc) !== 'codelens') return []; // chips are the default
+    if (ref.file.status === 'deleted' || controlsMode(doc) !== 'codelens') return []; // pills are the default
     return ref.file.hunks.flatMap((h) => {
       const line = hunkLensLine(doc, h);
       const range = new vscode.Range(line, 0, line, 0);

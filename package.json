@@ -126,6 +126,16 @@
         "command": "claudeReview.unlock",
         "title": "Unlock Stale Review",
         "category": "Claude Review"
+      },
+      {
+        "command": "claudeReview.undoThread",
+        "title": "Undo",
+        "category": "Claude Review"
+      },
+      {
+        "command": "claudeReview.keepThread",
+        "title": "Keep",
+        "category": "Claude Review"
       }
     ],
     "viewsContainers": {
@@ -235,6 +245,14 @@
         {
           "command": "claudeReview.keepAll",
           "when": "false"
+        },
+        {
+          "command": "claudeReview.undoThread",
+          "when": "false"
+        },
+        {
+          "command": "claudeReview.keepThread",
+          "when": "false"
         }
       ],
       "editor/title": [
@@ -267,6 +285,18 @@
           "command": "claudeReview.rejectFile",
           "when": "claudeReview.fileHasHunks && !claudeReview.running",
           "group": "navigation@6"
+        }
+      ],
+      "comments/commentThread/title": [
+        {
+          "command": "claudeReview.undoThread",
+          "group": "inline@1",
+          "when": "commentController == claudeReview && commentThread == claudeHunk"
+        },
+        {
+          "command": "claudeReview.keepThread",
+          "group": "inline@2",
+          "when": "commentController == claudeReview && commentThread == claudeHunk"
         }
       ]
     },
@@ -318,17 +348,69 @@
         "claudeReview.controls": {
           "type": "string",
           "enum": [
-            "chips",
+            "pills",
             "codelens"
           ],
-          "default": "chips",
+          "default": "pills",
           "enumDescriptions": [
-            "Undo / Keep chips at the end of each change (needs editor.inlayHints.enabled on); falls back to CodeLens when inlay hints are off.",
+            "Undo / Keep pills at the end of each change (they show the shortcuts) and a bar with real Undo / Keep buttons under it.",
             "Accept / Reject CodeLens lines below each change."
           ],
           "description": "How per-change Keep / Undo controls are shown in the review editor."
         }
       }
-    }
+    },
+    "colors": [
+      {
+        "id": "claudeReview.keepBackground",
+        "description": "Background of the Keep pill at the end of a Claude change.",
+        "defaults": {
+          "dark": "#5FB97A",
+          "light": "#2E7D32",
+          "highContrast": "#3FB950",
+          "highContrastLight": "#1A7F37"
+        }
+      },
+      {
+        "id": "claudeReview.keepForeground",
+        "description": "Text of the Keep pill.",
+        "defaults": {
+          "dark": "#0B1F12",
+          "light": "#FFFFFF",
+          "highContrast": "#000000",
+          "highContrastLight": "#FFFFFF"
+        }
+      },
+      {
+        "id": "claudeReview.undoBackground",
+        "description": "Background of the Undo pill at the end of a Claude change.",
+        "defaults": {
+          "dark": "#1F2933",
+          "light": "#EEF0F2",
+          "highContrast": "#000000",
+          "highContrastLight": "#FFFFFF"
+        }
+      },
+      {
+        "id": "claudeReview.undoForeground",
+        "description": "Text of the Undo pill.",
+        "defaults": {
+          "dark": "#E6EDF3",
+          "light": "#1F2328",
+          "highContrast": "#FFFFFF",
+          "highContrastLight": "#000000"
+        }
+      },
+      {
+        "id": "claudeReview.undoBorder",
+        "description": "Border of the Undo pill.",
+        "defaults": {
+          "dark": "#3D4B57",
+          "light": "#C4C9CF",
+          "highContrast": "#6FC3DF",
+          "highContrastLight": "#0F4A85"
+        }
+      }
+    ]
   }
 }

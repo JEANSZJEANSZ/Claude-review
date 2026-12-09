@@ -44,13 +44,19 @@ async function focusDoc(doc: vscode.TextDocument): Promise<void> {
   await waitFor(() => vscode.window.activeTextEditor?.document === doc);
 }
 
-const hints = (rel: string) =>
-  vscode.commands.executeCommand<vscode.InlayHint[]>('vscode.executeInlayHintProvider', uri(rel), new vscode.Range(0, 0, 50, 0));
 const lenses = (rel: string) => vscode.commands.executeCommand<vscode.CodeLens[]>('vscode.executeCodeLensProvider', uri(rel));
-const parts = (h: vscode.InlayHint) => h.label as vscode.InlayHintLabelPart[];
-const text = (h: vscode.InlayHint) => parts(h).map((p) => p.value).join('');
+const pills = async (rel: string): Promise<{ line: number; undo: string; keep: string }[]> => (await testApi()).controls.pillsFor(uri(rel));
+const bars = async (rel: string): Promise<{ line: number; label: string; thread: vscode.CommentThread }[]> =>
+  (await testApi()).controls.barsFor(uri(rel));
 
-suite('keep/undo chips', () => {
+/** Open a file's review tab (pills and bars only exist for visible editors). */
+async function openReview(rel: string): Promise<vscode.TextDocument> {
+  await vscode.commands.executeCommand('claudeReview.openFile', rel);
+  await waitFor(() => vscode.window.activeTextEditor?.document.uri.fsPath === uri(rel).fsPath);
+  return vscode.window.activeTextEditor!.document;
+}
+
+suite('keep/undo pills and click bar', () => {
   const w = vscode.window as any;
 
   setup(async () => {
@@ -67,54 +73,79 @@ suite('keep/undo chips', () => {
 
   teardown(async () => {
     await vscode.workspace.getConfiguration('claudeReview').update('controls', undefined, vscode.ConfigurationTarget.Workspace);
-    await vscode.workspace.getConfiguration('editor').update('inlayHints.enabled', undefined, vscode.ConfigurationTarget.Workspace);
     await writeState(storage(), false);
   });
 
-  test('one hint per hunk with Undo/Keep commands, key text and tooltips; deleted-only hunk goes one line below', async () => {
+  test('one pill pair and one click bar per hunk, on its last line; deleted-only hunk goes one line below', async () => {
     await simulateClaude('a.txt', '1\n2\n3\n4\n5\n', 'X\n2\n3\nY\nY2\n');
+    await openReview('a.txt');
+    await waitFor(async () => (await pills('a.txt')).length === 2);
+    assert.deepStrictEqual(await pills('a.txt'), [
+      { line: 0, undo: 'Undo Ctrl+Alt+N', keep: 'Keep Ctrl+Alt+Y' },
+      { line: 4, undo: 'Undo Ctrl+Alt+N', keep: 'Keep Ctrl+Alt+Y' },
+    ]);
+    const a = await bars('a.txt');
+    assert.deepStrictEqual(a.map((b) => [b.line, b.label]), [[0, 'Claude change 1/2'], [4, 'Claude change 2/2']]);
+    assert.strictEqual(a[0].thread.contextValue, 'claudeHunk');
+    assert.strictEqual(a[0].thread.canReply, false);
     await simulateClaude('b.txt', '1\n2\n3\n', '1\n3\n');
-    const a = await hints('a.txt');
-    assert.deepStrictEqual(a.map((h) => h.position.line), [0, 4]);
-    for (const h of a) {
-      assert.strictEqual(text(h), 'Undo Ctrl+Alt+N Keep Ctrl+Alt+Y');
-      const cmds = parts(h).filter((p) => p.command);
-      assert.deepStrictEqual(cmds.map((p) => p.command!.command), ['claudeReview.rejectHunk', 'claudeReview.acceptHunk']);
-      assert.deepStrictEqual(cmds.map((p) => p.tooltip), ['Reject this change', 'Accept this change']);
-      assert.strictEqual(cmds[0].command!.arguments![0], 'a.txt');
-      assert.strictEqual(cmds[0].command!.arguments![2], folderKey());
-      assert.deepStrictEqual(cmds[0].command!.arguments, cmds[1].command!.arguments);
-    }
-    const b = await hints('b.txt');
-    assert.deepStrictEqual(b.map((h) => h.position.line), [1]); // '2' deleted: line after
+    await openReview('b.txt');
+    await waitFor(async () => (await pills('b.txt')).length === 1);
+    assert.strictEqual((await pills('b.txt'))[0].line, 1); // '2' deleted: line after
   });
 
-  test('no hints for a non-pending file or while Claude is running', async () => {
-    assert.strictEqual((await hints('a.txt')).length, 0);
+  test('EOF deletion puts the controls on the last real line, not the empty trailing line', async () => {
+    await simulateClaude('a.txt', '1\n2\n3\n', '1\n2\n');
+    await openReview('a.txt');
+    await waitFor(async () => (await pills('a.txt')).length === 1);
+    assert.strictEqual((await pills('a.txt'))[0].line, 1);
+  });
+
+  test('no pills or bars for a non-pending file or while Claude is running', async () => {
+    fs.writeFileSync(path.join(wsDir(), 'a.txt'), '1\n2\n');
+    await focusDoc(await vscode.workspace.openTextDocument(uri('a.txt')));
+    assert.strictEqual((await pills('a.txt')).length, 0);
     await simulateClaude('a.txt', '1\n2\n', 'X\n2\n');
-    assert.strictEqual((await hints('a.txt')).length, 1);
+    await openReview('a.txt');
+    await waitFor(async () => (await pills('a.txt')).length === 1 && (await bars('a.txt')).length === 1);
     await writeState(storage(), true);
     const s: any = [...(await testApi()).stores.values()][0];
     await waitFor(async () => (await s.refresh(), s.running));
-    assert.strictEqual((await hints('a.txt')).length, 0);
+    await waitFor(async () => (await pills('a.txt')).length === 0 && (await bars('a.txt')).length === 0);
     assert.strictEqual((await lenses('a.txt')).length, 0);
   });
 
-  test('chip click from the review editor accepts the hunk and auto-advances; counter updates', async () => {
+  test('Keep on the click bar accepts the hunk and auto-advances; counter updates', async () => {
     const api = await testApi();
     await simulateClaude('a.txt', '1\n2\n3\n4\n5\n6\n7\n', 'X\n2\n3\nY\nY2\n5\n6\nZ\n');
-    await vscode.commands.executeCommand('claudeReview.openFile', 'a.txt');
-    await waitFor(() => vscode.window.activeTextEditor?.document.uri.fsPath === uri('a.txt').fsPath);
-    const doc = vscode.window.activeTextEditor!.document;
+    const doc = await openReview('a.txt');
     await focusDoc(doc);
     vscode.window.activeTextEditor!.selection = new vscode.Selection(0, 0, 0, 0);
     await waitFor(() => api.position.text === 'Claude 1/3');
-    const h = (await hints('a.txt'))[1];
-    const c = parts(h)[2].command!;
-    await vscode.commands.executeCommand(c.command, ...c.arguments!);
+    await waitFor(async () => (await bars('a.txt')).length === 3);
+    const middle = (await bars('a.txt'))[1].thread;
+    await vscode.commands.executeCommand('claudeReview.keepThread', middle);
+    await waitFor(() => fs.readFileSync(path.join(wsDir(), 'a.txt'), 'utf8').length > 0 && api.position.text === 'Claude 2/2');
     await waitFor(() => vscode.window.activeTextEditor?.selection.active.line === 7);
-    await waitFor(() => api.position.text === 'Claude 2/2');
-    assert.strictEqual((await hints('a.txt')).length, 2);
+    await waitFor(async () => (await bars('a.txt')).map((b) => b.label).join() === 'Claude change 1/2,Claude change 2/2');
+  });
+
+  test('Undo on the click bar rejects the hunk', async () => {
+    await simulateClaude('a.txt', '1\n2\n', 'X\n2\n');
+    await focusDoc(await openReview('a.txt'));
+    await waitFor(async () => (await bars('a.txt')).length === 1);
+    await vscode.commands.executeCommand('claudeReview.undoThread', (await bars('a.txt'))[0].thread);
+    await waitFor(() => fs.readFileSync(path.join(wsDir(), 'a.txt'), 'utf8').replace(/\r\n/g, '\n') === '1\n2\n');
+    await waitFor(async () => (await bars('a.txt')).length === 0);
+  });
+
+  test('click-bar buttons are contributed for our threads only and hidden from the palette', async () => {
+    const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, '../../../package.json'), 'utf8'));
+    const menu: any[] = pkg.contributes.menus['comments/commentThread/title'];
+    assert.deepStrictEqual(menu.map((m) => [m.command, m.group]), [['claudeReview.undoThread', 'inline@1'], ['claudeReview.keepThread', 'inline@2']]);
+    for (const m of menu) assert.strictEqual(m.when, 'commentController == claudeReview && commentThread == claudeHunk');
+    const palette: any[] = pkg.contributes.menus.commandPalette;
+    for (const id of ['claudeReview.undoThread', 'claudeReview.keepThread']) assert.strictEqual(palette.find((m) => m.command === id)?.when, 'false');
   });
 
   test('status item spans files, follows the cursor, hides when nothing is pending', async () => {
@@ -162,30 +193,18 @@ suite('keep/undo chips', () => {
     }
   });
 
-  test('controls=codelens shows lenses and no chips; switching back needs no reload', async () => {
+  test('controls=codelens shows lenses and no pills or bars; switching back needs no reload', async () => {
     await simulateClaude('a.txt', '1\n2\n3\n4\n', 'X\n2\n3\nY\n');
-    assert.strictEqual((await hints('a.txt')).length, 2);
+    await openReview('a.txt');
+    await waitFor(async () => (await pills('a.txt')).length === 2);
     assert.strictEqual((await lenses('a.txt')).length, 0);
     await vscode.workspace.getConfiguration('claudeReview').update('controls', 'codelens', vscode.ConfigurationTarget.Workspace);
-    await waitFor(async () => (await hints('a.txt')).length === 0 && (await lenses('a.txt')).length === 4);
-    await vscode.workspace.getConfiguration('claudeReview').update('controls', 'chips', vscode.ConfigurationTarget.Workspace);
-    await waitFor(async () => (await hints('a.txt')).length === 2 && (await lenses('a.txt')).length === 0);
+    await waitFor(async () => (await pills('a.txt')).length === 0 && (await bars('a.txt')).length === 0 && (await lenses('a.txt')).length === 4);
+    await vscode.workspace.getConfiguration('claudeReview').update('controls', 'pills', vscode.ConfigurationTarget.Workspace);
+    await waitFor(async () => (await pills('a.txt')).length === 2 && (await bars('a.txt')).length === 2 && (await lenses('a.txt')).length === 0);
   });
 
-  test('editor.inlayHints.enabled off / offUnlessPressed falls back to lenses; on / onUnlessPressed keeps chips', async () => {
-    await simulateClaude('a.txt', '1\n2\n3\n4\n', 'X\n2\n3\nY\n');
-    const ed = vscode.workspace.getConfiguration('editor');
-    for (const v of ['off', 'offUnlessPressed']) {
-      await ed.update('inlayHints.enabled', v, vscode.ConfigurationTarget.Workspace);
-      await waitFor(async () => (await hints('a.txt')).length === 0 && (await lenses('a.txt')).length === 4);
-    }
-    for (const v of ['on', 'onUnlessPressed']) {
-      await ed.update('inlayHints.enabled', v, vscode.ConfigurationTarget.Workspace);
-      await waitFor(async () => (await hints('a.txt')).length === 2 && (await lenses('a.txt')).length === 0);
-    }
-  });
-
-  test('hover links stay under chips', async () => {
+  test('hover links stay with pills', async () => {
     await simulateClaude('a.txt', '1\n2\n', 'X\n2\n');
     const hov = await vscode.commands.executeCommand<vscode.Hover[]>('vscode.executeHoverProvider', uri('a.txt'), new vscode.Position(0, 0));
     assert.ok(hov.some((x) => x.contents.some((c) => String((c as vscode.MarkdownString).value).includes('claudeReview.acceptHunk'))));
