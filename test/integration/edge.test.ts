@@ -150,4 +150,76 @@ suite('edge cases', () => {
     assert.strictEqual(read(rel), 'let a = 1;\n');
     await waitFor(async () => !(await fileOf(rel)));
   });
+
+  /** Hook captures "did not exist", then Claude creates the file. */
+  async function simulateClaudeCreate(rel: string, content: string): Promise<void> {
+    const abs = path.join(wsDir(), rel);
+    fs.rmSync(abs, { force: true });
+    await writeState(storage(), true);
+    try {
+      await captureBaseline(wsDir(), rel, process.env);
+      fs.writeFileSync(abs, content);
+    } finally {
+      await writeState(storage(), false);
+    }
+    const api = await testApi();
+    await waitFor(async () => {
+      for (const s of api.stores.values()) await s.refresh();
+      return [...api.stores.values()].some((s: any) => s.files.some((f: any) => f.relPath === rel));
+    });
+  }
+
+  async function dirtyOpen(rel: string): Promise<vscode.TextDocument> {
+    const doc = await loadDoc(rel);
+    await vscode.window.showTextDocument(doc);
+    const edit = new vscode.WorkspaceEdit();
+    edit.insert(doc.uri, doc.positionAt(doc.getText().length), 'user\n');
+    assert.ok(await vscode.workspace.applyEdit(edit));
+    assert.ok(doc.isDirty);
+    return doc;
+  }
+
+  async function assertNotResurrected(rel: string): Promise<void> {
+    await vscode.commands.executeCommand('workbench.action.files.saveAll');
+    await new Promise((r) => setTimeout(r, 300));
+    assert.ok(!fs.existsSync(path.join(wsDir(), rel)), `${rel} must stay deleted`);
+    const open = vscode.workspace.textDocuments.filter((d) => d.uri.fsPath === path.join(wsDir(), rel));
+    assert.ok(open.every((d) => !d.isDirty), 'no dirty document for the rejected file');
+  }
+
+  test('rejectFile of added file with dirty buffer does not resurrect it', async () => {
+    await simulateClaudeCreate('new.txt', 'claude\n');
+    await dirtyOpen('new.txt');
+    const w = vscode.window as any;
+    const orig = w.showWarningMessage;
+    w.showWarningMessage = async (_m: string, _o: any, ...items: string[]) => items[0];
+    try {
+      await vscode.commands.executeCommand('claudeReview.rejectFile', 'new.txt');
+    } finally {
+      w.showWarningMessage = orig;
+    }
+    await assertNotResurrected('new.txt');
+  });
+
+  test('rejecting every hunk of added file with dirty buffer does not resurrect it', async () => {
+    await simulateClaudeCreate('new.txt', 'claude\n');
+    await dirtyOpen('new.txt');
+    const s = await store();
+    await waitFor(async () => (await s.refresh(), (await hunksOf('new.txt')).some((h: any) => h.curLines.join('').includes('user'))));
+    const hunks = await hunksOf('new.txt');
+    assert.ok(hunks.length >= 1);
+    for (const h of hunks) {
+      await vscode.commands.executeCommand('claudeReview.rejectHunk', 'new.txt', h.id);
+    }
+    await assertNotResurrected('new.txt');
+  });
+
+  test('utf-16 le file: rejectHunk keeps encoding and BOM', async () => {
+    const enc = (t: string) => Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(t, 'utf16le')]);
+    await simulateClaude('u16.txt', enc('1\r\n2\r\n3\r\n4\r\n'), enc('X\r\n2\r\n3\r\nY\r\n'));
+    const hunks = await hunksOf('u16.txt');
+    assert.strictEqual(hunks.length, 2);
+    await vscode.commands.executeCommand('claudeReview.rejectHunk', 'u16.txt', hunks[0].id);
+    assert.deepStrictEqual(fs.readFileSync(path.join(wsDir(), 'u16.txt')), enc('1\r\n2\r\n3\r\nY\r\n'));
+  });
 });

@@ -125,8 +125,20 @@ export function createVscodeIO(): CurrentFileIO {
       } finally {
         stamps.delete(keyOf(absPath));
       }
+      // Reject wins over unsaved edits: a dirty buffer would recreate the file on Save.
+      await discardOpenDocument(absPath);
     },
   };
+
+  /** Revert and close every editor of a removed file, without prompting. */
+  async function discardOpenDocument(absPath: string): Promise<void> {
+    for (let doc = openDoc(absPath); doc && !doc.isClosed; doc = openDoc(absPath)) {
+      await vscode.window.showTextDocument(doc, { preview: false });
+      await vscode.commands.executeCommand('workbench.action.revertAndCloseActiveEditor');
+      if (openDoc(absPath) === doc && doc.isDirty) break; // could not revert; do not loop forever
+      if (openDoc(absPath) === doc) break;
+    }
+  }
 
   async function writeChecked(absPath: string, data: string | Buffer): Promise<void> {
     const doc = checkFresh(absPath);
