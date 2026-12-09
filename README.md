@@ -8,7 +8,7 @@ everything at once. Nothing needs git, and the review works in folders that are 
 
 <!-- screenshot: review tab (the "Claude Review" overview tab listing pending files) -->
 
-<!-- screenshot: hunk view (inline diff with per-hunk Accept | Reject lenses) -->
+<!-- screenshot: hunk view (inline diff with per-hunk Undo | Keep chips) -->
 
 ## Features
 
@@ -21,9 +21,14 @@ everything at once. Nothing needs git, and the review works in folders that are 
 - **Sidebar tree.** The `Changes` view in the Claude Review activity bar container lists pending files, with
   Accept File / Reject File on each row and Accept All / Reject All in the title bar. Files also get decorations
   in the Explorer.
-- **Inline diff with per-hunk actions.** Each file opens in VS Code's inline diff editor. Every hunk has
-  `$(check) Accept   $(close) Reject` lenses on the line below it, and hovering a hunk shows clickable
-  Accept / Reject links. The editor title bar has Accept File, Reject File, Previous Hunk and Next Hunk.
+- **Inline diff with per-hunk actions.** Each file opens in VS Code's inline diff editor. Every change ends with
+  clickable `Undo Ctrl+Alt+N` and `Keep Ctrl+Alt+Y` chips (inlay hints; the key text follows the shipped
+  keybindings), and hovering a change shows Accept / Reject links. The editor title bar has Previous Change, Next
+  Change, Undo All, Keep All, Accept File and Reject File. The status bar shows `Claude i/N`, the change at the
+  cursor among all pending changes; click it for the next change.
+  The `claudeReview.controls` setting (`chips`, the default, or `codelens`) picks the per-change controls. With
+  `codelens`, or when `editor.inlayHints.enabled` is `off` or `offUnlessPressed`, the chips are replaced by
+  `$(check) Accept   $(close) Reject` CodeLens lines below each change.
 - **Status bar.** Shows the number of pending files and changes, and `Claude editing...` while Claude runs.
 - **Safe while Claude runs.** Accept and Reject are disabled while a Claude turn is in progress, so the review
   never races Claude's writes.
@@ -31,7 +36,7 @@ everything at once. Nothing needs git, and the review works in folders that are 
 ### Inline diff editor settings
 
 While a review diff tab is open, the extension sets `diffEditor.renderSideBySide` to `false` (inline mode) and
-`diffEditor.codeLens` to `true` (so the Accept / Reject lenses render). When the last review diff tab closes it
+`diffEditor.codeLens` to `true` (so the CodeLens fallback renders). When the last review diff tab closes it
 restores your previous values. If you already prefer inline mode, nothing changes. Because these are user
 settings, other diff editors (for example git diffs) also render inline while a review tab is open.
 

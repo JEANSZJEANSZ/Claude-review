@@ -152,6 +152,8 @@ export function registerCommands(ctx: vscode.ExtensionContext, set: StoreSet, ou
       'claudeReview.acceptAll',
       guard(() => forAllStores((ref) => ref.store.acceptAll())),
     ),
+    vscode.commands.registerCommand('claudeReview.keepAll', () => vscode.commands.executeCommand('claudeReview.acceptAll')),
+    vscode.commands.registerCommand('claudeReview.undoAll', () => vscode.commands.executeCommand('claudeReview.rejectAll')),
     vscode.commands.registerCommand(
       'claudeReview.rejectAll',
       guard(async () => {

@@ -94,13 +94,13 @@
       },
       {
         "command": "claudeReview.nextHunk",
-        "title": "Next Hunk",
+        "title": "Next Change",
         "category": "Claude Review",
         "icon": "$(arrow-down)"
       },
       {
         "command": "claudeReview.prevHunk",
-        "title": "Previous Hunk",
+        "title": "Previous Change",
         "category": "Claude Review",
         "icon": "$(arrow-up)"
       },
@@ -109,6 +109,18 @@
         "title": "Open Review Tab",
         "category": "Claude Review",
         "icon": "$(list-flat)"
+      },
+      {
+        "command": "claudeReview.undoAll",
+        "title": "Undo All",
+        "category": "Claude Review",
+        "icon": "$(discard)"
+      },
+      {
+        "command": "claudeReview.keepAll",
+        "title": "Keep All",
+        "category": "Claude Review",
+        "icon": "$(check-all)"
       },
       {
         "command": "claudeReview.unlock",
@@ -215,28 +227,46 @@
         {
           "command": "claudeReview.prevHunk",
           "when": "claudeReview.fileHasHunks && !claudeReview.running"
+        },
+        {
+          "command": "claudeReview.undoAll",
+          "when": "false"
+        },
+        {
+          "command": "claudeReview.keepAll",
+          "when": "false"
         }
       ],
       "editor/title": [
         {
-          "command": "claudeReview.acceptFile",
+          "command": "claudeReview.prevHunk",
           "when": "claudeReview.fileHasHunks && !claudeReview.running",
           "group": "navigation@1"
         },
         {
-          "command": "claudeReview.rejectFile",
+          "command": "claudeReview.nextHunk",
           "when": "claudeReview.fileHasHunks && !claudeReview.running",
           "group": "navigation@2"
         },
         {
-          "command": "claudeReview.prevHunk",
+          "command": "claudeReview.undoAll",
           "when": "claudeReview.fileHasHunks && !claudeReview.running",
           "group": "navigation@3"
         },
         {
-          "command": "claudeReview.nextHunk",
+          "command": "claudeReview.keepAll",
           "when": "claudeReview.fileHasHunks && !claudeReview.running",
           "group": "navigation@4"
+        },
+        {
+          "command": "claudeReview.acceptFile",
+          "when": "claudeReview.fileHasHunks && !claudeReview.running",
+          "group": "navigation@5"
+        },
+        {
+          "command": "claudeReview.rejectFile",
+          "when": "claudeReview.fileHasHunks && !claudeReview.running",
+          "group": "navigation@6"
         }
       ]
     },
@@ -279,6 +309,19 @@
           "type": "boolean",
           "default": true,
           "description": "Open the Claude Review tab when Claude finishes a turn with pending changes."
+        },
+        "claudeReview.controls": {
+          "type": "string",
+          "enum": [
+            "chips",
+            "codelens"
+          ],
+          "default": "chips",
+          "enumDescriptions": [
+            "Undo / Keep chips at the end of each change (needs editor.inlayHints.enabled on); falls back to CodeLens when inlay hints are off.",
+            "Accept / Reject CodeLens lines below each change."
+          ],
+          "description": "How per-change Keep / Undo controls are shown in the review editor."
         }
       }
     }

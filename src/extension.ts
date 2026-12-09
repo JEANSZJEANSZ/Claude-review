@@ -11,6 +11,7 @@ import { DiffSettings } from './ui/diffSettings';
 import { HunkView } from './ui/hunkView';
 import { OverviewPanel, watchStop } from './ui/overview';
 import { Lifecycle } from './ui/lifecycle';
+import { ChipHints, PositionStatus } from './ui/chips';
 import { ReviewStatusBar } from './ui/statusBar';
 import { StoreSet } from './ui/stores';
 import { ReviewTreeProvider } from './ui/tree';
@@ -64,6 +65,9 @@ export function activate(ctx: vscode.ExtensionContext) {
     const lenses = new HunkCodeLensProvider(stores);
     const hunkView = new HunkView(ctx, stores);
     activeHunkView = hunkView;
+    const bindings = (ctx.extension.packageJSON?.contributes?.keybindings ?? []) as { command: string; key: string; mac?: string }[];
+    const chips = new ChipHints(stores, bindings);
+    const position = new PositionStatus(stores, hunkView);
     const overview = new OverviewPanel(stores);
     const lifecycle = new Lifecycle(stores, statusBar);
     ctx.subscriptions.push(
@@ -73,6 +77,8 @@ export function activate(ctx: vscode.ExtensionContext) {
       statusBar,
       baselines,
       lenses,
+      chips,
+      position,
       hunkView,
       overview,
       lifecycle,
@@ -81,6 +87,7 @@ export function activate(ctx: vscode.ExtensionContext) {
       vscode.window.registerFileDecorationProvider(decorations),
       vscode.workspace.registerTextDocumentContentProvider(BASELINE_SCHEME, baselines),
       vscode.languages.registerCodeLensProvider([{ scheme: 'file' }, { scheme: BASELINE_SCHEME }], lenses),
+      vscode.languages.registerInlayHintsProvider({ scheme: 'file' }, chips),
       vscode.languages.registerHoverProvider({ scheme: 'file' }, new HunkHoverProvider(stores)),
     );
     registerCommands(ctx, stores, out, hunkView, overview);
@@ -92,6 +99,8 @@ export function activate(ctx: vscode.ExtensionContext) {
         tree,
         decorations,
         statusBar,
+        chips,
+        position,
         lifecycle,
         createDiffSettings: (windowId: string, now: () => number, state: vscode.Memento = ctx.globalState) =>
           new DiffSettings(state, windowId, now),

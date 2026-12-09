@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import type { Hunk } from '../shared/types';
 import { EMPTY_FRAGMENT } from './baselineProvider';
+import { controlsMode, onControlsConfigChange } from './controls';
 import type { PendingRef, StoreSet } from './stores';
 
 /** Number of real lines in a document (a trailing newline does not start another line). */
@@ -24,21 +25,21 @@ export function hunkArgs(ref: PendingRef, h: Hunk): [string, string, string] {
   return [ref.file.relPath, h.id, ref.folder.uri.toString()];
 }
 
-/** Accept / Reject lenses per hunk; Restore / Delete lenses on a deleted file's empty side. */
+/** Accept / Reject lenses per hunk (fallback for the Undo / Keep chips); Restore / Delete lenses on a deleted file's empty side. */
 export class HunkCodeLensProvider implements vscode.CodeLensProvider, vscode.Disposable {
   private readonly emitter = new vscode.EventEmitter<void>();
   readonly onDidChangeCodeLenses = this.emitter.event;
-  private readonly sub: vscode.Disposable;
+  private readonly subs: vscode.Disposable[];
 
   constructor(private readonly set: StoreSet) {
-    this.sub = set.onDidChange(() => this.emitter.fire());
+    this.subs = [set.onDidChange(() => this.emitter.fire()), onControlsConfigChange(() => this.emitter.fire())];
   }
 
   provideCodeLenses(doc: vscode.TextDocument): vscode.CodeLens[] {
     const ref = this.set.find(doc.uri);
     if (!ref || ref.store.running || ref.file.isBinary) return [];
     if (doc.uri.scheme === 'claude-review') return doc.uri.fragment === EMPTY_FRAGMENT ? this.deletedLenses(ref, doc) : [];
-    if (ref.file.status === 'deleted') return [];
+    if (ref.file.status === 'deleted' || controlsMode(doc) !== 'codelens') return []; // chips are the default
     return ref.file.hunks.flatMap((h) => {
       const line = hunkLensLine(doc, h);
       const range = new vscode.Range(line, 0, line, 0);
@@ -60,7 +61,7 @@ export class HunkCodeLensProvider implements vscode.CodeLensProvider, vscode.Dis
   }
 
   dispose(): void {
-    this.sub.dispose();
+    for (const s of this.subs) s.dispose();
     this.emitter.dispose();
   }
 }
