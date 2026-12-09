@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { hookCommand, isEnabled, mergeHooks, parseSettings, removeHooks, SettingsParseError } from '../../src/install/settings';
+import { hasCurrentMatcher, hookCommand, isEnabled, mergeHooks, parseSettings, removeHooks, SettingsParseError } from '../../src/install/settings';
 
 const P = 'C:/ext/dist/hook.js';
 
@@ -18,9 +18,15 @@ describe('settings', () => {
   test('merge into empty settings adds 3 events', () => {
     const s = mergeHooks({}, P) as any;
     expect(Object.keys(s.hooks).sort()).toEqual(['PreToolUse', 'Stop', 'UserPromptSubmit']);
-    expect(s.hooks.PreToolUse[0].matcher).toBe('Write|Edit|MultiEdit|NotebookEdit');
+    expect(s.hooks.PreToolUse[0].matcher).toBe('Write|Edit|MultiEdit|NotebookEdit|Bash');
     expect(s.hooks.UserPromptSubmit[0].matcher).toBeUndefined();
     expect(s.hooks.Stop[0].hooks[0].command).toBe('node "C:/ext/dist/hook.js" --claude-review Stop');
+  });
+  test('hasCurrentMatcher detects old installs and refreshes via merge', () => {
+    const old = { hooks: { PreToolUse: [{ matcher: 'Write|Edit|MultiEdit|NotebookEdit', hooks: [{ type: 'command', command: 'node "C:/ext/dist/hook.js" --claude-review PreToolUse' }] }] } };
+    expect(hasCurrentMatcher(old)).toBe(false);
+    expect(hasCurrentMatcher(mergeHooks(old, P))).toBe(true);
+    expect(hasCurrentMatcher({})).toBe(false);
   });
   test('merge keeps unrelated hooks and other keys', () => {
     const user = { model: 'opus', hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'lint.sh' }] }] } };

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Changes made through the `Bash` tool are now tracked via a private shadow-git snapshot taken before the first `Bash` call of a turn (`claudeReview.trackBash`, default on). Existing installs pick up the new `PreToolUse` matcher on activation, or by running Enable again.
+
 ## 0.1.0
 
 First packaged release.
@@ -14,4 +18,4 @@ First packaged release.
 - Enable / Disable per workspace, with a preview of the `.claude/settings.local.json` change before writing.
 - Stale-review Unlock after 30 minutes without Claude activity.
 - Baselines and state stored under `~/.claude-review/`; nothing is written into the repository.
-- Known limitation: changes made through the `Bash` tool are not tracked.
+- Known limitation (0.1.0): changes made through the `Bash` tool are not tracked.

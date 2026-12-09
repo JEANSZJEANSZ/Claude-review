@@ -139,28 +139,171 @@ describe('shadow snapshot', () => {
   });
 });
 
-describe('hook integration', () => {
-  const run = (event: string, e: NodeJS.ProcessEnv = env) =>
-    runHook(['--claude-review', event], JSON.stringify({}), { ...e, CLAUDE_PROJECT_DIR: proj });
+describe('shadow robustness', () => {
+  gitTest('nested repo without a commit does not break snapshot or fill', async () => {
+    write('a.ts', 'x');
+    execFileSync('git', ['init', '-q', join(proj, 'sub')]);
+    write('sub/f.txt', 'inner');
+    const sha = await snapshot(proj, storage);
+    expect(sha).toBeDefined();
+    write('a.ts', 'y');
+    write('sub/f.txt', 'inner2');
+    expect(await fillBaselinesFromSnapshot(proj, storage, sha!)).toBe(1);
+    expect(baseline('a.ts')!.content).toBe('x');
+    expect(baseline('sub')).toBeUndefined();
+    // a later snapshot still works
+    expect(await snapshot(proj, storage)).toBeDefined();
+  });
 
-  gitTest('UserPromptSubmit stores snapshot; Stop fills baselines then unlocks', async () => {
+  gitTest('inherited GIT_* variables never reach the shadow git', async () => {
+    write('a.ts', 'x');
+    const saved = { ...process.env };
+    process.env.GIT_INDEX_FILE = join(proj, 'poison-index');
+    process.env.GIT_DIR = join(proj, 'poison-dir');
+    process.env.GIT_WORK_TREE = join(proj, 'elsewhere');
+    try {
+      expect(await snapshot(proj, storage)).toBeDefined();
+    } finally {
+      for (const k of ['GIT_INDEX_FILE', 'GIT_DIR', 'GIT_WORK_TREE']) {
+        if (saved[k] === undefined) delete process.env[k];
+        else process.env[k] = saved[k];
+      }
+    }
+    expect(existsSync(join(proj, 'poison-index'))).toBe(false);
+  });
+
+  gitTest('stale index.lock is removed, fresh one is kept', async () => {
+    write('a.ts', 'x');
+    expect(await snapshot(proj, storage)).toBeDefined();
+    const lock = join(storage, 'shadow.git', 'index.lock');
+    writeFileSync(lock, '');
+    const old = new Date(Date.now() - 10 * 60 * 1000);
+    await fsp.utimes(lock, old, old);
+    expect(await snapshot(proj, storage)).toBeDefined();
+    expect(existsSync(lock)).toBe(false);
+  });
+
+  gitTest('an unusable entry does not abort the rest of the fill', async () => {
+    write('a.ts', 'a0');
+    write('b.ts', 'b0');
+    const sha = await snapshot(proj, storage);
+    write('a.ts', 'a1');
+    write('b.ts', 'b1');
+    // a directory squatting on a.ts's baseline path: that entry is skipped, b.ts still filled
+    mkdirSync(baselinePath(storage, 'a.ts'), { recursive: true });
+    const logs: string[] = [];
+    expect(await fillBaselinesFromSnapshot(proj, storage, sha!, { log: (m) => logs.push(m) })).toBe(1);
+    expect(baseline('b.ts')!.content).toBe('b0');
+  });
+
+  gitTest('many modified files are filled via batched reads', async () => {
+    for (let i = 0; i < 40; i++) write(`d/f${i}.ts`, `v0-${i}`);
+    const sha = await snapshot(proj, storage);
+    for (let i = 0; i < 40; i++) write(`d/f${i}.ts`, `v1-${i}`);
+    expect(await fillBaselinesFromSnapshot(proj, storage, sha!)).toBe(40);
+    expect(baseline('d/f7.ts')!.content).toBe('v0-7');
+  });
+
+  test('git missing is logged once, then skipped for the TTL', async () => {
+    write('a.ts', 'x');
+    const logs: string[] = [];
+    const o = { gitPath: 'definitely-not-a-git-binary', log: (m: string) => logs.push(m) };
+    expect(await snapshot(proj, storage, o)).toBeUndefined();
+    expect(await snapshot(proj, storage, o)).toBeUndefined();
+    expect(logs).toHaveLength(1);
+    expect(existsSync(join(storage, 'shadow-skip.json'))).toBe(true);
+  });
+
+  gitTest('cap skip is logged once, then skipped without re-walking', async () => {
+    write('a.ts', '1');
+    write('b.ts', '2');
+    const logs: string[] = [];
+    const o = { maxFiles: 1, log: (m: string) => logs.push(m) };
+    expect(await snapshot(proj, storage, o)).toBeUndefined();
+    expect(await snapshot(proj, storage, o)).toBeUndefined();
+    expect(logs).toHaveLength(1);
+  });
+});
+
+describe('hook integration', () => {
+  const ev = (event: string, tool?: string, e: NodeJS.ProcessEnv = env) =>
+    runHook(['--claude-review', event], JSON.stringify(tool ? { tool_name: tool, tool_input: { command: 'sed -i s/a/b/ a.ts' } } : {}), {
+      ...e,
+      CLAUDE_PROJECT_DIR: proj,
+    });
+
+  gitTest('snapshot is lazy: first Bash PreToolUse takes it, later ones do nothing, Stop fills and unlocks', async () => {
     write('a.ts', 'foo');
-    await run('UserPromptSubmit');
+    await ev('UserPromptSubmit');
+    expect((await readState(storage)).snapshot).toBeUndefined();
+    expect(existsSync(join(storage, 'shadow.git'))).toBe(false);
+    await ev('PreToolUse', 'Bash');
     const st = await readState(storage);
     expect(st.running).toBe(true);
     expect(st.snapshot).toMatch(/^[0-9a-f]{40}$/);
     write('a.ts', 'bar');
-    await run('Stop');
+    await ev('PreToolUse', 'Bash'); // must not move the snapshot
+    expect((await readState(storage)).snapshot).toBe(st.snapshot);
+    expect(baseline('a.ts')).toBeUndefined(); // Bash PreToolUse creates no per-file baseline
+    await ev('Stop');
     expect((await readState(storage)).running).toBe(false);
     expect(baseline('a.ts')!.content).toBe('foo');
+  });
+
+  gitTest('a new prompt clears the previous snapshot', async () => {
+    write('a.ts', 'foo');
+    await ev('UserPromptSubmit');
+    await ev('PreToolUse', 'Bash');
+    expect((await readState(storage)).snapshot).toBeDefined();
+    await ev('Stop');
+    await ev('UserPromptSubmit');
+    expect((await readState(storage)).snapshot).toBeUndefined();
+  });
+
+  gitTest('Stop without a snapshot does nothing for Bash', async () => {
+    write('a.ts', 'foo');
+    await ev('UserPromptSubmit');
+    write('a.ts', 'bar');
+    await ev('Stop');
+    expect(baseline('a.ts')).toBeUndefined();
+    expect((await readState(storage)).running).toBe(false);
+  });
+
+  gitTest('Bash outside a running turn takes no snapshot', async () => {
+    write('a.ts', 'foo');
+    await ev('PreToolUse', 'Bash');
+    expect((await readState(storage)).snapshot).toBeUndefined();
+  });
+
+  gitTest('Stop still unlocks when fill fails', async () => {
+    write('a.ts', 'foo');
+    await ev('UserPromptSubmit');
+    await ev('PreToolUse', 'Bash');
+    await fsp.rm(join(storage, 'shadow.git'), { recursive: true, force: true });
+    await ev('Stop');
+    expect((await readState(storage)).running).toBe(false);
   });
 
   gitTest('config trackBash:false disables snapshot', async () => {
     write('a.ts', 'foo');
     await fsp.mkdir(storage, { recursive: true });
     writeFileSync(join(storage, 'config.json'), JSON.stringify({ trackBash: false }));
-    await run('UserPromptSubmit');
+    await ev('UserPromptSubmit');
+    await ev('PreToolUse', 'Bash');
     expect((await readState(storage)).snapshot).toBeUndefined();
     expect(existsSync(join(storage, 'shadow.git'))).toBe(false);
+  });
+
+  gitTest('hook.log gets the git-missing message before runHook returns', async () => {
+    write('a.ts', 'foo');
+    await ev('UserPromptSubmit');
+    const saved = { ...process.env };
+    for (const k of Object.keys(process.env)) if (k.toUpperCase() === 'PATH') process.env[k] = '';
+    try {
+      await ev('PreToolUse', 'Bash');
+    } finally {
+      for (const k of Object.keys(saved)) if (k.toUpperCase() === 'PATH') process.env[k] = saved[k];
+    }
+    expect(readFileSync(join(storage, 'hook.log'), 'utf8')).toMatch(/git not found/);
   });
 });

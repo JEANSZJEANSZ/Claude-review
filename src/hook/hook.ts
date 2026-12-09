@@ -61,22 +61,38 @@ export async function runHook(argv: string[], stdinText: string, env: NodeJS.Pro
     }
     if (!projectDir || !storageDir) return;
 
-    if (event === 'UserPromptSubmit') {
-      await writeState(storageDir, true);
-      if (await trackBash(storageDir)) {
-        const sha = await snapshot(projectDir, storageDir, { log: (m) => void log(storageDir, event, m) });
-        if (sha) await writeState(storageDir, true, sha);
+    // Messages from the shadow module are flushed before runHook returns: the bundled entry calls
+    // process.exit(0) right after, which would drop fire-and-forget writes.
+    const pending: Promise<void>[] = [];
+    const shadowLog = (m: string) => void pending.push(log(storageDir, event, m));
+    const flush = () => Promise.all(pending);
+
+    if (event === 'UserPromptSubmit') return await writeState(storageDir, true); // also clears any old snapshot
+    if (event === 'Stop') {
+      try {
+        const sha = (await readState(storageDir)).snapshot;
+        if (sha) await fillBaselinesFromSnapshot(projectDir, storageDir, sha, { log: shadowLog });
+      } catch (e) {
+        shadowLog(`stop fill error: ${(e as Error)?.message ?? String(e)}`);
+      } finally {
+        await writeState(storageDir, false); // must always unlock
+        await flush();
       }
       return;
-    }
-    if (event === 'Stop') {
-      const sha = (await readState(storageDir)).snapshot;
-      if (sha) await fillBaselinesFromSnapshot(projectDir, storageDir, sha, { log: (m) => void log(storageDir, event, m) });
-      return await writeState(storageDir, false);
     }
 
     if (!json) return await log(storageDir, event, parseError ?? 'no input');
     const tool = str(json.tool_name);
+    if (tool === 'Bash') {
+      // Lazy snapshot: only turns that actually run Bash pay for it, once, before the first command.
+      const state = await readState(storageDir);
+      if (state.running && !state.snapshot && (await trackBash(storageDir))) {
+        const sha = await snapshot(projectDir, storageDir, { log: shadowLog });
+        if (sha) await writeState(storageDir, true, sha);
+      }
+      await flush();
+      return;
+    }
     if (!tool || !TRACKED_TOOLS.has(tool)) return;
     const input = (json.tool_input ?? {}) as Record<string, unknown>;
     const file = str(input.file_path) ?? str(input.notebook_path);

@@ -1,7 +1,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import { allCommands, isEnabled, mergeHooks, parseSettings, removeHooks, SettingsParseError } from './settings';
+import { allCommands, hasCurrentMatcher, isEnabled, mergeHooks, parseSettings, removeHooks, SettingsParseError } from './settings';
 
 const SCHEME = 'claude-review-settings';
 const isWin = process.platform === 'win32';
@@ -142,9 +142,9 @@ function refreshStalePaths(extensionPath: string, hookJs: string, out: vscode.Ou
         if (text === undefined) continue;
         const settings = parseSettings(text);
         if (!isEnabled(settings)) continue;
-        if (allCommands(settings).every((c) => norm(c).includes(want))) continue;
+        if (allCommands(settings).every((c) => norm(c).includes(want)) && hasCurrentMatcher(settings)) continue;
         writeSettings(file, mergeHooks(settings, hookJs));
-        out.appendLine(`refreshed stale hook path in ${file}`);
+        out.appendLine(`refreshed stale hook path/matcher in ${file}`);
       } catch (e) {
         out.appendLine(`refresh failed for ${folder.uri.fsPath}: ${e instanceof Error ? e.message : String(e)}`);
       }

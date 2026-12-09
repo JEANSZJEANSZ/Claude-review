@@ -121,15 +121,20 @@ repository, and no git commits or `.gitignore` changes are made.
 ### Bash tracking
 
 Edit, Write, MultiEdit and NotebookEdit are captured exactly, just before they run. Changes made through the
-`Bash` tool (`sed`, `rm`, `mv`, code generators) cannot be seen in advance, so at the start of each turn the hook
-takes a snapshot of your project in a private git repository at `~/.claude-review/<project-hash>/shadow.git`
-(your own `.git` is never touched, and `.gitignore` is honored). When Claude stops, every file that differs from the
-snapshot and has no baseline yet gets one, so it shows up in the review. Only the latest snapshot is kept.
+`Bash` tool (`sed`, `rm`, `mv`, code generators) cannot be seen in advance, so just before the first `Bash` call
+of a turn the hook takes a snapshot of your project in a private git repository at
+`~/.claude-review/<project-hash>/shadow.git` (your own `.git` is never touched, and `.gitignore` is honored).
+When Claude stops, every file that differs from the snapshot and has no baseline yet gets one, so it shows up in
+the review. Turns that never call `Bash` pay nothing.
 
 - Files you change yourself during Claude's turn are captured as well.
-- Projects with more than 20,000 non-ignored files are skipped (see `hook.log`), as is a machine without `git`.
+- Projects with more than 20,000 non-ignored files are skipped, as is a machine without `git`; either is logged
+  once to `hook.log` and retried after an hour.
+- Nested git repositories are not tracked (their contents are skipped).
 - Turn it off with the `claudeReview.trackBash` setting. The extension mirrors it to `config.json` in the
   storage folder, which the hook reads.
+- Upgrading: the hook now listens to `Bash` too. Enabled workspaces are refreshed on extension activation; if a
+  workspace still shows no Bash changes, run **Claude Review: Enable** again.
 
 ### Stale review and Unlock
 

@@ -2,7 +2,7 @@ export type HookEvent = 'UserPromptSubmit' | 'PreToolUse' | 'Stop';
 
 const MARKER = '--claude-review';
 const EVENTS: HookEvent[] = ['UserPromptSubmit', 'PreToolUse', 'Stop'];
-const PRE_TOOL_MATCHER = 'Write|Edit|MultiEdit|NotebookEdit';
+const PRE_TOOL_MATCHER = 'Write|Edit|MultiEdit|NotebookEdit|Bash';
 
 export class SettingsParseError extends Error {
   constructor(message: string) {
@@ -109,4 +109,11 @@ export function parseSettings(text: string): object {
     throw new SettingsParseError('settings.local.json must contain a JSON object');
   }
   return v as object;
+}
+
+/** True when our PreToolUse hook carries the current matcher (older installs lack `Bash`). */
+export function hasCurrentMatcher(settings: object): boolean {
+  const groups = (settings as Json).hooks?.PreToolUse;
+  if (!Array.isArray(groups)) return false;
+  return groups.some((g) => g && g.matcher === PRE_TOOL_MATCHER && Array.isArray(g.hooks) && g.hooks.some(isOurs));
 }
