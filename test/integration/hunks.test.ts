@@ -297,4 +297,89 @@ suite('hunk review', () => {
     await vscode.commands.executeCommand('claudeReview.rejectFile', empty.document.uri);
     assert.strictEqual(read('a.txt'), 'keep me\n');
   });
+
+  suite('advance after resolve', () => {
+    const folderKey = () => vscode.workspace.workspaceFolders![0].uri.toString();
+    const activeLine = () => vscode.window.activeTextEditor?.selection.active.line;
+    const activeFsPath = () => vscode.window.activeTextEditor?.document.uri.fsPath;
+    const reviewTabs = () =>
+      vscode.window.tabGroups.all.flatMap((g) => g.tabs).filter((t) => t.input instanceof vscode.TabInputTextDiff && t.input.original.scheme === 'claude-review');
+    const overviewActive = () => {
+      const t = vscode.window.tabGroups.activeTabGroup.activeTab;
+      return t?.input instanceof vscode.TabInputWebview && t.label === 'Claude Review';
+    };
+
+    /** Open the review of `rel`, focus its file editor and put the cursor on `line`. */
+    async function reviewAt(rel: string, line: number): Promise<vscode.TextEditor> {
+      await vscode.commands.executeCommand('claudeReview.openFile', rel);
+      await waitFor(() => activeFsPath() === uri(rel).fsPath);
+      const ed = vscode.window.activeTextEditor!;
+      await focusDoc(ed.document);
+      ed.selection = new vscode.Selection(line, 0, line, 0);
+      return ed;
+    }
+
+    /** Resolve hunk `index` like a CodeLens click: explicit ids, from the focused review editor. */
+    async function resolveHunk(verb: 'accept' | 'reject', rel: string, index: number): Promise<void> {
+      const h = (await hunksOf(rel))[index];
+      await vscode.commands.executeCommand(`claudeReview.${verb}Hunk`, rel, h.id, folderKey());
+    }
+
+    const THREE_FROM = '1\n2\n3\n4\n5\n6\n7\n';
+    const THREE_TO = 'X\n2\n3\nY\nY2\n5\n6\nZ\n';
+
+    test('accept the middle hunk of 3 -> cursor on the third hunk', async () => {
+      await simulateClaude({ modify: 'a.txt', from: THREE_FROM, to: THREE_TO });
+      await reviewAt('a.txt', 0);
+      await resolveHunk('accept', 'a.txt', 1);
+      await waitFor(() => activeLine() === 7);
+      assert.strictEqual((await hunksOf('a.txt')).length, 2);
+    });
+
+    test('reject the middle hunk of 3 (line count changes) -> cursor on the third hunk, not skipped', async () => {
+      await simulateClaude({ modify: 'a.txt', from: THREE_FROM, to: THREE_TO });
+      await reviewAt('a.txt', 0);
+      await resolveHunk('reject', 'a.txt', 1);
+      assert.strictEqual(read('a.txt').replace(/\r\n/g, '\n'), 'X\n2\n3\n4\n5\n6\nZ\n');
+      await waitFor(() => activeLine() === 6);
+    });
+
+    test('accept the last hunk of a.txt with b.txt pending -> b.txt review on its first hunk, same group', async () => {
+      await simulateClaude({ modify: 'a.txt', from: '1\n2\n', to: 'X\n2\n' });
+      await simulateClaude({ modify: 'b.txt', from: '1\n2\n', to: '1\nY\n' });
+      await reviewAt('a.txt', 0);
+      const groups = vscode.window.tabGroups.all.length;
+      const column = vscode.window.tabGroups.activeTabGroup.viewColumn;
+      await resolveHunk('accept', 'a.txt', 0);
+      await waitFor(() => activeFsPath() === uri('b.txt').fsPath && activeLine() === 1);
+      assert.strictEqual(vscode.window.tabGroups.all.length, groups);
+      assert.strictEqual(vscode.window.tabGroups.activeTabGroup.viewColumn, column);
+      await waitFor(() => reviewTabs().length === 1); // a's tab closed, b's open
+    });
+
+    test('accept the last hunk with hunks above and no other file -> wraps to the first remaining hunk', async () => {
+      await simulateClaude({ modify: 'a.txt', from: '1\n2\n3\n4\n', to: 'X\n2\n3\nY\n' });
+      await reviewAt('a.txt', 0);
+      await resolveHunk('accept', 'a.txt', 1);
+      await waitFor(() => activeLine() === 0);
+    });
+
+    test('accept the last change anywhere -> overview tab is active and says all reviewed', async () => {
+      await simulateClaude({ modify: 'a.txt', from: '1\n2\n', to: 'X\n2\n' });
+      await reviewAt('a.txt', 0);
+      await resolveHunk('accept', 'a.txt', 0);
+      await waitFor(overviewActive);
+      const api = await testApi();
+      await waitFor(() => !!api.overview.html()?.includes('All changes reviewed.'));
+    });
+
+    test('acceptFile from the overview tab -> next pending file opens', async () => {
+      await simulateClaude({ modify: 'a.txt', from: '1\n2\n', to: 'X\n2\n' });
+      await simulateClaude({ modify: 'b.txt', from: '1\n2\n', to: '1\nY\n' });
+      await reviewAt('a.txt', 0);
+      const api = await testApi();
+      api.overview.post({ type: 'accept', folderKey: folderKey(), relPath: 'a.txt' });
+      await waitFor(() => activeFsPath() === uri('b.txt').fsPath && activeLine() === 1);
+    });
+  });
 });

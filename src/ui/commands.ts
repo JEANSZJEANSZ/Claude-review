@@ -68,6 +68,31 @@ export function registerCommands(ctx: vscode.ExtensionContext, set: StoreSet, ou
     return ref;
   };
 
+  /** Run a resolve op; when it came from the review editor, overview or tree, move on to the next change. */
+  const resolving = async (ref: PendingRef, hunkId: string | undefined, fromUi: boolean, op: () => Promise<void>): Promise<void> => {
+    if (!fromUi) return op();
+    const tok = view.beginAdvance(ref, hunkId);
+    let ok = false;
+    try {
+      await op();
+      ok = true;
+    } finally {
+      await view.finishAdvance(tok, ok, () => overview.show());
+    }
+  };
+
+  /** True when the command comes from the review editor of `ref` (not from typing in another editor). */
+  const inReviewEditor = (ref: PendingRef): boolean => {
+    const active = view.activeRef();
+    return !!active && active.store === ref.store && active.file.relPath === ref.file.relPath;
+  };
+
+  /** True for the overview's `{relPath, folderKey}` and the tree's element ids, or from the file's own editor. */
+  const fromUiArg = (arg: unknown, ref: PendingRef): boolean => {
+    if (typeof arg === 'string') return parseElement(arg) !== undefined; // a bare relPath is a programmatic call
+    return (typeof arg === 'object' && arg !== null && 'folderKey' in arg) || inReviewEditor(ref);
+  };
+
   /** Accept/reject one hunk: given as (relPath, hunkId, folderKey) or the hunk at the cursor. */
   const hunkOp = async (verb: 'accept' | 'reject', args: unknown[]): Promise<void> => {
     const [relPath, hunkId, folderKey] = args;
@@ -88,10 +113,10 @@ export function registerCommands(ctx: vscode.ExtensionContext, set: StoreSet, ou
       void vscode.window.showWarningMessage(MSG_LOCKED);
       return;
     }
-    const hunk = ref.file.hunks.find((h) => h.id === hunkIdToUse);
-    if (verb === 'accept') await ref.store.acceptHunk(ref.file.relPath, hunkIdToUse);
-    else await ref.store.rejectHunk(ref.file.relPath, hunkIdToUse);
-    if (hunk) view.advance(ref, hunk);
+    const id = hunkIdToUse;
+    const store = ref.store;
+    const rel = ref.file.relPath;
+    await resolving(ref, id, inReviewEditor(ref), () => (verb === 'accept' ? store.acceptHunk(rel, id) : store.rejectHunk(rel, id)));
   };
 
   const step = async (dir: 1 | -1): Promise<void> => {
@@ -145,7 +170,7 @@ export function registerCommands(ctx: vscode.ExtensionContext, set: StoreSet, ou
       'claudeReview.acceptFile',
       guard(async (arg) => {
         const ref = target(arg);
-        if (ref) await ref.store.acceptFile(ref.file.relPath);
+        if (ref) await resolving(ref, undefined, fromUiArg(arg, ref), () => ref.store.acceptFile(ref.file.relPath));
       }),
     ),
     vscode.commands.registerCommand(
@@ -161,7 +186,7 @@ export function registerCommands(ctx: vscode.ExtensionContext, set: StoreSet, ou
           );
           if (ok !== 'Delete File') return;
         }
-        await ref.store.rejectFile(ref.file.relPath);
+        await resolving(ref, undefined, fromUiArg(arg, ref), () => ref.store.rejectFile(ref.file.relPath));
       }),
     ),
     vscode.commands.registerCommand(

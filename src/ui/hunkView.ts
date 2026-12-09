@@ -7,10 +7,25 @@ import { hunkLensLine, hunkStartLine } from './codeLens';
 import { DiffSettings } from './diffSettings';
 import type { PendingRef, StoreSet } from './stores';
 
+/** State captured before a resolve op, so `finishAdvance` can pick the next change by order. */
+export interface AdvanceToken {
+  ref: PendingRef;
+  /** Index the resolved hunk had among the file's hunks (undefined for a whole-file op). */
+  index?: number;
+  column: vscode.ViewColumn | undefined;
+  /** Reviewable files before the op, in review order. */
+  before: PendingRef[];
+}
+
+const sameFile = (a: PendingRef, b: PendingRef) => a.store === b.store && a.file.relPath === b.file.relPath;
+const reviewable = (p: PendingRef) => p.file.status === 'deleted' || p.file.isBinary || p.file.hunks.length > 0;
+
 /** Inline diff editor review of one pending file, hunk navigation, and the settings that go with it. */
 export class HunkView implements vscode.Disposable {
   private readonly diffSettings: DiffSettings;
   private closeChain: Promise<unknown> = Promise.resolve();
+  /** > 0 while a resolve op runs: closing review tabs waits until the next change is open (keeps the group alive). */
+  private advancing = 0;
   private readonly subs: vscode.Disposable[] = [];
 
   constructor(
@@ -23,7 +38,7 @@ export class HunkView implements vscode.Disposable {
       vscode.window.onDidChangeActiveTextEditor(() => this.updateContext()),
       set.onDidChange(() => {
         this.updateContext();
-        void this.closeResolved();
+        void this.closeResolved(true);
       }),
     );
     this.updateContext();
@@ -81,12 +96,76 @@ export class HunkView implements vscode.Disposable {
     );
   }
 
-  /** After `resolved` was accepted/rejected: put the cursor on the next remaining hunk. */
-  advance(ref: PendingRef, resolved: Hunk): void {
-    const now = this.set.pending().find((p) => p.store === ref.store && p.file.relPath === ref.file.relPath);
-    const editor = now && this.fileEditor(now);
-    const next = now?.file.hunks.find((h) => h.curStart >= resolved.curStart);
-    if (editor && next) this.reveal(editor, hunkStartLine(editor.document, next));
+  /** Call before a resolve op (accept/reject of a hunk or file); pair with `finishAdvance` in a `finally`. */
+  beginAdvance(ref: PendingRef, hunkId?: string): AdvanceToken {
+    this.advancing++;
+    const index = hunkId === undefined ? undefined : ref.file.hunks.findIndex((h) => h.id === hunkId);
+    const tab = this.reviewTabs().find((t) => {
+      const r = this.set.find((t.input as vscode.TabInputTextDiff).original);
+      return r && sameFile(r, ref);
+    });
+    const groups = vscode.window.tabGroups;
+    let column = (tab ? groups.all.find((g) => g.tabs.includes(tab)) : undefined)?.viewColumn;
+    if (column === undefined) {
+      // From the overview (a webview) or the tree: beside it, not on top of it.
+      const input = groups.activeTabGroup.activeTab?.input;
+      const onWebview = input instanceof vscode.TabInputWebview;
+      column = onWebview ? (groups.all.find((g) => g !== groups.activeTabGroup)?.viewColumn ?? vscode.ViewColumn.Beside) : undefined;
+    }
+    return { ref, index: index === undefined || index < 0 ? undefined : index, column, before: this.set.pending().filter(reviewable) };
+  }
+
+  /**
+   * After the op: go to the next change (below, else next pending file, else wrap, else `onNone`), then close the
+   * resolved tabs. `ok` false (the op failed) only releases the hold.
+   */
+  async finishAdvance(tok: AdvanceToken, ok: boolean, onNone: () => void): Promise<void> {
+    let moved = false;
+    try {
+      await this.closeChain;
+      if (ok) {
+        moved = await this.goNext(tok);
+        if (!moved) onNone();
+      }
+    } finally {
+      this.advancing--;
+    }
+    await this.closeResolved(!ok);
+  }
+
+  private async goNext(tok: AdvanceToken): Promise<boolean> {
+    const now = this.set.pending().filter(reviewable);
+    const same = now.find((p) => sameFile(p, tok.ref));
+    const lineOf = (p: PendingRef, i: number) => {
+      const editor = this.fileEditor(p);
+      const h = p.file.hunks[i];
+      return editor && h ? { editor, line: hunkStartLine(editor.document, h) } : undefined;
+    };
+    if (same && tok.index !== undefined && tok.index < same.file.hunks.length) {
+      const hit = lineOf(same, tok.index);
+      if (hit) {
+        this.reveal(hit.editor, hit.line);
+        return true;
+      }
+    }
+    const at = tok.before.findIndex((p) => sameFile(p, tok.ref));
+    const order = [...tok.before.slice(at + 1), ...tok.before.slice(0, Math.max(at, 0))];
+    for (const p of order) {
+      const target = now.find((n) => sameFile(n, p));
+      if (!target) continue;
+      await this.show(target, { line: target.file.hunks[0]?.curStart, viewColumn: tok.column });
+      return true;
+    }
+    if (same && same.file.hunks.length > 0) {
+      const hit = lineOf(same, 0);
+      if (hit) {
+        this.reveal(hit.editor, hit.line);
+        return true;
+      }
+      await this.show(same, { line: same.file.hunks[0].curStart, viewColumn: tok.column });
+      return true;
+    }
+    return false;
   }
 
   /** Next (dir 1) / previous (dir -1) hunk; past the end, the first/last hunk of the next/previous pending file. */
@@ -155,17 +234,17 @@ export class HunkView implements vscode.Disposable {
   }
 
   /** Close review tabs of files that are resolved (or gone) and show the file normally instead. */
-  private closeResolved(): Promise<void> {
+  private closeResolved(reopen: boolean): Promise<void> {
     const run = this.closeChain.then(async () => {
-      if (this.set.running) return; // a file may be hidden transiently while Claude edits
+      if (this.set.running || this.advancing > 0) return; // a file may be hidden transiently while Claude edits
       for (const tab of this.reviewTabs()) {
         const input = tab.input as vscode.TabInputTextDiff;
         const ref = this.set.find(input.original);
         if (ref && (ref.file.status === 'deleted' || (!ref.file.isBinary && ref.file.hunks.length > 0))) continue;
         const fileUri = this.fileUriOf(input.original);
-        const reopen = tab.isActive && fileUri && (await this.exists(fileUri));
+        const doReopen = reopen && tab.isActive && fileUri && (await this.exists(fileUri));
         await vscode.window.tabGroups.close(tab);
-        if (reopen) await vscode.window.showTextDocument(fileUri);
+        if (doReopen) await vscode.window.showTextDocument(fileUri);
       }
     });
     this.closeChain = run.catch(() => undefined);
