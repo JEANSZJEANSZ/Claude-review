@@ -17,7 +17,8 @@ everything at once. Nothing needs git, and the review works in folders that are 
 - **Review tab.** When Claude finishes a turn with pending changes, a `Claude Review` tab opens showing every
   changed file (added, modified or deleted) as a diff: removed lines in red, added lines in green, line numbers
   and a few lines of context, with long unchanged stretches folded. Code is syntax-colored with your active
-  color theme, the same way the editor colors it. Every change ends with real **Undo** and
+  color theme, the same way the editor colors it (files over 150,000 characters and lines over 1,000 characters
+  stay plain, and new code is colored once Claude stops). Every change ends with real **Undo** and
   **Keep** buttons; each file has Open in Editor, Undo File and Keep File; a floating bar at the bottom has
   previous / next change, the `i/N` position, Undo All and Keep All. Inside the tab, `Ctrl+Alt+Y` keeps and
   `Ctrl+Alt+N` undoes the highlighted change, and `Alt+F5` / `Shift+Alt+F5` move between changes. After each
@@ -27,7 +28,8 @@ everything at once. Nothing needs git, and the review works in folders that are 
 - **Next to the Claude chat.** While changes are pending, a `Claude Review` view appears in Claude Code's own
   sidebar: `N Files · Undo All · Keep All · Review` and the changed files with `+added −removed` counts. Click a
   file to open it; hover it for Undo File / Keep File. It is a separate section of that sidebar (drag its divider
-  to size it once), not part of the chat input.
+  to size it once), not part of the chat input. This view needs the Claude Code extension; with the Claude Code
+  CLI alone, use the review tab and the `Changes` tree.
 - **Sidebar tree.** The `Changes` view in the Claude Review activity bar container lists pending files, with
   Accept File / Reject File on each row and Accept All / Reject All in the title bar. Files also get decorations
   in the Explorer.
@@ -43,7 +45,7 @@ everything at once. Nothing needs git, and the review works in folders that are 
 ### Inline diff editor settings
 
 While a review diff tab is open, the extension sets `diffEditor.renderSideBySide` to `false` (inline mode) and
-`diffEditor.codeLens` to `true` (so the CodeLens fallback renders). When the last review diff tab closes it
+`diffEditor.codeLens` to `true` (so the Accept / Reject CodeLens links render). When the last review diff tab closes it
 restores your previous values. If you already prefer inline mode, nothing changes. Because these are user
 settings, other diff editors (for example git diffs) also render inline while a review tab is open.
 
@@ -78,7 +80,8 @@ Review is off until you enable it for a workspace:
    for confirmation before writing. It adds three hook entries (`UserPromptSubmit`, `PreToolUse`, `Stop`) and keeps
    every hook you already have.
 
-Use **Claude Review: Disable for this Workspace** to remove only the extension's hook entries. Hooks are written
+Use **Claude Review: Disable for this Workspace** to remove only the extension's hook entries. If Enable created
+the file and nothing else was added to it since, Disable removes the file again. Hooks are written
 to `.claude/settings.local.json`, which is normally git-ignored, not to the shared `settings.json`.
 
 ## Keybindings
@@ -131,7 +134,8 @@ Edit, Write, MultiEdit and NotebookEdit are captured exactly, just before they r
 `Bash` tool, or the `PowerShell` tool Claude Code uses on Windows (`sed`, `rm`, `Remove-Item`, `mv`, code
 generators), cannot be seen in advance, so just before the first shell call
 of a turn the hook takes a snapshot of your project in a private git repository at
-`~/.claude-review/<project-hash>/shadow.git` (your own `.git` is never touched, and `.gitignore` is honored).
+`~/.claude-review/<project-hash>/shadow.git` (your own `.git` is never touched, and `.gitignore` is honored;
+`.git/info/exclude` is not).
 When Claude stops, every file that differs from the snapshot and has no baseline yet gets one, so it shows up in
 the review; a deleted file shows up as deleted, so Undo restores it. Turns that never run a shell pay nothing.
 

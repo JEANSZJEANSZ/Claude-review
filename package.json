@@ -325,7 +325,7 @@
         "claudeReview.trackBash": {
           "type": "boolean",
           "default": true,
-          "description": "Also track files changed by Claude's Bash tool (sed, rm, mv, codegen) using a snapshot of the project taken at the start of each turn. Changes you make yourself during a turn are captured too."
+          "description": "Also track files changed by Claude's Bash and PowerShell tools (sed, rm, Remove-Item, mv, codegen) using a snapshot of the project taken just before the first shell call of each turn. Changes you make yourself during a turn are captured too."
         },
         "claudeReview.openOverviewOnStop": {
           "type": "boolean",
