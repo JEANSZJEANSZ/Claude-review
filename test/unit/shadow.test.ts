@@ -1,8 +1,8 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, promises as fsp, readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { mkdirSync, promises as fsp, readFileSync, writeFileSync, existsSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path, { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, test } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { captureBaseline } from '../../src/hook/capture';
 import { runHook } from '../../src/hook/hook';
 import { fillBaselinesFromSnapshot, parseCatBatch, snapshot, withSnapshotLock } from '../../src/hook/shadow';
@@ -286,6 +286,22 @@ describe('time budgets, lock, parser', () => {
     // fresh lock held: gives up after the wait
     writeFileSync(lock, '');
     expect(await withSnapshotLock(storage, async () => 'ok', 300)).toBeUndefined();
+  });
+
+  test('withSnapshotLock waits (no busy loop) when the lock cannot be inspected', async () => {
+    const lock = join(storage, 'snapshot.lock');
+    mkdirSync(storage, { recursive: true });
+    writeFileSync(lock, '');
+    const stat = vi.spyOn(fsp, 'stat').mockRejectedValue(Object.assign(new Error('busy'), { code: 'EBUSY' }));
+    try {
+      const t0 = Date.now();
+      expect(await withSnapshotLock(storage, async () => 'ok', 300)).toBeUndefined();
+      expect(Date.now() - t0).toBeGreaterThanOrEqual(250);
+      expect(stat.mock.calls.length).toBeLessThan(10);
+    } finally {
+      stat.mockRestore();
+      rmSync(lock, { force: true });
+    }
   });
 });
 

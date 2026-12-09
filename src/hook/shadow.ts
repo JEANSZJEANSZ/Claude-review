@@ -370,15 +370,19 @@ export async function withSnapshotLock<T>(storageDir: string, fn: () => Promise<
       break;
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
+      let retryNow = false;
       try {
         if (Date.now() - (await fsp.stat(lock)).mtimeMs > LOCK_STALE_MS) {
           await fsp.rm(lock, { force: true });
-          continue;
+          retryNow = true;
         }
-      } catch {
-        continue; // vanished between calls: retry
+      } catch (err) {
+        // Vanished between calls: retry at once. Anything else (EPERM / EBUSY from antivirus on Windows) waits
+        // like a held lock, so it cannot spin the CPU until the hook times out.
+        retryNow = (err as NodeJS.ErrnoException).code === 'ENOENT';
       }
       if (Date.now() > until) return undefined;
+      if (retryNow) continue;
       await new Promise((r) => setTimeout(r, 100));
     }
   }
