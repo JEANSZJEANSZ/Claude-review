@@ -1,3 +1,4 @@
+import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { createHighlighterCore, type HighlighterCore, type ThemeRegistrationRaw } from 'shiki/core';
@@ -11,8 +12,17 @@ export interface ThemeSource {
   light: boolean;
 }
 
-const MAX_CHARS = 400_000;
+// codeToTokens is synchronous on the shared extension host: keep each call short.
+const MAX_CHARS = 150_000;
 const MAX_LINES = 8_000;
+/** Lines this long (minified or generated code) are left plain instead of tokenized. */
+const MAX_LINE_LENGTH = 1_000;
+/** Per-line tokenizer budget in ms; past it the rest of the line stays plain. */
+const LINE_TIME_LIMIT_MS = 500;
+/** Cache budget in characters of highlighted HTML (least recently used entries go first). */
+const CACHE_CHARS = 20_000_000;
+/** Theme colors are copied into CSS: accept plain hex colors only. */
+const HEX_COLOR = /^#[0-9a-f]{3,8}$/i;
 
 const esc = (s: string): string => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
@@ -84,10 +94,12 @@ export function languageFor(relPath: string): string {
  * Colors become CSS classes so the page keeps a strict CSP (no inline styles).
  */
 export class PageHighlighter {
-  private core: Promise<HighlighterCore> | undefined;
-  private themeName = '';
+  private core: Promise<{ hl: HighlighterCore; theme: string; warm: Set<string> }> | undefined;
+  /** Bumped on every theme switch; a highlight started under an older epoch is dropped. */
+  private epoch = 0;
   private readonly classes = new Map<string, string>();
-  private readonly cache = new Map<string, string[] | undefined>();
+  private readonly cache = new Map<string, { lines: string[] | undefined; size: number }>();
+  private cacheChars = 0;
 
   constructor(private source: ThemeSource) {}
 
@@ -95,8 +107,10 @@ export class PageHighlighter {
   setTheme(source: ThemeSource): void {
     this.source = source;
     this.core = undefined;
+    this.epoch++;
     this.classes.clear();
     this.cache.clear();
+    this.cacheChars = 0;
   }
 
   /** Why the last highlight attempt failed, if it did (for the log). */
@@ -112,40 +126,73 @@ export class PageHighlighter {
   /** Already-highlighted lines for `text`, without waiting; undefined when not computed (yet) or not highlightable. */
   cached(text: string, relPath: string): string[] | undefined {
     const lang = languageFor(relPath);
-    return lang ? this.cache.get(`${lang}\u0000${text}`) : undefined;
+    if (!lang || text.length > MAX_CHARS) return undefined;
+    const key = cacheKey(lang, text);
+    const entry = this.cache.get(key);
+    if (!entry) return undefined;
+    this.cache.delete(key); // most recently used goes last
+    this.cache.set(key, entry);
+    return entry.lines;
   }
 
   /** Whether `cached` has an answer (possibly "not highlightable") for `text`. */
   has(text: string, relPath: string): boolean {
     const lang = languageFor(relPath);
-    return !lang || text.length > MAX_CHARS || this.cache.has(`${lang}\u0000${text}`);
+    return !lang || text.length > MAX_CHARS || this.cache.has(cacheKey(lang, text));
   }
 
   /** HTML for each line of `text`, or undefined when the language is unknown or the text too large. */
   async lines(text: string, relPath: string): Promise<string[] | undefined> {
     const lang = languageFor(relPath);
     if (!lang || text.length > MAX_CHARS) return undefined;
-    const key = `${lang}\u0000${text}`;
-    if (this.cache.has(key)) return this.cache.get(key);
+    const key = cacheKey(lang, text);
+    if (this.cache.has(key)) return this.cached(text, relPath);
+    const epoch = this.epoch;
+    // Only CRLF counts as one break: a lone CR stays inside its line, as in splitLinesKeepEnds (the diff rows).
+    const body = text.replace(/\r\n/g, '\n').replace(/\n$/, '');
     let result: string[] | undefined;
-    try {
-      const hl = await this.ensure();
-      if (!hl.getLoadedLanguages().includes(lang)) await hl.loadLanguage(bundledLanguages[lang as keyof typeof bundledLanguages]);
-      const body = text.replace(/\r\n?/g, '\n').replace(/\n$/, '');
-      if (body.split('\n').length > MAX_LINES) return undefined;
-      const { tokens } = hl.codeToTokens(body, { lang, theme: this.themeName, tokenizeTimeLimit: 5000 });
-      result = tokens.map((line) => line.map((t) => this.span(t.content, t.color, t.fontStyle ?? 0)).join(''));
-    } catch (e) {
-      this.lastError = e instanceof Error ? e.message : String(e);
-      result = undefined;
+    if (body.split('\n').length <= MAX_LINES) {
+      try {
+        const core = await this.ensure();
+        if (!core.hl.getLoadedLanguages().includes(lang)) await core.hl.loadLanguage(bundledLanguages[lang as keyof typeof bundledLanguages]);
+        if (epoch !== this.epoch) return undefined; // the theme changed meanwhile: this core and its classes are gone
+        const options = { lang, theme: core.theme, tokenizeMaxLineLength: MAX_LINE_LENGTH, tokenizeTimeLimit: LINE_TIME_LIMIT_MS };
+        if (!core.warm.has(lang)) {
+          // A grammar's first pass compiles its regexes (WASM) as it goes. Under load that can run past the per-line
+          // limit and leave the rest of a line uncolored, so the first text of each language is tokenized twice.
+          core.hl.codeToTokens(body, options);
+          core.warm.add(lang);
+        }
+        const { tokens } = core.hl.codeToTokens(body, options);
+        result = tokens.map((line) => line.map((t) => this.span(t.content, t.color, t.fontStyle ?? 0)).join(''));
+      } catch (e) {
+        if (epoch !== this.epoch) return undefined;
+        this.lastError = e instanceof Error ? e.message : String(e);
+        result = undefined;
+      }
     }
-    if (this.cache.size > 200) this.cache.clear();
-    this.cache.set(key, result);
+    this.store(key, result);
     return result;
   }
 
+  private store(key: string, lines: string[] | undefined): void {
+    const size = key.length + (lines ?? []).reduce((n, l) => n + l.length, 0);
+    const old = this.cache.get(key); // two refreshes can highlight the same text concurrently
+    if (old) {
+      this.cache.delete(key);
+      this.cacheChars -= old.size;
+    }
+    this.cache.set(key, { lines, size });
+    this.cacheChars += size;
+    for (const [k, v] of this.cache) {
+      if (this.cacheChars <= CACHE_CHARS || k === key) break;
+      this.cache.delete(k);
+      this.cacheChars -= v.size;
+    }
+  }
+
   private span(content: string, color: string | undefined, fontStyle: number): string {
-    let style = color ? `color:${color};` : '';
+    let style = color && HEX_COLOR.test(color) ? `color:${color};` : '';
     if (fontStyle & 1) style += 'font-style:italic;';
     if (fontStyle & 2) style += 'font-weight:bold;';
     if (fontStyle & 4) style += 'text-decoration:underline;';
@@ -155,20 +202,25 @@ export class PageHighlighter {
     return `<span class="${cls}">${esc(content)}</span>`;
   }
 
-  private ensure(): Promise<HighlighterCore> {
+  private ensure(): Promise<{ hl: HighlighterCore; theme: string; warm: Set<string> }> {
     if (!this.core) {
       const { file, light } = this.source;
       const custom = file ? loadVsCodeTheme(file, light) : undefined;
       const fallback = light ? 'light-plus' : 'dark-plus';
-      this.themeName = custom?.name ?? fallback;
+      const theme = custom?.name ?? fallback;
       this.core = createHighlighterCore({
         themes: [custom ?? bundledThemes[fallback]],
         langs: [],
         // Oniguruma (WASM), the regex engine VS Code itself uses for TextMate grammars: same tokens as the editor,
         // and independent of the host's JS RegExp (Cursor's extension host rejected the JS engine's d/v flags).
         engine: createOnigurumaEngine(import('shiki/wasm')),
-      });
+      }).then((hl) => ({ hl, theme, warm: new Set<string>() }));
     }
     return this.core;
   }
+}
+
+/** Cache key: a digest, so the cache does not hold a second copy of every file's text. */
+function cacheKey(lang: string, text: string): string {
+  return crypto.createHash('sha1').update(lang).update('\u0000').update(text).digest('base64');
 }

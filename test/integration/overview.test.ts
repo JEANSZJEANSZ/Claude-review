@@ -194,6 +194,55 @@ suite('review overview tab', () => {
     }
   });
 
+  test('no highlighting while Claude runs; it comes on Stop', async () => {
+    const ws = wsDir();
+    const rel = 'later.ts';
+    fs.writeFileSync(path.join(ws, rel), 'let later = 1;\n');
+    const api = await testApi();
+    try {
+      await simulateClaude({ modify: 'a.txt' });
+      await waitFor(() => overviewTabs().length === 1);
+      await writeState(storage(), true);
+      await waitFor(() => [...api.stores.values()].every((s: any) => s.running));
+      try {
+        await captureBaseline(ws, rel, process.env);
+        fs.writeFileSync(path.join(ws, rel), 'let later = 2;\n');
+        for (const s of api.stores.values()) await s.refresh();
+        await waitFor(() => (api.overview.html() ?? '').includes('later.ts'));
+        await new Promise((r) => setTimeout(r, 1500));
+        assert.doesNotMatch(api.overview.html(), /<span class="t\d+">let<\/span>/, 'not tokenized during the turn');
+      } finally {
+        await writeState(storage(), false);
+      }
+      await waitFor(() => /<span class="t\d+">let<\/span>/.test(api.overview.html() ?? ''), 15000);
+    } finally {
+      await retryTransient(async () => fs.rmSync(path.join(ws, rel), { force: true }));
+    }
+  });
+
+  test('a reloaded page is brought up to date', async () => {
+    await simulateClaude({ modify: 'a.txt' });
+    await waitFor(() => overviewTabs().length === 1);
+    const api = await testApi();
+    await waitFor(() => (api.overview.html() ?? '').includes('changed by claude'));
+    const webview = (api.overview.panel as any).panel.webview;
+    const posted: any[] = [];
+    const orig = webview.postMessage;
+    webview.postMessage = async (m: unknown) => (posted.push(m), true);
+    try {
+      fs.writeFileSync(path.join(wsDir(), 'a.txt'), 'changed again\n');
+      for (const s of api.stores.values()) await s.refresh();
+      await waitFor(() => posted.some((m) => m.type === 'render' && m.files.includes('changed again')));
+      posted.length = 0;
+      api.overview.post({ type: 'ready' });
+      assert.strictEqual(posted.length, 1);
+      assert.strictEqual(posted[0].type, 'render');
+      assert.ok(posted[0].files.includes('changed again'), 'the reloaded page gets the current changes');
+    } finally {
+      webview.postMessage = orig;
+    }
+  });
+
   test('hunk messages with missing fields are ignored', async () => {
     await simulateClaude({ modify: 'a.txt' });
     await waitFor(() => overviewTabs().length === 1);

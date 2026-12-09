@@ -160,7 +160,8 @@ export class OverviewPanel implements vscode.Disposable {
     );
     const missing = this.attachHighlights(model, sources);
     this.publish(model, panel);
-    if (missing.length > 0) {
+    // Tokenizing is synchronous on the shared extension host: not while Claude is still editing. Stop refreshes.
+    if (missing.length > 0 && !this.set.running) {
       // Highlight in the background, then re-render once (only if nothing newer was rendered meanwhile).
       const gen = ++this.generation;
       const hl = this.highlighter!;
