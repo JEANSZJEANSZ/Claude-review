@@ -28,22 +28,29 @@ export async function captureBaseline(
   if (relPath === undefined) return 'outside';
 
   const storageDir = storageDirFor(projectDir, env);
-  const target = baselinePath(storageDir, relPath);
-  await fsp.mkdir(path.dirname(target), { recursive: true });
-
-  try {
-    await fsp.writeFile(path.join(storageDir, 'project.json'), JSON.stringify({ projectDir }), { flag: 'wx' });
-  } catch (e) {
-    if (errCode(e) !== 'EEXIST') throw e;
-  }
-
   let buf: Buffer | undefined;
   try {
     buf = await fsp.readFile(abs);
   } catch (e) {
     if (errCode(e) !== 'ENOENT') throw e;
   }
+  return writeBaseline(projectDir, storageDir, relPath, buf);
+}
 
+/** Exclusive-create the baseline for relPath from raw bytes (undefined = file did not exist). */
+export async function writeBaseline(
+  projectDir: string,
+  storageDir: string,
+  relPath: string,
+  buf: Buffer | undefined,
+): Promise<'created' | 'exists'> {
+  const target = baselinePath(storageDir, relPath);
+  await fsp.mkdir(path.dirname(target), { recursive: true });
+  try {
+    await fsp.writeFile(path.join(storageDir, 'project.json'), JSON.stringify({ projectDir }), { flag: 'wx' });
+  } catch (e) {
+    if (errCode(e) !== 'EEXIST') throw e;
+  }
   const record: BaselineRecord = {
     version: 1,
     relPath,

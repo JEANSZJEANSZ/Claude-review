@@ -64,6 +64,8 @@ describe('runHook', () => {
   test('UserPromptSubmit then Stop toggles running', async () => {
     const e = { ...env, CLAUDE_PROJECT_DIR: proj };
     const dir = storageDirFor(proj, env);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'config.json'), JSON.stringify({ trackBash: false })); // state toggling only
     await runHook(['--claude-review', 'UserPromptSubmit'], '{}', e);
     expect((await readState(dir)).running).toBe(true);
     await runHook(['--claude-review', 'Stop'], '{}', e);
@@ -89,6 +91,8 @@ test('bundled hook exits 0 and prints nothing on garbage input', () => {
 });
 
 test('bundled hook runs end to end', async () => {
+  mkdirSync(storageDirFor(proj, env), { recursive: true });
+  writeFileSync(join(storageDirFor(proj, env), 'config.json'), JSON.stringify({ trackBash: false }));
   const r = spawnSync('node', ['dist/hook.js', '--claude-review', 'UserPromptSubmit'], { input: '{}', env: { ...env, CLAUDE_PROJECT_DIR: proj } });
   expect(r.status).toBe(0);
   expect((await readState(storageDirFor(proj, env))).running).toBe(true);

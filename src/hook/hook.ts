@@ -8,7 +8,8 @@ import { promises as fsp } from 'node:fs';
 import path from 'node:path';
 import { storageDirFor } from '../shared/paths';
 import { captureBaseline } from './capture';
-import { writeState } from './state';
+import { fillBaselinesFromSnapshot, snapshot } from './shadow';
+import { readState, writeState } from './state';
 
 const TRACKED_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
 
@@ -24,6 +25,16 @@ async function log(storageDir: string | undefined, event: string, message: strin
 
 function str(v: unknown): string | undefined {
   return typeof v === 'string' && v.length > 0 ? v : undefined;
+}
+
+/** `claudeReview.trackBash`, mirrored by the extension into config.json; missing/unreadable means on. */
+async function trackBash(storageDir: string): Promise<boolean> {
+  try {
+    const cfg = JSON.parse(await fsp.readFile(path.join(storageDir, 'config.json'), 'utf8'));
+    return cfg?.trackBash !== false;
+  } catch {
+    return true;
+  }
 }
 
 export async function runHook(argv: string[], stdinText: string, env: NodeJS.ProcessEnv): Promise<void> {
@@ -50,8 +61,19 @@ export async function runHook(argv: string[], stdinText: string, env: NodeJS.Pro
     }
     if (!projectDir || !storageDir) return;
 
-    if (event === 'UserPromptSubmit') return await writeState(storageDir, true);
-    if (event === 'Stop') return await writeState(storageDir, false);
+    if (event === 'UserPromptSubmit') {
+      await writeState(storageDir, true);
+      if (await trackBash(storageDir)) {
+        const sha = await snapshot(projectDir, storageDir, { log: (m) => void log(storageDir, event, m) });
+        if (sha) await writeState(storageDir, true, sha);
+      }
+      return;
+    }
+    if (event === 'Stop') {
+      const sha = (await readState(storageDir)).snapshot;
+      if (sha) await fillBaselinesFromSnapshot(projectDir, storageDir, sha, { log: (m) => void log(storageDir, event, m) });
+      return await writeState(storageDir, false);
+    }
 
     if (!json) return await log(storageDir, event, parseError ?? 'no input');
     const tool = str(json.tool_name);

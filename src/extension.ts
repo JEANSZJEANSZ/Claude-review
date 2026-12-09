@@ -3,6 +3,7 @@ import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { registerInstaller } from './install/installer';
 import { isEnabled, parseSettings } from './install/settings';
+import { storageDirFor } from './shared/paths';
 import { BASELINE_SCHEME, BaselineContentProvider } from './ui/baselineProvider';
 import { HunkCodeLensProvider, HunkHoverProvider } from './ui/codeLens';
 import { registerCommands } from './ui/commands';
@@ -43,6 +44,29 @@ function trackEnabled(ctx: vscode.ExtensionContext): void {
     vscode.workspace.onDidChangeWorkspaceFolders(update),
   );
   update();
+}
+
+/** Mirrors `claudeReview.trackBash` into <storageDir>/config.json, where the hook reads it. */
+function syncHookConfig(ctx: vscode.ExtensionContext): void {
+  const write = () => {
+    const trackBash = vscode.workspace.getConfiguration('claudeReview').get<boolean>('trackBash', true);
+    for (const folder of vscode.workspace.workspaceFolders ?? []) {
+      try {
+        const dir = storageDirFor(folder.uri.fsPath);
+        fs.mkdirSync(dir, { recursive: true });
+        fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ trackBash }));
+      } catch {
+        // best effort: the hook defaults to on when config.json is missing
+      }
+    }
+  };
+  ctx.subscriptions.push(
+    vscode.workspace.onDidChangeConfiguration((e) => {
+      if (e.affectsConfiguration('claudeReview.trackBash')) write();
+    }),
+    vscode.workspace.onDidChangeWorkspaceFolders(write),
+  );
+  write();
 }
 
 let activeHunkView: HunkView | undefined;
@@ -92,6 +116,7 @@ export function activate(ctx: vscode.ExtensionContext) {
     );
     registerCommands(ctx, stores, out, hunkView, overview);
     trackEnabled(ctx);
+    syncHookConfig(ctx);
     // Test-only API.
     return {
       _test: {

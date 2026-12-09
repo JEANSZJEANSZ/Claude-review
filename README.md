@@ -110,11 +110,26 @@ Each workspace has its own folder, named by a 16-character hash of the project d
 ~/.claude-review/<project-hash>/
   baselines/<file-hash>.json   one per pending file: original content and encoding
   state.json                   { running, updatedAt }
+  config.json                  { trackBash }, written by the extension
+  shadow.git/                  private snapshot repo for Bash tracking
   hook.log                     hook errors, if any
 ```
 
 Set the `CLAUDE_REVIEW_HOME` environment variable to use a different base folder. Nothing is written into your
 repository, and no git commits or `.gitignore` changes are made.
+
+### Bash tracking
+
+Edit, Write, MultiEdit and NotebookEdit are captured exactly, just before they run. Changes made through the
+`Bash` tool (`sed`, `rm`, `mv`, code generators) cannot be seen in advance, so at the start of each turn the hook
+takes a snapshot of your project in a private git repository at `~/.claude-review/<project-hash>/shadow.git`
+(your own `.git` is never touched, and `.gitignore` is honored). When Claude stops, every file that differs from the
+snapshot and has no baseline yet gets one, so it shows up in the review. Only the latest snapshot is kept.
+
+- Files you change yourself during Claude's turn are captured as well.
+- Projects with more than 20,000 non-ignored files are skipped (see `hook.log`), as is a machine without `git`.
+- Turn it off with the `claudeReview.trackBash` setting. The extension mirrors it to `config.json` in the
+  storage folder, which the hook reads.
 
 ### Stale review and Unlock
 

@@ -305,6 +305,11 @@
     "configuration": {
       "title": "Claude Review",
       "properties": {
+        "claudeReview.trackBash": {
+          "type": "boolean",
+          "default": true,
+          "description": "Also track files changed by Claude's Bash tool (sed, rm, mv, codegen) using a snapshot of the project taken at the start of each turn. Changes you make yourself during a turn are captured too."
+        },
         "claudeReview.openOverviewOnStop": {
           "type": "boolean",
           "default": true,

@@ -11,6 +11,8 @@ export interface BaselineRecord {
 export interface ReviewState {
   running: boolean;
   updatedAt: string;
+  /** Shadow-git commit taken at UserPromptSubmit (Bash tracking). */
+  snapshot?: string;
 }
 
 export interface Hunk {
