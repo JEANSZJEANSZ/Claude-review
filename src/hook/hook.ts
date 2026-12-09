@@ -8,7 +8,7 @@ import { promises as fsp } from 'node:fs';
 import path from 'node:path';
 import { storageDirFor } from '../shared/paths';
 import { captureBaseline } from './capture';
-import { fillBaselinesFromSnapshot, snapshot } from './shadow';
+import { fillBaselinesFromSnapshot, maybeGc, snapshot, withSnapshotLock } from './shadow';
 import { readState, writeState } from './state';
 
 const TRACKED_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
@@ -69,15 +69,17 @@ export async function runHook(argv: string[], stdinText: string, env: NodeJS.Pro
 
     if (event === 'UserPromptSubmit') return await writeState(storageDir, true); // also clears any old snapshot
     if (event === 'Stop') {
+      let sha: string | undefined;
       try {
-        const sha = (await readState(storageDir)).snapshot;
+        sha = (await readState(storageDir)).snapshot;
         if (sha) await fillBaselinesFromSnapshot(projectDir, storageDir, sha, { log: shadowLog });
       } catch (e) {
         shadowLog(`stop fill error: ${(e as Error)?.message ?? String(e)}`);
       } finally {
-        await writeState(storageDir, false); // must always unlock
-        await flush();
+        await writeState(storageDir, false); // must always unlock, before any optional work
       }
+      if (sha) await maybeGc(projectDir, storageDir, { log: shadowLog }).catch(() => {});
+      await flush();
       return;
     }
 
@@ -85,10 +87,21 @@ export async function runHook(argv: string[], stdinText: string, env: NodeJS.Pro
     const tool = str(json.tool_name);
     if (tool === 'Bash') {
       // Lazy snapshot: only turns that actually run Bash pay for it, once, before the first command.
-      const state = await readState(storageDir);
-      if (state.running && !state.snapshot && (await trackBash(storageDir))) {
-        const sha = await snapshot(projectDir, storageDir, { log: shadowLog });
-        if (sha) await writeState(storageDir, true, sha);
+      if ((await readState(storageDir)).running && (await trackBash(storageDir))) {
+        // Parallel Bash calls: the first one snapshots, the others wait and then see its snapshot.
+        const sd: string = storageDir;
+        const locked = await withSnapshotLock(sd, async () => {
+          const state = await readState(sd);
+          if (!state.running || state.snapshot) return true;
+          const sha = await snapshot(projectDir, sd, { log: shadowLog });
+          if (!sha) return true;
+          const now = await readState(sd); // never overwrite a snapshot taken meanwhile
+          if (now.running && !now.snapshot) await writeState(sd, true, sha);
+          return true;
+        });
+        if (locked === undefined && (await readState(storageDir)).running) {
+          shadowLog('snapshot lock busy; continuing without waiting further');
+        }
       }
       await flush();
       return;

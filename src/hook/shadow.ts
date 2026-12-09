@@ -11,6 +11,9 @@ import { writeBaseline } from './capture';
 export const MAX_FILES = 20000;
 export const SKIP_TTL_MS = 60 * 60 * 1000;
 export const FILL_BUDGET_MS = 30000;
+export const SNAPSHOT_BUDGET_MS = 20000;
+const GC_TIMEOUT_MS = 15000;
+const LOCK_STALE_MS = 2 * 60 * 1000;
 const SLOW_MS = 10000;
 const GIT_TIMEOUT_MS = 25000;
 const STALE_LOCK_MS = 5 * 60 * 1000;
@@ -23,6 +26,10 @@ export interface ShadowOptions {
   maxFiles?: number;
   /** Wall-clock budget for fillBaselinesFromSnapshot (default 30 s). */
   fillBudgetMs?: number;
+  /** Wall-clock budget for snapshot (default 20 s). */
+  snapshotBudgetMs?: number;
+  /** Absolute epoch-ms deadline; every git call is refused or time-limited against it. Set internally. */
+  deadline?: number;
 }
 
 const GIT_CONFIG = [
@@ -35,6 +42,7 @@ const GIT_CONFIG = [
 ];
 
 class GitMissingError extends Error {}
+class BudgetError extends Error {}
 
 function cleanEnv(): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
@@ -50,11 +58,15 @@ function gitArgs(projectDir: string, storageDir: string, args: string[]): string
 }
 
 function git(projectDir: string, storageDir: string, args: string[], opts: ShadowOptions): Promise<Buffer> {
+  // Every call is checked against the caller's deadline and limited to what is left of it.
+  const remaining = opts.deadline === undefined ? Infinity : opts.deadline - Date.now();
+  if (remaining <= 0) return Promise.reject(new BudgetError(`time budget exhausted before git ${args[0]}`));
+  const timeout = Math.max(1, Math.min(GIT_TIMEOUT_MS, remaining));
   return new Promise((resolve, reject) => {
     execFile(
       opts.gitPath ?? 'git',
       gitArgs(projectDir, storageDir, args),
-      { encoding: 'buffer', windowsHide: true, maxBuffer: 1024 * 1024 * 1024, env: cleanEnv(), timeout: GIT_TIMEOUT_MS },
+      { encoding: 'buffer', windowsHide: true, maxBuffer: 1024 * 1024 * 1024, env: cleanEnv(), timeout },
       (err, stdout, stderr) => {
         if (!err) return resolve(stdout);
         if ((err as NodeJS.ErrnoException).code === 'ENOENT') return reject(new GitMissingError('git not found'));
@@ -141,10 +153,11 @@ function countNul(buf: Buffer): number {
 export async function snapshot(
   projectDir: string,
   storageDir: string,
-  opts: ShadowOptions = {},
+  options: ShadowOptions = {},
 ): Promise<string | undefined> {
-  const log = opts.log ?? (() => {});
   const started = Date.now();
+  const opts: ShadowOptions = { ...options, deadline: started + (options.snapshotBudgetMs ?? SNAPSHOT_BUDGET_MS) };
+  const log = opts.log ?? (() => {});
   if (await skipActive(storageDir)) return undefined;
   try {
     await clearStaleLock(storageDir);
@@ -166,6 +179,8 @@ export async function snapshot(
     if (e instanceof GitMissingError) {
       log('git not found; Bash tracking is off for 1 h');
       await setSkip(storageDir, 'git-missing');
+    } else if (e instanceof BudgetError || /timed out|ETIMEDOUT|killed/i.test((e as Error).message)) {
+      log(`snapshot gave up at its time budget: ${(e as Error).message}`);
     } else log(`snapshot error: ${(e as Error).message}`);
     return undefined;
   }
@@ -189,6 +204,31 @@ function parseRaw(out: Buffer): RawEntry[] {
     res.push({ oldMode: m[1], newMode: m[2], oldSha: m[3], status: m[5], rel: parts[i + 1] });
   }
   return res;
+}
+
+/**
+ * Parse `git cat-file --batch` output for the requested shas, in order. A header other than
+ * "<sha> <type> <size>" (`missing`, `ambiguous`, ...) has no body: that entry is skipped and parsing
+ * goes on. A truncated body (killed process) ends parsing.
+ */
+export function parseCatBatch(buf: Buffer, shas: string[], log?: (m: string) => void): Map<string, Buffer> {
+  const out = new Map<string, Buffer>();
+  let pos = 0;
+  for (const sha of shas) {
+    const nl = buf.indexOf(10, pos);
+    if (nl < 0) break;
+    const header = buf.toString('utf8', pos, nl).split(' ');
+    const size = Number(header[2]);
+    if (header.length !== 3 || !Number.isInteger(size) || size < 0) {
+      log?.(`cat-file: skipping ${sha}: ${header.slice(1).join(' ') || 'bad header'}`);
+      pos = nl + 1;
+      continue;
+    }
+    if (buf.length < nl + 1 + size) break;
+    out.set(sha, buf.subarray(nl + 1, nl + 1 + size));
+    pos = nl + 1 + size + 1;
+  }
+  return out;
 }
 
 /** Read blobs through one `git cat-file --batch` process; returns sha -> bytes (missing ones omitted). */
@@ -217,22 +257,7 @@ async function readBlobs(
       } catch {
         // already gone
       }
-      // Parse whatever complete objects arrived (also after a timeout).
-      const buf = Buffer.concat(chunks);
-      let pos = 0;
-      for (const sha of shas) {
-        const nl = buf.indexOf(10, pos);
-        if (nl < 0) break;
-        const header = buf.toString('utf8', pos, nl).split(' ');
-        if (header[1] === 'missing') {
-          pos = nl + 1;
-          continue;
-        }
-        const size = Number(header[2]);
-        if (!Number.isFinite(size) || buf.length < nl + 1 + size) break;
-        result.set(sha, buf.subarray(nl + 1, nl + 1 + size));
-        pos = nl + 1 + size + 1;
-      }
+      for (const [k, v] of parseCatBatch(Buffer.concat(chunks), shas, opts.log)) result.set(k, v);
       resolve(result);
     };
     const timer = setTimeout(() => {
@@ -252,17 +277,18 @@ export async function fillBaselinesFromSnapshot(
   projectDir: string,
   storageDir: string,
   tree: string,
-  opts: ShadowOptions = {},
+  options: ShadowOptions = {},
 ): Promise<number> {
-  const log = opts.log ?? (() => {});
   const started = Date.now();
-  const deadline = started + (opts.fillBudgetMs ?? FILL_BUDGET_MS);
+  const deadline = started + (options.fillBudgetMs ?? FILL_BUDGET_MS);
+  const opts: ShadowOptions = { ...options, deadline };
+  const log = opts.log ?? (() => {});
   let created = 0;
   try {
     await clearStaleLock(storageDir);
     // Refresh the shadow index from the work tree so new files are seen, then compare to the snapshot.
     await addAll(projectDir, storageDir, opts);
-    const out = await git(projectDir, storageDir, ['diff', '--cached', '--raw', '-z', '--no-renames', tree], opts);
+    const out = await git(projectDir, storageDir, ['diff', '--cached', '--raw', '--no-abbrev', '-z', '--no-renames', tree], opts);
     const entries = parseRaw(out).filter((e) => {
       // 160000 = gitlink (nested repo), 040000 = directory: never baselines.
       const modes = [e.oldMode, e.newMode];
@@ -307,14 +333,14 @@ export async function fillBaselinesFromSnapshot(
   } catch (e) {
     log(`fill error: ${(e as Error).message}`);
   }
-  await maybeGc(projectDir, storageDir, opts);
   const ms = Date.now() - started;
   if (ms > SLOW_MS) log(`fill slow: ${ms} ms`);
   return created;
 }
 
-/** `gc --auto` at most once per 24 h; also prunes the older snapshots, which nothing references. */
-async function maybeGc(projectDir: string, storageDir: string, opts: ShadowOptions): Promise<void> {
+/** Optional housekeeping: call only after the state is unlocked. `gc --auto` at most once per 24 h, 15 s cap; also prunes the older snapshots, which nothing references. */
+export async function maybeGc(projectDir: string, storageDir: string, options: ShadowOptions = {}): Promise<void> {
+  const opts: ShadowOptions = { ...options, deadline: Date.now() + GC_TIMEOUT_MS };
   const stamp = path.join(storageDir, 'shadow-gc.stamp');
   try {
     const st = await fsp.stat(stamp);
@@ -327,5 +353,38 @@ async function maybeGc(projectDir: string, storageDir: string, opts: ShadowOptio
     await git(projectDir, storageDir, ['gc', '--auto', '-q'], opts);
   } catch {
     // best effort
+  }
+}
+
+/**
+ * Run `fn` under an exclusive lock file (stale after 2 min) so parallel Bash calls in one turn cannot
+ * both snapshot. Waits up to `waitMs` for the holder; returns undefined if the lock was not obtained.
+ */
+export async function withSnapshotLock<T>(storageDir: string, fn: () => Promise<T>, waitMs = 20000): Promise<T | undefined> {
+  const lock = path.join(storageDir, 'snapshot.lock');
+  await fsp.mkdir(storageDir, { recursive: true });
+  const until = Date.now() + waitMs;
+  for (;;) {
+    try {
+      await fsp.writeFile(lock, String(process.pid), { flag: 'wx' });
+      break;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
+      try {
+        if (Date.now() - (await fsp.stat(lock)).mtimeMs > LOCK_STALE_MS) {
+          await fsp.rm(lock, { force: true });
+          continue;
+        }
+      } catch {
+        continue; // vanished between calls: retry
+      }
+      if (Date.now() > until) return undefined;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+  }
+  try {
+    return await fn();
+  } finally {
+    await fsp.rm(lock, { force: true }).catch(() => {});
   }
 }

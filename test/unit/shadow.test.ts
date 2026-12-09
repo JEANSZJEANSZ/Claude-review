@@ -5,7 +5,7 @@ import path, { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 import { captureBaseline } from '../../src/hook/capture';
 import { runHook } from '../../src/hook/hook';
-import { fillBaselinesFromSnapshot, snapshot } from '../../src/hook/shadow';
+import { fillBaselinesFromSnapshot, parseCatBatch, snapshot, withSnapshotLock } from '../../src/hook/shadow';
 import { readState } from '../../src/hook/state';
 import { baselinePath, storageDirFor } from '../../src/shared/paths';
 import type { BaselineRecord } from '../../src/shared/types';
@@ -225,6 +225,70 @@ describe('shadow robustness', () => {
   });
 });
 
+describe('time budgets, lock, parser', () => {
+  gitTest('exhausted snapshot budget gives up quickly without throwing', async () => {
+    write('a.ts', 'x');
+    const logs: string[] = [];
+    const t0 = Date.now();
+    expect(await snapshot(proj, storage, { snapshotBudgetMs: -1, log: (m) => logs.push(m) })).toBeUndefined();
+    expect(Date.now() - t0).toBeLessThan(2000);
+    expect(logs.join()).toMatch(/budget/);
+  });
+
+  gitTest('exhausted fill budget does no git work and returns 0', async () => {
+    write('a.ts', 'x');
+    const sha = await snapshot(proj, storage);
+    write('a.ts', 'y');
+    const logs: string[] = [];
+    const t0 = Date.now();
+    expect(await fillBaselinesFromSnapshot(proj, storage, sha!, { fillBudgetMs: -1, log: (m) => logs.push(m) })).toBe(0);
+    expect(Date.now() - t0).toBeLessThan(2000);
+    expect(baseline('a.ts')).toBeUndefined();
+  });
+
+  test('parseCatBatch skips unknown headers and keeps later blobs', () => {
+    const buf = Buffer.concat([
+      Buffer.from('aaa ambiguous\n'),
+      Buffer.from('bbb missing\n'),
+      Buffer.from('ccc blob 3\nxyz\n'),
+      Buffer.from('ddd blob 2\nhi\n'),
+    ]);
+    const logs: string[] = [];
+    const m = parseCatBatch(buf, ['aaa', 'bbb', 'ccc', 'ddd'], (x) => logs.push(x));
+    expect([...m.keys()]).toEqual(['ccc', 'ddd']);
+    expect(m.get('ccc')!.toString()).toBe('xyz');
+    expect(m.get('ddd')!.toString()).toBe('hi');
+    expect(logs.length).toBe(2);
+  });
+
+  test('parseCatBatch stops on a truncated body', () => {
+    const m = parseCatBatch(Buffer.from('aaa blob 10\nabc'), ['aaa', 'bbb']);
+    expect(m.size).toBe(0);
+  });
+
+  test('withSnapshotLock serialises callers and recovers a stale lock', async () => {
+    const order: string[] = [];
+    const run = (n: string) =>
+      withSnapshotLock(storage, async () => {
+        order.push(`${n}-in`);
+        await new Promise((r) => setTimeout(r, 150));
+        order.push(`${n}-out`);
+      });
+    await Promise.all([run('a'), run('b')]);
+    expect(order[1]).toMatch(/-out$/);
+    expect(order[0].slice(0, 1)).toBe(order[1].slice(0, 1));
+    // stale lock
+    const lock = join(storage, 'snapshot.lock');
+    writeFileSync(lock, '');
+    const old = new Date(Date.now() - 5 * 60 * 1000);
+    await fsp.utimes(lock, old, old);
+    expect(await withSnapshotLock(storage, async () => 'ok')).toBe('ok');
+    // fresh lock held: gives up after the wait
+    writeFileSync(lock, '');
+    expect(await withSnapshotLock(storage, async () => 'ok', 300)).toBeUndefined();
+  });
+});
+
 describe('hook integration', () => {
   const ev = (event: string, tool?: string, e: NodeJS.ProcessEnv = env) =>
     runHook(['--claude-review', event], JSON.stringify(tool ? { tool_name: tool, tool_input: { command: 'sed -i s/a/b/ a.ts' } } : {}), {
@@ -248,6 +312,32 @@ describe('hook integration', () => {
     await ev('Stop');
     expect((await readState(storage)).running).toBe(false);
     expect(baseline('a.ts')!.content).toBe('foo');
+  });
+
+  gitTest('parallel Bash PreToolUse calls keep the first snapshot', async () => {
+    write('a.ts', 'foo');
+    await ev('UserPromptSubmit');
+    const first = ev('PreToolUse', 'Bash');
+    const second = ev('PreToolUse', 'Bash');
+    const third = ev('PreToolUse', 'Bash');
+    await Promise.all([first, second, third]);
+    const sha = (await readState(storage)).snapshot;
+    expect(sha).toMatch(/^[0-9a-f]{40}$/);
+    write('a.ts', 'bar');
+    await ev('PreToolUse', 'Bash');
+    expect((await readState(storage)).snapshot).toBe(sha);
+    await ev('Stop');
+    expect(baseline('a.ts')!.content).toBe('foo');
+  });
+
+  gitTest('Stop unlocks before optional gc runs', async () => {
+    write('a.ts', 'foo');
+    await ev('UserPromptSubmit');
+    await ev('PreToolUse', 'Bash');
+    write('a.ts', 'bar');
+    await ev('Stop');
+    expect((await readState(storage)).running).toBe(false);
+    expect(existsSync(join(storage, 'shadow-gc.stamp'))).toBe(true);
   });
 
   gitTest('a new prompt clears the previous snapshot', async () => {
