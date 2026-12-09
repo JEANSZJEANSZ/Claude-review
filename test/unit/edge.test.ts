@@ -3,6 +3,7 @@ import os from 'node:os';
 import path, { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 import { captureBaseline } from '../../src/hook/capture';
+import { writeState } from '../../src/hook/state';
 import { baselinePath, storageDirFor } from '../../src/shared/paths';
 import { nodeFileIO } from '../../src/store/io';
 import { ReviewStore } from '../../src/store/store';
@@ -135,5 +136,72 @@ describe('edge cases (store level)', () => {
     expect(store.files.map((f) => f.relPath)).toEqual(['good.txt']);
     expect(logs.some((m) => m.includes(path.basename(bad)))).toBe(true);
     expect(existsSync(bad)).toBe(true);
+  });
+});
+
+describe('refresh and op robustness', () => {
+  function storeWith(io: typeof nodeFileIO): ReviewStore {
+    return new ReviewStore({ projectDir: proj, storageDir, io, log: (m) => logs.push(m) });
+  }
+
+  test('refresh keeps a baseline captured by a turn that starts mid-refresh', async () => {
+    write('a.txt', 'one\n');
+    await capture('a.txt'); // equals current: looks resolved
+    let flipped = false;
+    const s = storeWith({
+      ...nodeFileIO,
+      async read(p, o) {
+        if (!flipped) {
+          flipped = true;
+          await writeState(storageDir, true); // new turn starts after refresh read state
+        }
+        return nodeFileIO.read(p, o);
+      },
+    });
+    await s.refresh();
+    expect(existsSync(baselinePath(storageDir, 'a.txt'))).toBe(true);
+  });
+
+  test('refresh keeps a resolved baseline when state.updatedAt changed mid-refresh', async () => {
+    write('a.txt', 'one\n');
+    await capture('a.txt');
+    await writeState(storageDir, false);
+    let flipped = false;
+    const s = storeWith({
+      ...nodeFileIO,
+      async read(p, o) {
+        if (!flipped) {
+          flipped = true;
+          await new Promise((r) => setTimeout(r, 5));
+          await writeState(storageDir, true);
+          await writeState(storageDir, false); // turn started and ended
+        }
+        return nodeFileIO.read(p, o);
+      },
+    });
+    await s.refresh();
+    expect(existsSync(baselinePath(storageDir, 'a.txt'))).toBe(true);
+  });
+
+  test('op resolves when the post-op refresh fails', async () => {
+    write('a.txt', '1\n2\n3\n4\n5\n');
+    await capture('a.txt');
+    write('a.txt', 'A\n2\n3\n4\nE\n');
+    let wrote = false;
+    const s = storeWith({
+      ...nodeFileIO,
+      async read(p, o) {
+        if (wrote && !o?.forWrite) throw new Error('boom');
+        return nodeFileIO.read(p, o);
+      },
+      async write(p, d) {
+        await nodeFileIO.write(p, d);
+        wrote = true;
+      },
+    });
+    await s.refresh();
+    await expect(s.rejectHunk('a.txt', s.files[0].hunks[0].id)).resolves.toBeUndefined();
+    expect(readFileSync(join(proj, 'a.txt'), 'utf8')).toBe('1\n2\n3\n4\nE\n');
+    expect(logs.some((l) => l.includes('boom'))).toBe(true);
   });
 });

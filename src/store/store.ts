@@ -205,7 +205,8 @@ export class ReviewStore {
         await this.refresh().catch(() => undefined);
         throw e;
       }
-      await this.refresh();
+      // The op succeeded: a failing follow-up refresh must not turn it into a reported failure.
+      await this.refresh().catch((e) => this.log(`refresh after operation failed: ${e instanceof Error ? e.message : String(e)}`));
     });
     this.opChain = run.catch(() => undefined);
     return run;
@@ -330,7 +331,14 @@ export class ReviewStore {
       if (a.resolved) {
         // While Claude runs, a just-captured baseline equals current until the edit lands:
         // keep it (hidden) so the edit is still reviewed.
-        if (!running) await retryTransient(() => fsp.rm(file, { force: true }));
+        // Re-read state right before deleting: a turn may have started since the top of this
+        // refresh (its PreToolUse baseline equals current until the edit lands).
+        if (!running) {
+          const now = await readState(this.storageDir);
+          if (!now.running && now.updatedAt === state.updatedAt) {
+            await retryTransient(() => fsp.rm(file, { force: true }));
+          }
+        }
         continue;
       }
       files.push({ relPath: rec.relPath, absPath: abs, status: a.status, isBinary: a.isBinary, hunks: a.hunks });
