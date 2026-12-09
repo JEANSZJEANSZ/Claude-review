@@ -2,7 +2,7 @@ export type HookEvent = 'UserPromptSubmit' | 'PreToolUse' | 'Stop';
 
 const MARKER = '--claude-review';
 const EVENTS: HookEvent[] = ['UserPromptSubmit', 'PreToolUse', 'Stop'];
-const PRE_TOOL_MATCHER = 'Write|Edit|MultiEdit|NotebookEdit|Bash';
+const PRE_TOOL_MATCHER = 'Write|Edit|MultiEdit|NotebookEdit|Bash|PowerShell';
 
 export class SettingsParseError extends Error {
   constructor(message: string) {
@@ -111,7 +111,7 @@ export function parseSettings(text: string): object {
   return v as object;
 }
 
-/** True when our PreToolUse hook carries the current matcher (older installs lack `Bash`). */
+/** True when our PreToolUse hook carries the current matcher (older installs lack `Bash` / `PowerShell`). */
 export function hasCurrentMatcher(settings: object): boolean {
   const groups = (settings as Json).hooks?.PreToolUse;
   if (!Array.isArray(groups)) return false;

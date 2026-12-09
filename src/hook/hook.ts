@@ -85,8 +85,8 @@ export async function runHook(argv: string[], stdinText: string, env: NodeJS.Pro
 
     if (!json) return await log(storageDir, event, parseError ?? 'no input');
     const tool = str(json.tool_name);
-    if (tool === 'Bash') {
-      // Lazy snapshot: only turns that actually run Bash pay for it, once, before the first command.
+    if (tool === 'Bash' || tool === 'PowerShell') {
+      // Lazy snapshot: only turns that actually run a shell (Bash, or PowerShell on Windows) pay for it, once, before the first command.
       if ((await readState(storageDir)).running && (await trackBash(storageDir))) {
         // Parallel Bash calls: the first one snapshots, the others wait and then see its snapshot.
         const sd: string = storageDir;

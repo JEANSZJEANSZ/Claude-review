@@ -1,5 +1,5 @@
 import { execSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, promises as fsp, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, promises as fsp, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path, { join } from 'node:path';
 import { afterEach, beforeAll, beforeEach, describe, expect, test } from 'vitest';
@@ -61,6 +61,16 @@ describe('runHook', () => {
     await runHook(pre, JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'ls' } }), { ...env, CLAUDE_PROJECT_DIR: proj });
     expect(existsSync(join(storageDirFor(proj, env), 'baselines'))).toBe(false);
   });
+  test('a file deleted by the PowerShell tool (Windows) gets a baseline at Stop', async () => {
+    const e = { ...env, CLAUDE_PROJECT_DIR: proj };
+    write(proj, 'triangle.py', 'print(1)\n');
+    await runHook(['--claude-review', 'UserPromptSubmit'], '{}', e);
+    await runHook(pre, JSON.stringify({ tool_name: 'PowerShell', tool_input: { command: 'Remove-Item triangle.py' } }), e);
+    expect((await readState(storageDirFor(proj, env))).snapshot).toBeTruthy();
+    rmSync(join(proj, 'triangle.py'));
+    await runHook(['--claude-review', 'Stop'], '{}', e);
+    expect(readBaseline(proj, 'triangle.py').content).toBe('print(1)\n');
+  }, 60_000);
   test('UserPromptSubmit then Stop toggles running', async () => {
     const e = { ...env, CLAUDE_PROJECT_DIR: proj };
     const dir = storageDirFor(proj, env);

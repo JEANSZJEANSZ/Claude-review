@@ -18,7 +18,7 @@ describe('settings', () => {
   test('merge into empty settings adds 3 events', () => {
     const s = mergeHooks({}, P) as any;
     expect(Object.keys(s.hooks).sort()).toEqual(['PreToolUse', 'Stop', 'UserPromptSubmit']);
-    expect(s.hooks.PreToolUse[0].matcher).toBe('Write|Edit|MultiEdit|NotebookEdit|Bash');
+    expect(s.hooks.PreToolUse[0].matcher).toBe('Write|Edit|MultiEdit|NotebookEdit|Bash|PowerShell');
     expect(s.hooks.UserPromptSubmit[0].matcher).toBeUndefined();
     expect(s.hooks.Stop[0].hooks[0].command).toBe('node "C:/ext/dist/hook.js" --claude-review Stop');
   });

@@ -120,14 +120,15 @@ Each workspace has its own folder, named by a 16-character hash of the project d
 Set the `CLAUDE_REVIEW_HOME` environment variable to use a different base folder. Nothing is written into your
 repository, and no git commits or `.gitignore` changes are made.
 
-### Bash tracking
+### Shell (Bash / PowerShell) tracking
 
 Edit, Write, MultiEdit and NotebookEdit are captured exactly, just before they run. Changes made through the
-`Bash` tool (`sed`, `rm`, `mv`, code generators) cannot be seen in advance, so just before the first `Bash` call
+`Bash` tool, or the `PowerShell` tool Claude Code uses on Windows (`sed`, `rm`, `Remove-Item`, `mv`, code
+generators), cannot be seen in advance, so just before the first shell call
 of a turn the hook takes a snapshot of your project in a private git repository at
 `~/.claude-review/<project-hash>/shadow.git` (your own `.git` is never touched, and `.gitignore` is honored).
 When Claude stops, every file that differs from the snapshot and has no baseline yet gets one, so it shows up in
-the review. Turns that never call `Bash` pay nothing.
+the review; a deleted file shows up as deleted, so Undo restores it. Turns that never run a shell pay nothing.
 
 - Files you change yourself during Claude's turn are captured as well.
 - Projects with more than 20,000 non-ignored files are skipped, as is a machine without `git`; either is logged
@@ -135,8 +136,8 @@ the review. Turns that never call `Bash` pay nothing.
 - Nested git repositories are not tracked (their contents are skipped).
 - Turn it off with the `claudeReview.trackBash` setting. The extension mirrors it to `config.json` in the
   storage folder, which the hook reads.
-- Upgrading: the hook now listens to `Bash` too. Enabled workspaces are refreshed on extension activation; if a
-  workspace still shows no Bash changes, run **Claude Review: Enable** again.
+- Upgrading: the hook now listens to `Bash` and `PowerShell` too. Enabled workspaces are refreshed on extension activation; if a
+  workspace still shows no shell changes, run **Claude Review: Enable** again.
 
 ### Stale review and Unlock
 
@@ -148,9 +149,6 @@ Unlock clears the running flag only; it does not change any file.
 
 ## Limitations
 
-- **Bash tool changes are not tracked.** Only Claude's file tools (`Write`, `Edit`, `MultiEdit`,
-  `NotebookEdit`) are recorded. Files changed through the `Bash` tool, such as `sed -i`, `rm`, `mv` or code
-  generators, do not appear in the review.
 - **JSONC settings files are refused.** If `.claude/settings.local.json` contains comments or trailing commas,
   Enable stops with an error and does not modify the file. Fix the file to plain JSON, then run Enable again.
 - **Requires `node` on `PATH`.** The hooks run as `node …/dist/hook.js`.
