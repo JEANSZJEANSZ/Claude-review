@@ -12,6 +12,8 @@ export interface OverviewRow {
   isBinary: boolean;
   /** Displayed diff (empty for binary files or when the baseline text is unavailable). */
   diff: DiffRow[];
+  /** Syntax-highlighted HTML per line (0-based) of the baseline and current text, when available. */
+  hl?: { base?: string[]; cur?: string[] };
 }
 
 export interface OverviewModel {
@@ -164,6 +166,9 @@ document.addEventListener('keydown', (e) => {
 window.addEventListener('message', (e) => {
   const m = e.data;
   if (!m || m.type !== 'render') return;
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync(m.css || '');
+  document.adoptedStyleSheets = [sheet];
   document.getElementById('top').innerHTML = m.top;
   document.getElementById('files').innerHTML = m.files;
   document.getElementById('bar').innerHTML = m.bar;
@@ -173,14 +178,15 @@ window.addEventListener('message', (e) => {
 setCurrent(state.current, false);
 `;
 
-function lineHtml(r: DiffRow): string {
+function lineHtml(r: DiffRow, hl?: OverviewRow['hl']): string {
+  const code = (text: string, lines: string[] | undefined, no: number) => lines?.[no - 1] ?? esc(text);
   switch (r.kind) {
     case 'ctx':
-      return `<div class="line ctx"><span class="no">${r.oldNo}</span><span class="no">${r.newNo}</span><span class="sign"> </span><span class="txt">${esc(r.text)}</span></div>`;
+      return `<div class="line ctx"><span class="no">${r.oldNo}</span><span class="no">${r.newNo}</span><span class="sign"> </span><span class="txt">${code(r.text, hl?.cur, r.newNo)}</span></div>`;
     case 'del':
-      return `<div class="line del"><span class="no">${r.oldNo}</span><span class="no"></span><span class="sign">−</span><span class="txt">${esc(r.text)}</span></div>`;
+      return `<div class="line del"><span class="no">${r.oldNo}</span><span class="no"></span><span class="sign">−</span><span class="txt">${code(r.text, hl?.base, r.oldNo)}</span></div>`;
     case 'add':
-      return `<div class="line add"><span class="no"></span><span class="no">${r.newNo}</span><span class="sign">+</span><span class="txt">${esc(r.text)}</span></div>`;
+      return `<div class="line add"><span class="no"></span><span class="no">${r.newNo}</span><span class="sign">+</span><span class="txt">${code(r.text, hl?.cur, r.newNo)}</span></div>`;
     case 'gap':
       return `<div class="gap">⋯ ${plural(r.count, 'unchanged line')}</div>`;
     case 'more':
@@ -231,7 +237,7 @@ function renderFile(r: OverviewRow, disabled: boolean, keys: OverviewKeys): stri
         chunk += lineHtml(row).replace('DATA', data);
       } else {
         // Context and changed lines join the next change's block (flushed at its `end`, or at the file end).
-        chunk += lineHtml(row);
+        chunk += lineHtml(row, r.hl);
       }
     }
     body += chunk;
@@ -240,7 +246,11 @@ function renderFile(r: OverviewRow, disabled: boolean, keys: OverviewKeys): stri
 }
 
 /** The parts of the page that change on every store update. */
-export function renderOverviewParts(model: OverviewModel, keys: OverviewKeys = NO_KEYS): { top: string; files: string; bar: string } {
+export function renderOverviewParts(
+  model: OverviewModel,
+  keys: OverviewKeys = NO_KEYS,
+  css = '',
+): { top: string; files: string; bar: string; css: string } {
   const dis = model.running ? ' disabled' : '';
   const title = model.running
     ? 'Claude editing…'
@@ -271,16 +281,22 @@ export function renderOverviewParts(model: OverviewModel, keys: OverviewKeys = N
         `<button class="ghost nav" data-action="next"${k(keys.next)}>⌄</button><span class="sep"></span>` +
         `<button class="ghost" data-action="rejectAll"${dis}>Undo All</button>` +
         `<button class="pill keep" data-action="acceptAll"${dis}>Keep All</button>`;
-  return { top, files, bar };
+  return { top, files, bar, css };
 }
 
-export function renderOverviewHtml(model: OverviewModel, nonce: string, cspSource: string, keys: OverviewKeys = NO_KEYS): string {
-  const { top, files, bar } = renderOverviewParts(model, keys);
+export function renderOverviewHtml(
+  model: OverviewModel,
+  nonce: string,
+  cspSource: string,
+  keys: OverviewKeys = NO_KEYS,
+  css = '',
+): string {
+  const { top, files, bar } = renderOverviewParts(model, keys, css);
   return `<!DOCTYPE html>
 <html lang="en"><head><meta charset="UTF-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${cspSource} 'nonce-${nonce}'; script-src 'nonce-${nonce}';">
 <title>Claude Review</title>
-<style nonce="${nonce}">${STYLE}</style></head>
+<style nonce="${nonce}">${STYLE}</style><style nonce="${nonce}" id="hl">${css}</style></head>
 <body><header class="top" id="top">${top}</header><main id="files">${files}</main><div class="bar" id="bar"${bar ? '' : ' hidden'}>${bar}</div>
 <script nonce="${nonce}">${SCRIPT}</script></body></html>`;
 }

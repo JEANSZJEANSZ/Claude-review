@@ -6,6 +6,8 @@ const common = { bundle: true, platform: 'node', format: 'cjs', target: 'node18'
 const configs = [
   { ...common, entryPoints: ['src/extension.ts'], outfile: 'dist/extension.js', external: ['vscode'] },
   { ...common, entryPoints: ['src/hook/hook.ts'], outfile: 'dist/hook.js' },
+  // Syntax highlighting (shiki, ~9 MB) is loaded lazily by the review tab, so activation stays fast.
+  { ...common, entryPoints: ['src/ui/highlight.ts'], outfile: 'dist/highlight.js', sourcemap: false },
 ];
 
 if (watch) {

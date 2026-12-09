@@ -163,6 +163,28 @@ suite('review overview tab', () => {
     assert.ok(!fs.existsSync(path.join(wsDir(), 'new.txt')), 'rejecting every line of an added file removes it');
   });
 
+  test('code on the page is syntax highlighted', async () => {
+    const ws = wsDir();
+    const rel = 'hl.ts';
+    fs.writeFileSync(path.join(ws, rel), 'const a = 1;\n');
+    const api = await testApi();
+    await writeState(storage(), true);
+    await waitFor(() => [...api.stores.values()].every((s: any) => s.running));
+    try {
+      await captureBaseline(ws, rel, process.env);
+      fs.writeFileSync(path.join(ws, rel), 'const a = 2;\n');
+    } finally {
+      await writeState(storage(), false);
+    }
+    try {
+      await waitFor(() => overviewTabs().length === 1);
+      await waitFor(() => /<span class="t\d+">const<\/span>/.test(api.overview.html() ?? ''), 15000);
+      assert.match(api.overview.html(), /\.t\d+\{color:#/);
+    } finally {
+      await retryTransient(async () => fs.rmSync(path.join(ws, rel), { force: true }));
+    }
+  });
+
   test('hunk messages with missing fields are ignored', async () => {
     await simulateClaude({ modify: 'a.txt' });
     await waitFor(() => overviewTabs().length === 1);

@@ -80,3 +80,16 @@ export function deletedFileRows(baseText: string, maxLines = 400): DiffRow[] {
   if (base.length > maxLines) rows.push({ kind: 'more', count: base.length - maxLines });
   return rows;
 }
+
+/** The current text a set of hunks describes: `baseText` with every hunk's base lines replaced by its current lines. */
+export function currentFromHunks(baseText: string, hunks: readonly Hunk[]): string {
+  const base = splitLinesKeepEnds(baseText);
+  const out: string[] = [];
+  let bi = 0;
+  for (const h of [...hunks].sort((a, b) => a.baseStart - b.baseStart)) {
+    out.push(...base.slice(bi, h.baseStart), ...h.curLines);
+    bi = h.baseStart + h.baseLines.length;
+  }
+  out.push(...base.slice(bi));
+  return out.join('');
+}
