@@ -39,6 +39,7 @@ export class OverviewPanel implements vscode.Disposable {
   constructor(
     private readonly set: StoreSet,
     private readonly keys?: OverviewKeys,
+    private readonly log: (line: string) => void = () => undefined,
   ) {
     this.subs = [
       set.onDidChange(() => this.refresh()),
@@ -53,6 +54,9 @@ export class OverviewPanel implements vscode.Disposable {
   get html(): string | undefined {
     return this.panel ? this.fullHtml : undefined;
   }
+
+  /** What the page last reported painting for its first highlighted token (test hook). */
+  lastProbe: { cls: string; color: string; rules: number } | undefined;
 
   get isOpen(): boolean {
     return this.panel !== undefined;
@@ -75,6 +79,7 @@ export class OverviewPanel implements vscode.Disposable {
       this.panel = panel;
       this.lastHtml = '';
       this.fullHtml = undefined;
+      this.lastProbe = undefined;
       this.hadFiles = false;
       panel.webview.onDidReceiveMessage((m) => this.handle(m));
       panel.onDidDispose(() => {
@@ -89,6 +94,14 @@ export class OverviewPanel implements vscode.Disposable {
   handle(msg: unknown): void {
     const m = msg as { type?: unknown; folderKey?: unknown; relPath?: unknown; hunkId?: unknown } | undefined;
     if (!m || typeof m.type !== 'string') return;
+    if (m.type === 'probe') {
+      const p = m as { cls?: unknown; color?: unknown; rules?: unknown };
+      const probe = { cls: String(p.cls ?? ''), color: String(p.color ?? ''), rules: Number(p.rules) || 0 };
+      const changed = JSON.stringify(probe) !== JSON.stringify(this.lastProbe);
+      this.lastProbe = probe;
+      if (changed) this.log(`review tab: first token class "${probe.cls}" painted ${probe.color || '(none)'}; ${probe.rules} color rules`);
+      return;
+    }
     const hunkCommand = HUNK_COMMANDS.get(m.type);
     if (hunkCommand) {
       if (typeof m.folderKey !== 'string' || typeof m.relPath !== 'string' || typeof m.hunkId !== 'string') return;
@@ -142,6 +155,10 @@ export class OverviewPanel implements vscode.Disposable {
       const gen = ++this.generation;
       const hl = this.highlighter!;
       void Promise.all(missing.map(([text, relPath]) => hl.lines(text, relPath))).then(() => {
+        if (hl.lastError) {
+          this.log(`review tab: highlighting failed: ${hl.lastError}`);
+          hl.lastError = undefined;
+        }
         if (gen !== this.generation || this.panel !== panel) return;
         this.attachHighlights(model, sources);
         this.publish(model, panel);
@@ -165,8 +182,11 @@ export class OverviewPanel implements vscode.Disposable {
       try {
         // eslint-disable-next-line @typescript-eslint/no-require-imports
         const mod = require(path.join(__dirname, 'highlight.js')) as typeof import('./highlight');
-        this.highlighterInstance = new mod.PageHighlighter(activeThemeSource());
-      } catch {
+        const source = activeThemeSource();
+        this.log(`review tab: highlighting with ${source.file ?? `the default ${source.light ? 'light' : 'dark'} theme (active theme file not found)`}`);
+        this.highlighterInstance = new mod.PageHighlighter(source);
+      } catch (e) {
+        this.log(`review tab: highlighter failed to load, showing plain text: ${e instanceof Error ? e.message : String(e)}`);
         this.highlighterInstance = undefined; // plain text
       }
     }

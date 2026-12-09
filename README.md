@@ -8,7 +8,7 @@ everything at once. Nothing needs git, and the review works in folders that are 
 
 <!-- screenshot: review tab (the "Claude Review" page with per-change Undo / Keep) -->
 
-<!-- screenshot: hunk view (inline diff with per-hunk Undo | Keep pills and click bar) -->
+<!-- screenshot: hunk view (inline diff with per-hunk Accept / Reject CodeLens) -->
 
 ## Features
 
@@ -27,14 +27,10 @@ everything at once. Nothing needs git, and the review works in folders that are 
   Accept File / Reject File on each row and Accept All / Reject All in the title bar. Files also get decorations
   in the Explorer.
 - **Inline diff with per-hunk actions.** Open in Editor (or the tree) shows a file in VS Code's inline diff editor,
-  where you can also edit. Every change ends with `Undo Ctrl+Alt+N` / `Keep Ctrl+Alt+Y` pills that show the
-  shortcuts, and hovering a change shows Accept / Reject links. Pill colors are themable
-  (`claudeReview.keepBackground`, `claudeReview.keepForeground`, `claudeReview.undoBackground`,
-  `claudeReview.undoForeground`, `claudeReview.undoBorder` in `workbench.colorCustomizations`). The editor title
-  bar has Previous Change, Next Change, Undo All, Keep All, Accept File and Reject File. The status bar shows
-  `Claude i/N`, the change at the cursor among all pending changes; click it for the next change.
-  `claudeReview.controls`: `pills` (default), `pillsAndBar` (adds a thin bar with real Undo / Keep buttons under
-  each change) or `codelens` (`$(check) Accept   $(close) Reject` lines instead of pills).
+  where you can also edit. Every change has clickable `Accept` / `Reject` CodeLens links below it (`Ctrl+Alt+Y` /
+  `Ctrl+Alt+N` also work), and hovering a change shows the same links. The editor title bar has Previous Change,
+  Next Change, Undo All, Keep All, Accept File and Reject File. The status bar shows `Claude i/N`, the change at
+  the cursor among all pending changes; click it for the next change.
 - **Status bar.** Shows the number of pending files and changes, and `Claude editing...` while Claude runs.
 - **Safe while Claude runs.** Accept and Reject are disabled while a Claude turn is in progress, so the review
   never races Claude's writes.

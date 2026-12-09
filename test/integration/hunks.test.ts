@@ -106,7 +106,6 @@ suite('hunk review', () => {
     for (const name of fs.existsSync(baselines) ? fs.readdirSync(baselines) : []) {
       await retryTransient(async () => fs.rmSync(path.join(baselines, name), { force: true }));
     }
-    await vscode.workspace.getConfiguration('claudeReview').update('controls', undefined, vscode.ConfigurationTarget.Workspace);
     await writeState(storage(), false);
     for (const f of ['a.txt', 'b.txt']) fs.writeFileSync(path.join(wsDir(), f), 'original\n');
     const api = await testApi();
@@ -114,7 +113,6 @@ suite('hunk review', () => {
   });
 
   test('one CodeLens pair per hunk, below the hunk (above at EOF)', async () => {
-    await vscode.workspace.getConfiguration('claudeReview').update('controls', 'codelens', vscode.ConfigurationTarget.Workspace);
     await simulateClaude({ modify: 'a.txt', from: '1\n2\n3\n4\n', to: 'X\n2\n3\nY\n' });
     await loadDoc('a.txt');
     const lenses = await vscode.commands.executeCommand<vscode.CodeLens[]>('vscode.executeCodeLensProvider', uri('a.txt'));
@@ -127,7 +125,6 @@ suite('hunk review', () => {
       lenses.map((l) => l.command?.title),
       ['$(check) Accept', '$(close) Reject', '$(check) Accept', '$(close) Reject'],
     );
-    await vscode.workspace.getConfiguration('claudeReview').update('controls', undefined, vscode.ConfigurationTarget.Workspace);
   });
 
   test('hover on a changed line offers trusted Accept/Reject links', async () => {

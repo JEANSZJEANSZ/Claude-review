@@ -180,6 +180,15 @@ suite('review overview tab', () => {
       await waitFor(() => overviewTabs().length === 1);
       await waitFor(() => /<span class="t\d+">const<\/span>/.test(api.overview.html() ?? ''), 15000);
       assert.match(api.overview.html(), /\.t\d+\{color:#/);
+      // What the page actually paints: the token's computed color must be its class's color.
+      const painted = (): boolean => {
+        const p = api.overview.probe();
+        const rule = p && new RegExp(`\\.${p.cls}\\{color:#([0-9A-Fa-f]{6})`).exec(api.overview.html() ?? '');
+        if (!p || !rule) return false;
+        const [r, g, b] = [0, 2, 4].map((i) => parseInt(rule[1].slice(i, i + 2), 16));
+        return p.rules > 0 && p.color === `rgb(${r}, ${g}, ${b})`;
+      };
+      await waitFor(painted, 15000);
     } finally {
       await retryTransient(async () => fs.rmSync(path.join(ws, rel), { force: true }));
     }

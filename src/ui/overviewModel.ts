@@ -166,19 +166,25 @@ document.addEventListener('keydown', (e) => {
 window.addEventListener('message', (e) => {
   const m = e.data;
   if (!m || m.type !== 'render') return;
-  // Swap the highlight colors: a new <style> carrying the page nonce is allowed by the CSP.
-  const style = document.createElement('style');
-  style.nonce = m.nonce;
-  style.id = 'hl';
-  style.textContent = m.css || '';
-  document.getElementById('hl').replaceWith(style);
+  // Swap the highlight colors through the CSSOM: rule edits on the nonce'd sheet are not subject to the CSP.
+  const sheet = document.getElementById('hl').sheet;
+  while (sheet.cssRules.length) sheet.deleteRule(0);
+  for (const rule of (m.css || '').split('}')) {
+    if (rule.trim()) try { sheet.insertRule(rule + '}', sheet.cssRules.length); } catch (err) { /* skip a bad rule */ }
+  }
   document.getElementById('top').innerHTML = m.top;
   document.getElementById('files').innerHTML = m.files;
   document.getElementById('bar').innerHTML = m.bar;
   document.getElementById('bar').hidden = !m.bar;
   measureTop();
   setCurrent(state.current, true);
+  probe();
 });
+/** Tell the host what color the first highlighted token is actually painted (diagnostics and tests). */
+function probe() {
+  const s = document.querySelector('.txt span[class]');
+  vscode.postMessage({ type: 'probe', cls: s ? s.className : '', color: s ? getComputedStyle(s).color : '', rules: document.getElementById('hl').sheet.cssRules.length });
+}
 function measureTop() {
   const top = document.getElementById('top');
   if (top) document.documentElement.style.setProperty('--top-h', top.offsetHeight + 'px');
@@ -186,6 +192,7 @@ function measureTop() {
 window.addEventListener('resize', measureTop);
 measureTop();
 setCurrent(state.current, false);
+probe();
 `;
 
 function lineHtml(r: DiffRow, hl?: OverviewRow['hl']): string {

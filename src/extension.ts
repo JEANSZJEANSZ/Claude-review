@@ -12,7 +12,6 @@ import { DiffSettings } from './ui/diffSettings';
 import { HunkView } from './ui/hunkView';
 import { OverviewPanel, watchStop } from './ui/overview';
 import { Lifecycle } from './ui/lifecycle';
-import { KeepUndoControls } from './ui/pills';
 import { PositionStatus } from './ui/position';
 import { keyFor } from './ui/keyLabel';
 import { ReviewStatusBar } from './ui/statusBar';
@@ -92,7 +91,6 @@ export function activate(ctx: vscode.ExtensionContext) {
     const hunkView = new HunkView(ctx, stores);
     activeHunkView = hunkView;
     const bindings = (ctx.extension.packageJSON?.contributes?.keybindings ?? []) as { command: string; key: string; mac?: string }[];
-    const controls = new KeepUndoControls(stores, bindings);
     const position = new PositionStatus(stores, hunkView);
     const mac = process.platform === 'darwin';
     const overview = new OverviewPanel(stores, {
@@ -100,7 +98,7 @@ export function activate(ctx: vscode.ExtensionContext) {
       undo: keyFor(bindings, 'claudeReview.rejectHunk', mac),
       next: keyFor(bindings, 'claudeReview.nextHunk', mac),
       prev: keyFor(bindings, 'claudeReview.prevHunk', mac),
-    });
+    }, (line) => out.appendLine(line));
     const lifecycle = new Lifecycle(stores, statusBar);
     ctx.subscriptions.push(
       stores,
@@ -109,7 +107,6 @@ export function activate(ctx: vscode.ExtensionContext) {
       statusBar,
       baselines,
       lenses,
-      controls,
       position,
       hunkView,
       overview,
@@ -131,12 +128,11 @@ export function activate(ctx: vscode.ExtensionContext) {
         tree,
         decorations,
         statusBar,
-        controls,
         position,
         lifecycle,
         createDiffSettings: (windowId: string, now: () => number, state: vscode.Memento = ctx.globalState) =>
           new DiffSettings(state, windowId, now),
-        overview: { panel: overview, html: () => overview.html, post: (msg: unknown) => overview.handle(msg) },
+        overview: { panel: overview, html: () => overview.html, probe: () => overview.lastProbe, post: (msg: unknown) => overview.handle(msg) },
       },
     };
   } catch (e) {

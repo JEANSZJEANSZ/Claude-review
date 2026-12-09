@@ -99,6 +99,9 @@ export class PageHighlighter {
     this.cache.clear();
   }
 
+  /** Why the last highlight attempt failed, if it did (for the log). */
+  lastError: string | undefined;
+
   /** CSS for every color class handed out so far. */
   css(): string {
     let css = '';
@@ -132,7 +135,8 @@ export class PageHighlighter {
       if (body.split('\n').length > MAX_LINES) return undefined;
       const { tokens } = hl.codeToTokens(body, { lang, theme: this.themeName, tokenizeTimeLimit: 5000 });
       result = tokens.map((line) => line.map((t) => this.span(t.content, t.color, t.fontStyle ?? 0)).join(''));
-    } catch {
+    } catch (e) {
+      this.lastError = e instanceof Error ? e.message : String(e);
       result = undefined;
     }
     if (this.cache.size > 200) this.cache.clear();
