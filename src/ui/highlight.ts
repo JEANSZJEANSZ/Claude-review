@@ -1,7 +1,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { createHighlighterCore, type HighlighterCore, type ThemeRegistrationRaw } from 'shiki/core';
-import { createJavaScriptRegexEngine } from 'shiki/engine/javascript';
+import { createOnigurumaEngine } from 'shiki/engine/oniguruma';
 import { bundledLanguages, bundledLanguagesInfo } from 'shiki/langs';
 import { bundledThemes } from 'shiki/themes';
 
@@ -164,8 +164,9 @@ export class PageHighlighter {
       this.core = createHighlighterCore({
         themes: [custom ?? bundledThemes[fallback]],
         langs: [],
-        // ES2018 regexes (`u` flag, no `v`): Cursor's extension host rejects the `v` flag ("Invalid flags: dgv").
-        engine: createJavaScriptRegexEngine({ forgiving: true, target: 'ES2018' }),
+        // Oniguruma (WASM), the regex engine VS Code itself uses for TextMate grammars: same tokens as the editor,
+        // and independent of the host's JS RegExp (Cursor's extension host rejected the JS engine's d/v flags).
+        engine: createOnigurumaEngine(import('shiki/wasm')),
       });
     }
     return this.core;
