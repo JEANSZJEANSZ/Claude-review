@@ -75,8 +75,8 @@ body { margin: 0; padding: 0 0 72px; font-family: var(--vscode-font-family); fon
 header.top { display: flex; align-items: center; gap: 8px; padding: 10px 16px; position: sticky; top: 0; z-index: 3; background: var(--vscode-editor-background); border-bottom: 1px solid var(--vscode-panel-border); }
 header.top h1 { font-size: 1.05em; font-weight: 600; margin: 0; flex: 1; }
 .folder { margin: 16px 16px 4px; font-weight: 600; opacity: .8; }
-.file { margin: 12px 16px; border: 1px solid var(--vscode-panel-border); border-radius: 6px; overflow: hidden; }
-.fhead { display: flex; align-items: center; gap: 8px; padding: 6px 10px; position: sticky; top: 41px; z-index: 2; background: var(--vscode-sideBarSectionHeader-background, var(--vscode-editor-background)); border-bottom: 1px solid var(--vscode-panel-border); }
+.file { margin: 12px 16px; border: 1px solid var(--vscode-panel-border); border-radius: 6px; }
+.fhead { display: flex; align-items: center; gap: 8px; padding: 6px 10px; position: sticky; top: var(--top-h, 44px); z-index: 2; border-radius: 6px 6px 0 0; background: var(--vscode-sideBarSectionHeader-background, var(--vscode-editor-background)); border-bottom: 1px solid var(--vscode-panel-border); }
 .badge { width: 1.4em; text-align: center; font-weight: 700; }
 .badge.added { color: var(--vscode-gitDecoration-addedResourceForeground); }
 .badge.modified { color: var(--vscode-gitDecoration-modifiedResourceForeground); }
@@ -166,15 +166,25 @@ document.addEventListener('keydown', (e) => {
 window.addEventListener('message', (e) => {
   const m = e.data;
   if (!m || m.type !== 'render') return;
-  const sheet = new CSSStyleSheet();
-  sheet.replaceSync(m.css || '');
-  document.adoptedStyleSheets = [sheet];
+  // Swap the highlight colors: a new <style> carrying the page nonce is allowed by the CSP.
+  const style = document.createElement('style');
+  style.nonce = m.nonce;
+  style.id = 'hl';
+  style.textContent = m.css || '';
+  document.getElementById('hl').replaceWith(style);
   document.getElementById('top').innerHTML = m.top;
   document.getElementById('files').innerHTML = m.files;
   document.getElementById('bar').innerHTML = m.bar;
   document.getElementById('bar').hidden = !m.bar;
+  measureTop();
   setCurrent(state.current, true);
 });
+function measureTop() {
+  const top = document.getElementById('top');
+  if (top) document.documentElement.style.setProperty('--top-h', top.offsetHeight + 'px');
+}
+window.addEventListener('resize', measureTop);
+measureTop();
 setCurrent(state.current, false);
 `;
 

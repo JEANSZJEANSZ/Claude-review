@@ -121,11 +121,11 @@ suite('review overview tab', () => {
     assert.strictEqual(overviewTabs().length, 1);
   });
 
-  test('open message opens the inline diff beside', async () => {
+  test('review tab and the diff it opens are tabs in the same group (no split)', async () => {
     await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(path.join(wsDir(), 'a.txt')), vscode.ViewColumn.One);
     await simulateClaude({ modify: 'a.txt' });
     await waitFor(() => overviewTabs().length === 1);
-    assert.strictEqual(vscode.window.tabGroups.all.length, 2, 'editor group plus overview group');
+    assert.strictEqual(vscode.window.tabGroups.all.length, 1, 'review tab opens in the existing group');
     const groupsBefore = vscode.window.tabGroups.all.length;
     const overviewGroup = vscode.window.tabGroups.all.find((g) => g.tabs.some((t) => t.label === 'Claude Review'))!;
     (await testApi()).overview.post({ type: 'open', folderKey: folderKey(), relPath: 'a.txt' });
@@ -134,7 +134,7 @@ suite('review overview tab', () => {
         .flatMap((g) => g.tabs.map((t) => ({ g, t })))
         .find(({ t }) => t.input instanceof vscode.TabInputTextDiff && t.input.original.scheme === 'claude-review');
     await waitFor(() => !!diffTab());
-    assert.notStrictEqual(diffTab()!.g.viewColumn, overviewGroup.viewColumn);
+    assert.strictEqual(diffTab()!.g.viewColumn, overviewGroup.viewColumn);
     assert.strictEqual(vscode.window.tabGroups.all.length, groupsBefore, 'no extra group created');
   });
 
@@ -322,11 +322,7 @@ suite('review overview tab', () => {
       await simulateClaude({ modify: 'a.txt' });
       await waitFor(() => overviewTabs().length === 1);
       assert.deepStrictEqual(seen, [true]);
-      assert.ok(
-        vscode.window.visibleTextEditors.some((e) => e.document.uri.fsPath === doc.uri.fsPath),
-        'the user text editor stays visible',
-      );
-      assert.notStrictEqual(overviewTabs()[0].group.viewColumn, vscode.window.activeTextEditor?.viewColumn);
+      assert.strictEqual(vscode.window.tabGroups.all.length, 1, 'same group, no split');
       await closeOverview();
       await vscode.commands.executeCommand('claudeReview.openOverview');
       await waitFor(() => overviewTabs().length === 1);

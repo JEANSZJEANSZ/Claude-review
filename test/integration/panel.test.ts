@@ -312,7 +312,8 @@ suite('review panel', () => {
   test('rejectFile on an added file asks first', async () => {
     await simulateClaude({ create: 'new.txt' });
     await waitFor(async () => (await treeLabels()).includes('new.txt'));
-    assert.strictEqual((await testApi()).statusBar.text, '$(diff) Claude Review: 1 file, 1 change');
+    // The "not running" state can land after the tree shows the file: wait for it, or rejectFile is refused.
+    await waitFor(async () => (await testApi()).statusBar.text === '$(diff) Claude Review: 1 file, 1 change');
     const orig = w.showWarningMessage;
     const prompts: string[] = [];
     let answer: 'yes' | 'no' = 'no';
