@@ -16,13 +16,18 @@ everything at once. Nothing needs git, and the review works in folders that are 
   tools are recorded before they are applied. Pending changes accumulate across prompts until you review them.
 - **Review tab.** When Claude finishes a turn with pending changes, a `Claude Review` tab opens showing every
   changed file (added, modified or deleted) as a diff: removed lines in red, added lines in green, line numbers
-  and a few lines of context, with long unchanged stretches folded. Every change ends with real **Undo** and
+  and a few lines of context, with long unchanged stretches folded. Code is syntax-colored with your active
+  color theme, the same way the editor colors it. Every change ends with real **Undo** and
   **Keep** buttons; each file has Open in Editor, Undo File and Keep File; a floating bar at the bottom has
   previous / next change, the `i/N` position, Undo All and Keep All. Inside the tab, `Ctrl+Alt+Y` keeps and
   `Ctrl+Alt+N` undoes the highlighted change, and `Alt+F5` / `Shift+Alt+F5` move between changes. After each
   Keep or Undo the next change is highlighted. The page updates in place as you or Claude change files. To edit
   code by hand, use Open in Editor. The tab opens once per completed turn, never while Claude is still working.
-  Turn this off with the `claudeReview.openOverviewOnStop` setting.
+  Turn this off with the `claudeReview.openOverviewOnStop` setting. It opens as a tab in the current editor group.
+- **Next to the Claude chat.** While changes are pending, a `Claude Review` view appears in Claude Code's own
+  sidebar: `N Files · Undo All · Keep All · Review` and the changed files with `+added −removed` counts. Click a
+  file to open it; hover it for Undo File / Keep File. It is a separate section of that sidebar (drag its divider
+  to size it once), not part of the chat input.
 - **Sidebar tree.** The `Changes` view in the Claude Review activity bar container lists pending files, with
   Accept File / Reject File on each row and Accept All / Reject All in the title bar. Files also get decorations
   in the Explorer.
