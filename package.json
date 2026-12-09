@@ -144,6 +144,22 @@
           "id": "claudeReview.files",
           "name": "Changes"
         }
+      ],
+      "claude-sidebar-secondary": [
+        {
+          "type": "webview",
+          "id": "claudeReview.chatBar",
+          "name": "Claude Review",
+          "when": "claudeReview.hasPending"
+        }
+      ],
+      "claude-sidebar": [
+        {
+          "type": "webview",
+          "id": "claudeReview.chatBarPrimary",
+          "name": "Claude Review",
+          "when": "claudeReview.hasPending"
+        }
       ]
     },
     "viewsWelcome": [

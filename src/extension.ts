@@ -5,6 +5,7 @@ import { registerInstaller } from './install/installer';
 import { isEnabled, parseSettings } from './install/settings';
 import { storageDirFor } from './shared/paths';
 import { BASELINE_SCHEME, BaselineContentProvider } from './ui/baselineProvider';
+import { CHAT_BAR_VIEWS, ChatBarProvider } from './ui/chatBar';
 import { HunkCodeLensProvider, HunkHoverProvider } from './ui/codeLens';
 import { registerCommands } from './ui/commands';
 import { ReviewDecorationProvider } from './ui/fileDecorations';
@@ -100,6 +101,7 @@ export function activate(ctx: vscode.ExtensionContext) {
       prev: keyFor(bindings, 'claudeReview.prevHunk', mac),
     }, (line) => out.appendLine(line));
     const lifecycle = new Lifecycle(stores, statusBar);
+    const chatBar = new ChatBarProvider(stores);
     ctx.subscriptions.push(
       stores,
       tree,
@@ -113,6 +115,8 @@ export function activate(ctx: vscode.ExtensionContext) {
       lifecycle,
       watchStop(stores, overview),
       vscode.window.registerTreeDataProvider('claudeReview.files', tree),
+      chatBar,
+      ...CHAT_BAR_VIEWS.map((id) => vscode.window.registerWebviewViewProvider(id, chatBar)),
       vscode.window.registerFileDecorationProvider(decorations),
       vscode.workspace.registerTextDocumentContentProvider(BASELINE_SCHEME, baselines),
       vscode.languages.registerCodeLensProvider([{ scheme: 'file' }, { scheme: BASELINE_SCHEME }], lenses),
@@ -129,6 +133,7 @@ export function activate(ctx: vscode.ExtensionContext) {
         decorations,
         statusBar,
         position,
+        chatBar,
         lifecycle,
         createDiffSettings: (windowId: string, now: () => number, state: vscode.Memento = ctx.globalState) =>
           new DiffSettings(state, windowId, now),
