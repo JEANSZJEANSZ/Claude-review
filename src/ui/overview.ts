@@ -1,0 +1,270 @@
+import * as crypto from 'node:crypto';
+import * as vscode from 'vscode';
+import * as path from 'node:path';
+import { currentFromHunks } from './diffRows';
+import type { PageHighlighter, ThemeSource } from './highlight';
+import type { StoreSet } from './stores';
+import { buildOverviewModel, renderOverviewHtml, renderOverviewParts, type OverviewKeys, type OverviewModel } from './overviewModel';
+
+const CLOSE_DELAY_MS = 1500;
+
+const COMMANDS = new Map<string, string>([
+  ['accept', 'claudeReview.acceptFile'],
+  ['reject', 'claudeReview.rejectFile'],
+  ['acceptAll', 'claudeReview.acceptAll'],
+  ['rejectAll', 'claudeReview.rejectAll'],
+]);
+
+const HUNK_COMMANDS = new Map<string, string>([
+  ['keepHunk', 'claudeReview.acceptHunk'],
+  ['undoHunk', 'claudeReview.rejectHunk'],
+]);
+
+/**
+ * The `Claude Review` editor tab: every pending change as a diff with Undo / Keep buttons, file actions and a
+ * floating Undo All / Keep All bar. A view over the stores, no state of its own.
+ */
+export class OverviewPanel implements vscode.Disposable {
+  private panel: vscode.WebviewPanel | undefined;
+  private closeTimer: NodeJS.Timeout | undefined;
+  private lastHtml = '';
+  /** Parts key of the HTML the page was loaded from, and the latest parts (resent when a reloaded page is behind). */
+  private loadedHtml = '';
+  private lastParts: ReturnType<typeof renderOverviewParts> | undefined;
+  private fullHtml: string | undefined;
+  private nonce = '';
+  private hadFiles = false;
+  private generation = 0;
+  private highlighterLoaded = false;
+  private highlighterInstance: PageHighlighter | undefined;
+  private readonly subs: vscode.Disposable[];
+
+  constructor(
+    private readonly set: StoreSet,
+    private readonly keys?: OverviewKeys,
+    private readonly log: (line: string) => void = () => undefined,
+  ) {
+    this.subs = [
+      set.onDidChange(() => this.refresh()),
+      vscode.window.onDidChangeActiveColorTheme(() => {
+        this.highlighterInstance?.setTheme(activeThemeSource());
+        this.refresh();
+      }),
+    ];
+  }
+
+  /** Current HTML of the open tab (test hook); undefined when closed. */
+  get html(): string | undefined {
+    return this.panel ? this.fullHtml : undefined;
+  }
+
+  /** What the page last reported painting for its first highlighted token (test hook). */
+  lastProbe: { cls: string; color: string; rules: number } | undefined;
+
+  get isOpen(): boolean {
+    return this.panel !== undefined;
+  }
+
+  /**
+   * Open the tab, or reveal and refresh it when already open. It always opens as a tab in the active editor group
+   * (no split); `background` (auto-open on Stop) leaves keyboard focus where it was.
+   */
+  show(background = false): void {
+    if (this.panel) {
+      this.panel.reveal(undefined, background);
+    } else {
+      const panel = vscode.window.createWebviewPanel(
+        'claudeReview.overview',
+        'Claude Review',
+        { viewColumn: vscode.ViewColumn.Active, preserveFocus: background },
+        { enableScripts: true, retainContextWhenHidden: true },
+      );
+      this.panel = panel;
+      this.lastHtml = '';
+      this.loadedHtml = '';
+      this.lastParts = undefined;
+      this.fullHtml = undefined;
+      this.lastProbe = undefined;
+      this.hadFiles = false;
+      panel.webview.onDidReceiveMessage((m) => this.handle(m));
+      panel.onDidDispose(() => {
+        this.clearTimer();
+        this.panel = undefined;
+      });
+    }
+    this.refresh();
+  }
+
+  /** Handle a webview message (also the test entry point). */
+  handle(msg: unknown): void {
+    const m = msg as { type?: unknown; folderKey?: unknown; relPath?: unknown; hunkId?: unknown } | undefined;
+    if (!m || typeof m.type !== 'string') return;
+    if (m.type === 'probe') {
+      const p = m as { cls?: unknown; color?: unknown; rules?: unknown };
+      const probe = { cls: String(p.cls ?? ''), color: String(p.color ?? ''), rules: Number(p.rules) || 0 };
+      const changed = JSON.stringify(probe) !== JSON.stringify(this.lastProbe);
+      this.lastProbe = probe;
+      if (changed) this.log(`review tab: first token class "${probe.cls}" painted ${probe.color || '(none)'}; ${probe.rules} color rules`);
+      return;
+    }
+    if (m.type === 'ready') {
+      // The page (re)loaded from its first HTML, e.g. after "Reload Webviews": bring it up to date.
+      if (this.panel && this.lastParts && this.lastHtml !== this.loadedHtml) void this.panel.webview.postMessage({ type: 'render', ...this.lastParts });
+      return;
+    }
+    const hunkCommand = HUNK_COMMANDS.get(m.type);
+    if (hunkCommand) {
+      if (typeof m.folderKey !== 'string' || typeof m.relPath !== 'string' || typeof m.hunkId !== 'string') return;
+      void vscode.commands.executeCommand(hunkCommand, m.relPath, m.hunkId, m.folderKey);
+      return;
+    }
+    const command = m.type === 'open' ? 'claudeReview.openFile' : COMMANDS.get(m.type);
+    if (!command) return;
+    if (m.type === 'acceptAll' || m.type === 'rejectAll') {
+      void vscode.commands.executeCommand(command);
+      return;
+    }
+    if (typeof m.folderKey !== 'string' || typeof m.relPath !== 'string') return;
+    const arg = { relPath: m.relPath, folderKey: m.folderKey };
+    if (m.type === 'open') void vscode.commands.executeCommand(command, { ...arg, viewColumn: this.diffColumn() });
+    else void vscode.commands.executeCommand(command, arg);
+  }
+
+  /** Group for the inline diff: the review tab's own group, so it opens as another tab (no split). */
+  private diffColumn(): vscode.ViewColumn {
+    return this.panel?.viewColumn ?? vscode.ViewColumn.Active;
+  }
+
+  dispose(): void {
+    for (const sub of this.subs) sub.dispose();
+    this.clearTimer();
+    const p = this.panel;
+    this.panel = undefined;
+    p?.dispose();
+  }
+
+  private refresh(): void {
+    const panel = this.panel;
+    if (!panel) return;
+    const sources = new Map<string, { base: string; cur: string; relPath: string }>();
+    const model = buildOverviewModel(
+      this.set.running,
+      this.set.pending().map((p) => {
+        const folderKey = p.folder.uri.toString();
+        const baseText = p.store.baselineText(p.file.relPath);
+        if (baseText !== undefined && !p.file.isBinary) {
+          sources.set(`${folderKey}\u0000${p.file.relPath}`, { base: baseText, cur: currentFromHunks(baseText, p.file.hunks), relPath: p.file.relPath });
+        }
+        return { folderKey, folderName: p.folder.name, file: p.file, baseText };
+      }),
+    );
+    const missing = this.attachHighlights(model, sources);
+    this.publish(model, panel);
+    // Tokenizing is synchronous on the shared extension host: not while Claude is still editing. Stop refreshes.
+    if (missing.length > 0 && !this.set.running) {
+      // Highlight in the background, then re-render once (only if nothing newer was rendered meanwhile).
+      const gen = ++this.generation;
+      const hl = this.highlighter!;
+      void Promise.all(missing.map(([text, relPath]) => hl.lines(text, relPath))).then(() => {
+        if (hl.lastError) {
+          this.log(`review tab: highlighting failed: ${hl.lastError}`);
+          hl.lastError = undefined;
+        }
+        if (gen !== this.generation || this.panel !== panel) return;
+        this.attachHighlights(model, sources);
+        this.publish(model, panel);
+      });
+    } else this.generation++;
+    if (model.fileCount > 0) {
+      this.hadFiles = true;
+      this.clearTimer();
+    } else if (this.hadFiles && !this.closeTimer) {
+      this.closeTimer = setTimeout(() => {
+        this.closeTimer = undefined;
+        this.panel?.dispose();
+      }, CLOSE_DELAY_MS);
+    }
+  }
+
+  /** The syntax highlighter, loaded from dist/highlight.js on first use; undefined if it cannot be loaded. */
+  private get highlighter(): PageHighlighter | undefined {
+    if (!this.highlighterLoaded) {
+      this.highlighterLoaded = true;
+      try {
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        const mod = require(path.join(__dirname, 'highlight.js')) as typeof import('./highlight');
+        const source = activeThemeSource();
+        this.log(`review tab: highlighting with ${source.file ?? `the default ${source.light ? 'light' : 'dark'} theme (active theme file not found)`}`);
+        this.highlighterInstance = new mod.PageHighlighter(source);
+      } catch (e) {
+        this.log(`review tab: highlighter failed to load, showing plain text: ${e instanceof Error ? e.message : String(e)}`);
+        this.highlighterInstance = undefined; // plain text
+      }
+    }
+    return this.highlighterInstance;
+  }
+
+  /** Put cached highlights on the model's rows; returns the texts that still need highlighting. */
+  private attachHighlights(model: OverviewModel, sources: Map<string, { base: string; cur: string; relPath: string }>): [string, string][] {
+    const missing: [string, string][] = [];
+    const hl = this.highlighter;
+    if (!hl) return missing;
+    for (const g of model.groups) {
+      for (const r of g.rows) {
+        const src = sources.get(`${r.folderKey}\u0000${r.relPath}`);
+        if (!src || r.diff.length === 0) continue;
+        for (const text of [src.base, src.cur]) if (!hl.has(text, src.relPath)) missing.push([text, src.relPath]);
+        r.hl = { base: hl.cached(src.base, src.relPath), cur: hl.cached(src.cur, src.relPath) };
+      }
+    }
+    return missing;
+  }
+
+  private publish(model: OverviewModel, panel: vscode.WebviewPanel): void {
+    const css = this.highlighter?.css() ?? '';
+    const parts = renderOverviewParts(model, this.keys, css);
+    const key = JSON.stringify(parts);
+    if (key === this.lastHtml) return;
+    if (!this.lastHtml) this.nonce = crypto.randomBytes(16).toString('base64');
+    this.fullHtml = renderOverviewHtml(model, this.nonce, panel.webview.cspSource, this.keys, css);
+    this.lastParts = parts;
+    // First render sets the page; later ones patch it in place so scroll and the current change survive.
+    if (!this.lastHtml) {
+      panel.webview.html = this.fullHtml;
+      this.loadedHtml = key;
+    } else void panel.webview.postMessage({ type: 'render', ...parts });
+    this.lastHtml = key;
+  }
+
+  private clearTimer(): void {
+    if (this.closeTimer) clearTimeout(this.closeTimer);
+    this.closeTimer = undefined;
+  }
+}
+
+/** The active color theme's file (from the extension contributing it) and whether it is light. */
+export function activeThemeSource(): ThemeSource {
+  const kind = vscode.window.activeColorTheme.kind;
+  const light = kind === vscode.ColorThemeKind.Light || kind === vscode.ColorThemeKind.HighContrastLight;
+  const id = vscode.workspace.getConfiguration('workbench').get<string>('colorTheme');
+  if (!id) return { light };
+  for (const ext of vscode.extensions.all) {
+    const themes = (ext.packageJSON?.contributes?.themes ?? []) as { id?: string; label?: string; path?: string }[];
+    const t = themes.find((x) => (x.id ?? x.label) === id || x.label === id);
+    if (t?.path) return { file: path.join(ext.extensionPath, t.path), light };
+  }
+  return { light };
+}
+
+/** Open the overview when Claude finishes a turn (running true -> false) with pending files. */
+export function watchStop(set: StoreSet, panel: OverviewPanel): vscode.Disposable {
+  let wasRunning = set.running;
+  return set.onDidChange(() => {
+    const running = set.running;
+    const stopped = wasRunning && !running;
+    wasRunning = running;
+    if (!stopped || set.pending().length === 0) return;
+    if (!vscode.workspace.getConfiguration('claudeReview').get<boolean>('openOverviewOnStop', true)) return;
+    panel.show(true); // pop up visibly, but never take keyboard focus from what the user is doing
+  });
+}

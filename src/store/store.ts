@@ -1,0 +1,392 @@
+import { promises as fsp } from 'node:fs';
+import path from 'node:path';
+import { StaleHunkError, applyAccept, applyReject } from '../core/apply';
+import { computeHunks } from '../core/diff';
+import { decodeBaseline, decodeTextBuffer, encodeText, type TextEncoding } from '../core/text';
+import { readState } from '../hook/state';
+import { plural } from '../shared/plural';
+import { retryTransient } from '../shared/retry';
+import { baselinePath, fileId, toRelPath } from '../shared/paths';
+import type { BaselineRecord, FileStatus, Hunk, PendingFile } from '../shared/types';
+import type { CurrentFileIO } from './io';
+
+/** Thrown by every mutating operation while Claude is running (state.json running=true). */
+export class ReviewLockedError extends Error {
+  constructor(message = 'Review is locked while Claude is running') {
+    super(message);
+    this.name = 'ReviewLockedError';
+    Object.setPrototypeOf(this, ReviewLockedError.prototype);
+  }
+}
+
+/** Thrown when an operation targets a file with no readable baseline (none, or hook mid-write). */
+export class BaselineUnavailableError extends Error {
+  constructor(relPath: string, reason: 'missing' | 'not-ready') {
+    super(
+      reason === 'missing'
+        ? `No pending review for ${relPath}`
+        : `Baseline for ${relPath} is not readable yet; try again`,
+    );
+    this.name = 'BaselineUnavailableError';
+    Object.setPrototypeOf(this, BaselineUnavailableError.prototype);
+  }
+}
+
+/** AggregateError from acceptAll/rejectAll; relPaths[i] is the file errors[i] belongs to. */
+export class BatchError extends AggregateError {
+  readonly relPaths: string[];
+  constructor(errors: unknown[], relPaths: string[], message: string) {
+    super(errors, message);
+    this.name = 'BatchError';
+    this.relPaths = relPaths;
+    Object.setPrototypeOf(this, BatchError.prototype);
+  }
+}
+
+interface Analysis {
+  resolved: boolean;
+  status: FileStatus;
+  /** Baseline / current as text; undefined when that side is binary. Missing file = ''. */
+  baseText: string | undefined;
+  curText: string | undefined;
+  isBinary: boolean;
+  /** How the text sides are stored on disk (UTF-16 keeps its BOM); utf8 when neither side has a BOM. */
+  enc: TextEncoding;
+  hunks: Hunk[];
+}
+
+function errCode(e: unknown): string | undefined {
+  return (e as NodeJS.ErrnoException | undefined)?.code;
+}
+
+function isRecord(v: unknown): v is BaselineRecord {
+  const r = v as Partial<BaselineRecord> | null;
+  return (
+    !!r &&
+    typeof r === 'object' &&
+    r.version === 1 &&
+    typeof r.relPath === 'string' &&
+    r.relPath.length > 0 &&
+    typeof r.existed === 'boolean' &&
+    typeof r.isBinary === 'boolean' &&
+    (r.encoding === 'utf8' || r.encoding === 'base64') &&
+    typeof r.content === 'string'
+  );
+}
+
+function utf16Only(d: ReturnType<typeof decodeTextBuffer>): ReturnType<typeof decodeTextBuffer> {
+  return d && d.encoding !== 'utf8' ? d : undefined;
+}
+
+/** Bytes for the file / baseline: a plain string for utf8, BOM-prefixed bytes for UTF-16. */
+function toDisk(text: string, enc: TextEncoding): string | Buffer {
+  return enc === 'utf8' ? text : encodeText(text, enc);
+}
+
+/** Baseline record holding `text` in the file's encoding. */
+function recordWith(rec: BaselineRecord, text: string, enc: TextEncoding): BaselineRecord {
+  return enc === 'utf8'
+    ? { ...rec, isBinary: false, encoding: 'utf8', content: text }
+    : { ...rec, isBinary: false, encoding: 'base64', content: encodeText(text, enc).toString('base64') };
+}
+
+/** Pure classification of one baseline against the current bytes. */
+function analyze(rec: BaselineRecord, cur: Buffer | undefined): Analysis {
+  const present = cur !== undefined;
+  const decoded = decodeBaseline(rec);
+  const baseBytes = typeof decoded === 'string' ? Buffer.from(decoded, 'utf8') : decoded;
+  const resolved = (!rec.existed && !present) || (rec.existed && present && baseBytes.equals(cur));
+
+  const status: FileStatus = !rec.existed && present ? 'added' : rec.existed && !present ? 'deleted' : 'modified';
+  // UTF-16 (BOM) baselines are stored as raw bytes (base64); decide "text" here, not at capture.
+  const baseDec =
+    !rec.existed
+      ? { encoding: undefined, text: rec.content }
+      : !rec.isBinary && rec.encoding === 'utf8'
+        ? { encoding: 'utf8' as const, text: rec.content }
+        : rec.encoding === 'base64'
+        ? utf16Only(decodeTextBuffer(baseBytes))
+        : undefined;
+  const curDec = cur === undefined ? { encoding: undefined, text: '' } : decodeTextBuffer(cur);
+  const baseText = baseDec?.text;
+  const curText = curDec?.text;
+  // One encoding per file: a UTF-16 <-> UTF-8 switch is not diffed as text.
+  const mismatch = !!baseDec?.encoding && !!curDec?.encoding && baseDec.encoding !== curDec.encoding;
+  const isBinary = baseText === undefined || curText === undefined || mismatch;
+  const enc: TextEncoding = baseDec?.encoding ?? curDec?.encoding ?? 'utf8';
+  const hunks = isBinary || resolved ? [] : computeHunks(baseText, curText);
+  return { resolved, status, baseText, curText, isBinary, enc, hunks };
+}
+
+/**
+ * Turns saved baselines + current files into pending files and performs every Accept/Reject.
+ *
+ * - Mutating ops run one at a time (promise-chain mutex). Each op refreshes first, throws
+ *   ReviewLockedError while running, and refreshes again afterwards.
+ * - Hunk ops never use the cached `files`: they re-read baseline + current, recompute hunks,
+ *   look up the id (missing = StaleHunkError) and apply to the very string they diffed.
+ * - `refresh()` calls are serialized among themselves (separate chain, so an op calling
+ *   refresh cannot deadlock). Listeners fire after every completed refresh.
+ */
+export class ReviewStore {
+  private readonly projectDir: string;
+  private readonly storageDir: string;
+  private readonly io: CurrentFileIO;
+  private readonly log: (message: string) => void;
+  private readonly loggedInvalid = new Set<string>();
+  private _files: readonly PendingFile[] = [];
+  private _running = false;
+  private _stateUpdatedAt = '';
+  private baseTexts = new Map<string, string>();
+  private readonly listeners = new Set<() => void>();
+  private opChain: Promise<unknown> = Promise.resolve();
+  private refreshChain: Promise<unknown> = Promise.resolve();
+
+  constructor(opts: { projectDir: string; storageDir: string; io: CurrentFileIO; log?: (message: string) => void }) {
+    this.log = opts.log ?? (() => undefined);
+    this.projectDir = opts.projectDir;
+    this.storageDir = opts.storageDir;
+    this.io = opts.io;
+  }
+
+  get files(): readonly PendingFile[] {
+    return this._files;
+  }
+
+  get running(): boolean {
+    return this._running;
+  }
+
+  /** `updatedAt` of the last read state.json; changes whenever a turn starts or stops. */
+  get stateUpdatedAt(): string {
+    return this._stateUpdatedAt;
+  }
+
+  onDidChange(listener: () => void): { dispose(): void } {
+    this.listeners.add(listener);
+    return { dispose: () => void this.listeners.delete(listener) };
+  }
+
+  /** Baseline text of a pending text file; undefined for binary or unknown files. */
+  baselineText(relPath: string): string | undefined {
+    return this.baseTexts.get(relPath);
+  }
+
+  refresh(): Promise<void> {
+    const p = this.refreshChain.then(() => this.doRefresh());
+    this.refreshChain = p.catch(() => undefined);
+    return p;
+  }
+
+  acceptHunk(relPath: string, hunkId: string): Promise<void> {
+    return this.mutate(async () => {
+      const { rec, a } = await this.loadLive(relPath);
+      const hunk = this.findHunk(a, hunkId);
+      const next = applyAccept(a.baseText!, hunk);
+      if (next === a.curText) {
+        // Baseline caught up with current (incl. accepting an addition or a deletion).
+        await this.deleteBaseline(relPath);
+        return;
+      }
+      await this.writeBaseline(relPath, recordWith(rec, next, a.enc));
+    });
+  }
+
+  rejectHunk(relPath: string, hunkId: string): Promise<void> {
+    return this.mutate(async () => {
+      const { rec, a, abs } = await this.loadLive(relPath);
+      const hunk = this.findHunk(a, hunkId);
+      const next = applyReject(a.curText!, hunk);
+      if (next === a.baseText && !rec.existed) {
+        // Every line of an added file rejected: reject the addition itself.
+        await this.io.remove(abs);
+        await this.deleteBaseline(relPath);
+        return;
+      }
+      await this.io.write(abs, toDisk(next, a.enc));
+      if (next === a.baseText) await this.deleteBaseline(relPath);
+    });
+  }
+
+  acceptFile(relPath: string): Promise<void> {
+    return this.mutate(() => this.acceptFileUnlocked(relPath));
+  }
+
+  rejectFile(relPath: string): Promise<void> {
+    return this.mutate(() => this.rejectFileUnlocked(relPath));
+  }
+
+  acceptAll(): Promise<void> {
+    return this.mutate(() => this.forEachFile('accept', (rel) => this.acceptFileUnlocked(rel)));
+  }
+
+  rejectAll(): Promise<void> {
+    return this.mutate(() => this.forEachFile('reject', (rel) => this.rejectFileUnlocked(rel)));
+  }
+
+  // ---- internals ----
+
+  private mutate(fn: () => Promise<void>): Promise<void> {
+    const run = this.opChain.then(async () => {
+      await this.refresh();
+      if (this._running) throw new ReviewLockedError();
+      try {
+        await fn();
+      } catch (e) {
+        await this.refresh().catch(() => undefined);
+        throw e;
+      }
+      // The op succeeded: a failing follow-up refresh must not turn it into a reported failure.
+      await this.refresh().catch((e) => this.log(`refresh after operation failed: ${e instanceof Error ? e.message : String(e)}`));
+    });
+    this.opChain = run.catch(() => undefined);
+    return run;
+  }
+
+  private async forEachFile(verb: string, op: (relPath: string) => Promise<void>): Promise<void> {
+    const snapshot = this._files.map((f) => f.relPath);
+    const errors: unknown[] = [];
+    const relPaths: string[] = [];
+    for (const rel of snapshot) {
+      if ((await readState(this.storageDir)).running) {
+        errors.push(new ReviewLockedError());
+        relPaths.push(rel);
+        break;
+      }
+      try {
+        await op(rel);
+      } catch (e) {
+        errors.push(e);
+        relPaths.push(rel);
+      }
+    }
+    if (errors.length > 0) {
+      throw new BatchError(errors, relPaths, `Failed to ${verb} ${errors.length} of ${plural(snapshot.length, 'file')}`);
+    }
+  }
+
+  private async acceptFileUnlocked(relPath: string): Promise<void> {
+    await this.loadLive(relPath); // must exist and be readable
+    await this.deleteBaseline(relPath);
+  }
+
+  private async rejectFileUnlocked(relPath: string): Promise<void> {
+    const { rec, abs } = await this.loadLive(relPath);
+    if (!rec.existed) await this.io.remove(abs);
+    else await this.io.write(abs, decodeBaseline(rec));
+    await this.deleteBaseline(relPath);
+  }
+
+  private findHunk(a: Analysis, hunkId: string): Hunk {
+    const hunk = a.isBinary ? undefined : a.hunks.find((h) => h.id === hunkId);
+    if (!hunk) throw new StaleHunkError();
+    return hunk;
+  }
+
+  private absPathFor(relPath: string): string | undefined {
+    const abs = path.join(this.projectDir, relPath);
+    return toRelPath(this.projectDir, abs) === relPath ? abs : undefined;
+  }
+
+  /** Parse one baseline file; undefined when missing, 'invalid' when unparsable / wrong shape. */
+  private async readRecordFile(file: string): Promise<BaselineRecord | 'invalid' | undefined> {
+    let text: string;
+    try {
+      text = await retryTransient(() => fsp.readFile(file, 'utf8'));
+    } catch (e) {
+      if (errCode(e) === 'ENOENT') return undefined;
+      throw e;
+    }
+    try {
+      const parsed: unknown = JSON.parse(text);
+      if (!isRecord(parsed)) return 'invalid';
+      if (path.basename(file) !== `${fileId(parsed.relPath)}.json`) return 'invalid';
+      if (this.absPathFor(parsed.relPath) === undefined) return 'invalid';
+      return parsed;
+    } catch {
+      return 'invalid'; // hook may be mid-write: not ready
+    }
+  }
+
+  /** Fresh baseline + current for one file, read inside the calling op. */
+  private async loadLive(relPath: string): Promise<{ rec: BaselineRecord; a: Analysis; abs: string }> {
+    const rec = await this.readRecordFile(baselinePath(this.storageDir, relPath));
+    if (rec === undefined) throw new BaselineUnavailableError(relPath, 'missing');
+    if (rec === 'invalid') throw new BaselineUnavailableError(relPath, 'not-ready');
+    const abs = this.absPathFor(rec.relPath)!;
+    const a = analyze(rec, await this.io.read(abs, { forWrite: true }));
+    return { rec, a, abs };
+  }
+
+  private async writeBaseline(relPath: string, rec: BaselineRecord): Promise<void> {
+    const target = baselinePath(this.storageDir, relPath);
+    const tmp = `${target}.tmp`;
+    await retryTransient(() => fsp.writeFile(tmp, JSON.stringify(rec)));
+    // A concurrent refresh reading the target makes rename fail with EPERM on Windows.
+    await retryTransient(() => fsp.rename(tmp, target));
+  }
+
+  private async deleteBaseline(relPath: string): Promise<void> {
+    await retryTransient(() => fsp.rm(baselinePath(this.storageDir, relPath), { force: true }));
+  }
+
+  private async doRefresh(): Promise<void> {
+    const state = await readState(this.storageDir);
+    const running = state.running;
+    const dir = path.join(this.storageDir, 'baselines');
+    let names: string[] = [];
+    try {
+      names = await fsp.readdir(dir);
+    } catch (e) {
+      if (errCode(e) !== 'ENOENT') throw e;
+    }
+
+    const files: PendingFile[] = [];
+    const baseTexts = new Map<string, string>();
+    for (const name of names) {
+      if (!name.endsWith('.json')) continue;
+      const file = path.join(dir, name);
+      const rec = await this.readRecordFile(file);
+      if (rec === undefined) continue; // gone
+      if (rec === 'invalid') {
+        // Corrupt or hook mid-write: skip, keep the file; log once per name.
+        if (!this.loggedInvalid.has(name)) {
+          this.loggedInvalid.add(name);
+          this.log(`skipping unreadable baseline ${name}`);
+        }
+        continue;
+      }
+      this.loggedInvalid.delete(name);
+      const abs = this.absPathFor(rec.relPath)!;
+      const a = analyze(rec, await this.io.read(abs));
+      if (a.resolved) {
+        // While Claude runs, a just-captured baseline equals current until the edit lands:
+        // keep it (hidden) so the edit is still reviewed.
+        // Re-read state right before deleting: a turn may have started since the top of this
+        // refresh (its PreToolUse baseline equals current until the edit lands).
+        if (!running) {
+          const now = await readState(this.storageDir);
+          if (!now.running && now.updatedAt === state.updatedAt) {
+            await retryTransient(() => fsp.rm(file, { force: true }));
+          }
+        }
+        continue;
+      }
+      files.push({ relPath: rec.relPath, absPath: abs, status: a.status, isBinary: a.isBinary, hunks: a.hunks });
+      if (!a.isBinary && a.baseText !== undefined) baseTexts.set(rec.relPath, a.baseText);
+    }
+    files.sort((x, y) => (x.relPath < y.relPath ? -1 : x.relPath > y.relPath ? 1 : 0));
+
+    this._files = files;
+    this._running = running;
+    this._stateUpdatedAt = state.updatedAt;
+    this.baseTexts = baseTexts;
+    for (const l of [...this.listeners]) {
+      try {
+        l();
+      } catch {
+        // a faulty listener must not break refresh
+      }
+    }
+  }
+}

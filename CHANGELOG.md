@@ -1,0 +1,26 @@
+# Changelog
+
+## 0.1.0
+
+First packaged release.
+
+- Batch review of Claude Code edits in VS Code and Cursor. Pending changes accumulate across prompts until
+  reviewed; Claude's edit always wins (no merge).
+- Tracks Claude's file tools (`Write`, `Edit`, `MultiEdit`, `NotebookEdit`) exactly, and files changed through
+  the `Bash` tool or the `PowerShell` tool (Windows) via a private shadow-git snapshot taken before the first
+  shell call of a turn (`claudeReview.trackBash`, default on). Deleted files can be restored with Undo.
+- `Claude Review` tab, opened when Claude finishes a turn with pending changes
+  (`claudeReview.openOverviewOnStop`): every change as a red / green diff, syntax-colored with your active
+  theme, with Undo / Keep per change, Open in Editor / Undo File / Keep File per file, and a floating bar with
+  previous / next, `i/N`, Undo All and Keep All. Keyboard inside the page: `Ctrl+Alt+Y`, `Ctrl+Alt+N`,
+  `Alt+F5` / `Shift+Alt+F5`. Opens as a tab in the current editor group.
+- `Claude Review` view inside Claude Code's sidebar, next to the chat, while changes are pending:
+  `N Files · Undo All · Keep All · Review` and the changed files with `+added −removed` counts.
+- Inline diff editor with per-change Accept / Reject CodeLens and hover links, editor-title Previous / Next
+  Change, Undo All, Keep All, Accept File, Reject File, and a `Claude i/N` status item. After Accept / Reject
+  the review jumps to the next change, then the next file. Inline mode is applied while review tabs are open
+  and restored on close.
+- Sidebar `Changes` tree with per-file and Accept All / Reject All actions, and Explorer file decorations.
+- Enable / Disable per workspace, with a preview of the `.claude/settings.local.json` change before writing.
+- Stale-review Unlock after 30 minutes without Claude activity.
+- Baselines and state stored under `~/.claude-review/`; nothing is written into the repository.
