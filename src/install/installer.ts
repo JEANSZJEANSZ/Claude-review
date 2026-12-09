@@ -1,6 +1,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
+import { retryTransient } from '../shared/retry';
 import { allCommands, hasCurrentMatcher, isEnabled, mergeHooks, parseSettings, removeHooks, SettingsParseError } from './settings';
 
 const SCHEME = 'claude-review-settings';
@@ -41,9 +42,16 @@ function serialize(obj: object): string {
   return JSON.stringify(obj, null, 2) + '\n';
 }
 
-function writeSettings(file: string, obj: object): void {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, serialize(obj), 'utf8');
+/** Create the folder and write the file, retrying the brief locks Windows file watchers and antivirus take. */
+function writeText(file: string, text: string): Promise<void> {
+  return retryTransient(async () => {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, text, 'utf8');
+  });
+}
+
+function writeSettings(file: string, obj: object): Promise<void> {
+  return writeText(file, serialize(obj));
 }
 
 async function pickFolder(): Promise<vscode.WorkspaceFolder | undefined> {
@@ -96,8 +104,7 @@ export function registerInstaller(ctx: vscode.ExtensionContext, out: vscode.Outp
         return;
       }
       const dirExisted = fs.existsSync(path.dirname(file));
-      fs.mkdirSync(path.dirname(file), { recursive: true });
-      fs.writeFileSync(file, newText, 'utf8');
+      await writeText(file, newText);
       // Remember a file (and folder) Enable created, so Disable can take it away again; never one the user had.
       await setCreated(file, oldText === undefined ? { dir: !dirExisted } : undefined);
       void vscode.window.showInformationMessage('Claude Review enabled for this workspace.');
@@ -127,7 +134,7 @@ export function registerInstaller(ctx: vscode.ExtensionContext, out: vscode.Outp
       const ours = created()[norm(file)];
       if (ours && Object.keys(rest).length === 0) {
         // Enable created this file and nothing else is in it now: remove it (and the .claude folder it created, if empty).
-        fs.rmSync(file, { force: true });
+        await retryTransient(async () => fs.rmSync(file, { force: true }));
         if (ours.dir) {
           try {
             fs.rmdirSync(path.dirname(file));
@@ -135,7 +142,7 @@ export function registerInstaller(ctx: vscode.ExtensionContext, out: vscode.Outp
             // not empty (something else lives there now): keep it
           }
         }
-      } else writeSettings(file, rest);
+      } else await writeSettings(file, rest);
       await setCreated(file, undefined);
       void vscode.window.showInformationMessage('Claude Review disabled for this workspace.');
     } catch (e) {
@@ -148,7 +155,7 @@ export function registerInstaller(ctx: vscode.ExtensionContext, out: vscode.Outp
     vscode.commands.registerCommand('claudeReview.disable', disable),
   );
 
-  refreshStalePaths(ctx.extensionPath, hookJs, out);
+  void refreshStalePaths(ctx.extensionPath, hookJs, out);
 }
 
 function reportError(e: unknown, out: vscode.OutputChannel): void {
@@ -160,7 +167,7 @@ function reportError(e: unknown, out: vscode.OutputChannel): void {
 }
 
 /** After an extension upgrade the install path changes; silently re-point enabled workspaces. */
-function refreshStalePaths(extensionPath: string, hookJs: string, out: vscode.OutputChannel): void {
+async function refreshStalePaths(extensionPath: string, hookJs: string, out: vscode.OutputChannel): Promise<void> {
   try {
     const want = norm(extensionPath);
     for (const folder of vscode.workspace.workspaceFolders ?? []) {
@@ -171,7 +178,7 @@ function refreshStalePaths(extensionPath: string, hookJs: string, out: vscode.Ou
         const settings = parseSettings(text);
         if (!isEnabled(settings)) continue;
         if (allCommands(settings).every((c) => norm(c).includes(want)) && hasCurrentMatcher(settings)) continue;
-        writeSettings(file, mergeHooks(settings, hookJs));
+        await writeSettings(file, mergeHooks(settings, hookJs));
         out.appendLine(`refreshed stale hook path/matcher in ${file}`);
       } catch (e) {
         out.appendLine(`refresh failed for ${folder.uri.fsPath}: ${e instanceof Error ? e.message : String(e)}`);
