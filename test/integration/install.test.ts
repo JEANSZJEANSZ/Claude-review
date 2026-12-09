@@ -3,6 +3,10 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import * as vscode from 'vscode';
+import { retryTransient } from '../../src/shared/retry';
+
+// Windows can hold a just-watched folder briefly (EPERM): retry like the extension does.
+const rmDir = (dir: string) => retryTransient(async () => fs.rmSync(dir, { recursive: true, force: true }), 10, 50);
 
 suite('install', () => {
   test('enable then disable', async () => {
@@ -28,11 +32,40 @@ suite('install', () => {
       }
 
       await vscode.commands.executeCommand('claudeReview.disable');
-      const after = fs.readFileSync(file, 'utf8');
-      assert.ok(!after.includes('--claude-review'));
-      assert.deepStrictEqual(JSON.parse(after), {});
+      assert.ok(!fs.existsSync(file), 'the file Enable created is removed again');
+      assert.ok(!fs.existsSync(path.dirname(file)), 'and so is the .claude folder Enable created');
     } finally {
       w.showInformationMessage = orig;
+    }
+  });
+
+  test('disable keeps a settings file the user had before enable, and one the user added to', async () => {
+    const folder = vscode.workspace.workspaceFolders![0];
+    const file = path.join(folder.uri.fsPath, '.claude', 'settings.local.json');
+    const real = (p: string) => fs.realpathSync(p).toLowerCase();
+    assert.ok(real(folder.uri.fsPath).startsWith(real(os.tmpdir())), 'workspace must be under tmpdir');
+    const w = vscode.window as any;
+    const orig = w.showInformationMessage;
+    w.showInformationMessage = async (_m: string, opts: any) => (opts && opts.modal ? 'Write' : undefined);
+    try {
+      // The user's own (empty) file: Disable leaves it as {}.
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, '{}');
+      await vscode.commands.executeCommand('claudeReview.enable');
+      assert.ok(fs.readFileSync(file, 'utf8').includes('--claude-review'));
+      await vscode.commands.executeCommand('claudeReview.disable');
+      assert.deepStrictEqual(JSON.parse(fs.readFileSync(file, 'utf8')), {});
+
+      // Created by Enable, then the user added a setting: Disable keeps the file with that setting.
+      await rmDir(path.dirname(file));
+      await vscode.commands.executeCommand('claudeReview.enable');
+      const s = JSON.parse(fs.readFileSync(file, 'utf8'));
+      fs.writeFileSync(file, JSON.stringify({ ...s, model: 'opus' }));
+      await vscode.commands.executeCommand('claudeReview.disable');
+      assert.deepStrictEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { model: 'opus' });
+    } finally {
+      w.showInformationMessage = orig;
+      await rmDir(path.dirname(file));
     }
   });
 

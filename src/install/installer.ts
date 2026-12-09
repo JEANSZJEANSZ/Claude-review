@@ -4,6 +4,9 @@ import * as vscode from 'vscode';
 import { allCommands, hasCurrentMatcher, isEnabled, mergeHooks, parseSettings, removeHooks, SettingsParseError } from './settings';
 
 const SCHEME = 'claude-review-settings';
+/** globalState key: settings files Enable created (and whether it created their `.claude` folder too). */
+const CREATED_KEY = 'claudeReview.createdSettingsFiles';
+type Created = Record<string, { dir: boolean }>;
 const isWin = process.platform === 'win32';
 
 class PreviewProvider implements vscode.TextDocumentContentProvider {
@@ -58,6 +61,13 @@ export function registerInstaller(ctx: vscode.ExtensionContext, out: vscode.Outp
   const provider = new PreviewProvider();
   let seq = 0;
   ctx.subscriptions.push(vscode.workspace.registerTextDocumentContentProvider(SCHEME, provider));
+  const created = (): Created => ({ ...ctx.globalState.get<Created>(CREATED_KEY, {}) });
+  const setCreated = (file: string, entry: { dir: boolean } | undefined): Thenable<void> => {
+    const all = created();
+    if (entry) all[norm(file)] = entry;
+    else delete all[norm(file)];
+    return ctx.globalState.update(CREATED_KEY, all);
+  };
 
   const enable = async (): Promise<void> => {
     try {
@@ -85,8 +95,11 @@ export function registerInstaller(ctx: vscode.ExtensionContext, out: vscode.Outp
         void vscode.window.showErrorMessage('Claude Review: settings.local.json changed while previewing; run Enable again.');
         return;
       }
+      const dirExisted = fs.existsSync(path.dirname(file));
       fs.mkdirSync(path.dirname(file), { recursive: true });
       fs.writeFileSync(file, newText, 'utf8');
+      // Remember a file (and folder) Enable created, so Disable can take it away again; never one the user had.
+      await setCreated(file, oldText === undefined ? { dir: !dirExisted } : undefined);
       void vscode.window.showInformationMessage('Claude Review enabled for this workspace.');
     } catch (e) {
       reportError(e, out);
@@ -100,15 +113,30 @@ export function registerInstaller(ctx: vscode.ExtensionContext, out: vscode.Outp
       const file = settingsFile(folder);
       const text = readText(file);
       if (text === undefined) {
+        await setCreated(file, undefined);
         void vscode.window.showInformationMessage('Claude Review: no settings file here; nothing to disable.');
         return;
       }
       const parsed = parseSettings(text);
       if (!isEnabled(parsed)) {
+        await setCreated(file, undefined);
         void vscode.window.showInformationMessage('Claude Review hooks are not enabled in this workspace.');
         return;
       }
-      writeSettings(file, removeHooks(parsed));
+      const rest = removeHooks(parsed);
+      const ours = created()[norm(file)];
+      if (ours && Object.keys(rest).length === 0) {
+        // Enable created this file and nothing else is in it now: remove it (and the .claude folder it created, if empty).
+        fs.rmSync(file, { force: true });
+        if (ours.dir) {
+          try {
+            fs.rmdirSync(path.dirname(file));
+          } catch {
+            // not empty (something else lives there now): keep it
+          }
+        }
+      } else writeSettings(file, rest);
+      await setCreated(file, undefined);
       void vscode.window.showInformationMessage('Claude Review disabled for this workspace.');
     } catch (e) {
       reportError(e, out);
