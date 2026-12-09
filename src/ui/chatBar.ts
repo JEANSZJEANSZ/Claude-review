@@ -6,6 +6,24 @@ import type { StoreSet } from './stores';
 /** View ids, one per Claude Code sidebar container (secondary sidebar, or the activity bar fallback). */
 export const CHAT_BAR_VIEWS = ['claudeReview.chatBar', 'claudeReview.chatBarPrimary'] as const;
 
+/** The Claude Code extension, which owns the sidebar containers the chat-bar views are contributed into. */
+export const CLAUDE_CODE_EXTENSION = 'anthropic.claude-code';
+
+/** True when the Claude Code extension is installed and enabled (its sidebar containers exist). */
+export function claudeCodeInstalled(): boolean {
+  return vscode.extensions.getExtension(CLAUDE_CODE_EXTENSION) !== undefined;
+}
+
+/**
+ * Keeps the `claudeReview.claudeCodeInstalled` context key in sync. Without Claude Code its containers do not
+ * exist and VS Code would move both chat-bar views into the Explorer, so their `when` requires this key.
+ */
+export function trackClaudeCode(): vscode.Disposable {
+  const update = () => void vscode.commands.executeCommand('setContext', 'claudeReview.claudeCodeInstalled', claudeCodeInstalled());
+  update();
+  return vscode.extensions.onDidChange(update);
+}
+
 const FILE_COMMANDS = new Map<string, string>([
   ['accept', 'claudeReview.acceptFile'],
   ['reject', 'claudeReview.rejectFile'],
@@ -44,8 +62,20 @@ export class ChatBarProvider implements vscode.WebviewViewProvider, vscode.Dispo
   resolveWebviewView(view: vscode.WebviewView): void {
     view.webview.options = { enableScripts: true };
     this.views.add(view);
-    view.onDidDispose(() => this.views.delete(view));
     view.webview.onDidReceiveMessage((m) => this.handle(m));
+    // A hidden view loses its page (no retainContextWhenHidden) and messages posted meanwhile are dropped; VS Code
+    // rebuilds it from the stored html when shown again, so give it a fresh page with the current model then.
+    const visibility = view.onDidChangeVisibility(() => {
+      if (view.visible) this.setHtml(view);
+    });
+    view.onDidDispose(() => {
+      visibility.dispose();
+      this.views.delete(view);
+    });
+    this.setHtml(view);
+  }
+
+  private setHtml(view: vscode.WebviewView): void {
     const nonce = crypto.randomBytes(16).toString('base64');
     view.webview.html = renderChatBarHtml(this.model(), nonce, view.webview.cspSource);
   }
@@ -66,7 +96,10 @@ export class ChatBarProvider implements vscode.WebviewViewProvider, vscode.Dispo
   private refresh(): void {
     if (this.views.size === 0) return;
     const body = this.body();
-    for (const v of this.views) void v.webview.postMessage({ type: 'render', body });
+    for (const v of this.views) {
+      // Hidden views drop messages; they get a fresh page when shown (see resolveWebviewView).
+      if (v.visible) void v.webview.postMessage({ type: 'render', body });
+    }
   }
 
   dispose(): void {

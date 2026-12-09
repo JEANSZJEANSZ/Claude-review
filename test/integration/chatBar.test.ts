@@ -6,6 +6,7 @@ import { captureBaseline } from '../../src/hook/capture';
 import { writeState } from '../../src/hook/state';
 import { storageDirFor } from '../../src/shared/paths';
 import { retryTransient } from '../../src/shared/retry';
+import { CLAUDE_CODE_EXTENSION, claudeCodeInstalled } from '../../src/ui/chatBar';
 
 const wsDir = () => vscode.workspace.workspaceFolders![0].uri.fsPath;
 const storage = () => storageDirFor(wsDir(), process.env);
@@ -57,7 +58,53 @@ suite('chat bar (Claude sidebar view)', () => {
     );
     for (const c of ['claude-sidebar-secondary', 'claude-sidebar']) {
       assert.strictEqual(views[c][0].type, 'webview');
-      assert.strictEqual(views[c][0].when, 'claudeReview.hasPending');
+      assert.strictEqual(views[c][0].when, 'claudeReview.hasPending && claudeReview.claudeCodeInstalled');
+    }
+  });
+
+  test('without the Claude Code extension the views stay hidden (no fallback into the Explorer)', () => {
+    // The test host has no Claude Code extension, so the context key the views require is false here.
+    assert.strictEqual(vscode.extensions.getExtension(CLAUDE_CODE_EXTENSION), undefined);
+    assert.strictEqual(claudeCodeInstalled(), false);
+  });
+
+  test('a view hidden and shown again gets a fresh page with the current files', async () => {
+    const api = await testApi();
+    const visibility = new vscode.EventEmitter<void>();
+    const disposed = new vscode.EventEmitter<void>();
+    const posted: any[] = [];
+    const view: any = {
+      visible: true,
+      onDidChangeVisibility: visibility.event,
+      onDidDispose: disposed.event,
+      webview: {
+        options: {},
+        html: '',
+        cspSource: 'vscode-resource:',
+        onDidReceiveMessage: () => ({ dispose() {} }),
+        postMessage: async (m: unknown) => (posted.push(m), true),
+      },
+    };
+    try {
+      api.chatBar.resolveWebviewView(view);
+      assert.match(view.webview.html, /No pending Claude changes\./);
+      view.visible = false;
+      visibility.fire();
+      await simulateClaude('a.txt', '1\n', 'X\n');
+      await waitFor(() => api.chatBar.body().includes('1 File<'));
+      assert.strictEqual(posted.length, 0, 'nothing is posted to a hidden view');
+      assert.match(view.webview.html, /No pending Claude changes\./);
+      view.visible = true;
+      visibility.fire();
+      assert.match(view.webview.html, /1 File</);
+      assert.match(view.webview.html, /<span class="name">a\.txt<\/span>/);
+      // Keep File: resolves without writing a.txt (Undo would go through an editor buffer).
+      api.chatBar.handle({ type: 'accept', folderKey: folderKey(), relPath: 'a.txt' });
+      await waitFor(() => posted.some((m) => m.type === 'render' && m.body.includes('No pending Claude changes.')));
+    } finally {
+      disposed.fire();
+      visibility.dispose();
+      disposed.dispose();
     }
   });
 

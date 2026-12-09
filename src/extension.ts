@@ -5,7 +5,7 @@ import { registerInstaller } from './install/installer';
 import { isEnabled, parseSettings } from './install/settings';
 import { storageDirFor } from './shared/paths';
 import { BASELINE_SCHEME, BaselineContentProvider } from './ui/baselineProvider';
-import { CHAT_BAR_VIEWS, ChatBarProvider } from './ui/chatBar';
+import { CHAT_BAR_VIEWS, ChatBarProvider, trackClaudeCode } from './ui/chatBar';
 import { HunkCodeLensProvider, HunkHoverProvider } from './ui/codeLens';
 import { registerCommands } from './ui/commands';
 import { ReviewDecorationProvider } from './ui/fileDecorations';
@@ -116,6 +116,7 @@ export function activate(ctx: vscode.ExtensionContext) {
       watchStop(stores, overview),
       vscode.window.registerTreeDataProvider('claudeReview.files', tree),
       chatBar,
+      trackClaudeCode(),
       ...CHAT_BAR_VIEWS.map((id) => vscode.window.registerWebviewViewProvider(id, chatBar)),
       vscode.window.registerFileDecorationProvider(decorations),
       vscode.workspace.registerTextDocumentContentProvider(BASELINE_SCHEME, baselines),
