@@ -63,6 +63,35 @@ async function loadDoc(rel: string): Promise<vscode.TextDocument> {
   return doc;
 }
 
+/** Make `doc` the active, focused editor so focus-routed commands (undo, revert) hit it. */
+async function focusDoc(doc: vscode.TextDocument): Promise<void> {
+  await vscode.window.showTextDocument(doc, { preview: false });
+  await vscode.commands.executeCommand('workbench.action.focusActiveEditorGroup');
+  await waitFor(() => vscode.window.activeTextEditor?.document === doc);
+}
+
+/** Undo in `doc` and wait for `expected` (LF-normalized); failure message names the focus state. */
+async function undoAndExpect(doc: vscode.TextDocument, expected: string): Promise<void> {
+  await waitFor(() => !doc.isDirty); // the reject's save has finished
+  await focusDoc(doc);
+  await vscode.commands.executeCommand('undo');
+  try {
+    await waitFor(() => doc.getText().replace(/\r\n/g, '\n') === expected, 3000);
+  } catch {
+    assert.fail(
+      `undo did not restore ${JSON.stringify(expected)}; text=${JSON.stringify(doc.getText())} ` +
+        `active=${vscode.window.activeTextEditor?.document.uri.fsPath} windowFocused=${vscode.window.state.focused}`,
+    );
+  }
+}
+
+/** Revert `doc` (focus-routed command) and wait until it is clean. */
+async function revertDoc(doc: vscode.TextDocument): Promise<void> {
+  await focusDoc(doc);
+  await vscode.commands.executeCommand('workbench.action.files.revert');
+  await waitFor(() => !doc.isDirty);
+}
+
 suite('edge cases', () => {
   setup(async () => {
     await vscode.commands.executeCommand('workbench.action.closeAllEditors');
@@ -112,7 +141,7 @@ suite('edge cases', () => {
       w.showErrorMessage = origErr;
     }
     assert.deepStrictEqual(errors, []);
-    await vscode.commands.executeCommand('workbench.action.files.revert');
+    await revertDoc(doc);
   });
 
   test('dirty buffer on rejectFile', async () => {
@@ -127,11 +156,8 @@ suite('edge cases', () => {
     assert.strictEqual(read('a.txt'), '1\n2\n');
     assert.strictEqual(doc.getText().replace(/\r\n/g, '\n'), '1\n2\n');
     assert.ok(!doc.isDirty, 'buffer saved');
-    await vscode.window.showTextDocument(doc);
-    assert.strictEqual(vscode.window.activeTextEditor?.document, doc);
-    await vscode.commands.executeCommand('undo');
-    assert.strictEqual(doc.getText().replace(/\r\n/g, '\n'), 'X\n2\nuser\n');
-    await vscode.commands.executeCommand('workbench.action.files.revert');
+    await undoAndExpect(doc, 'X\n2\nuser\n');
+    await revertDoc(doc);
   });
 
   test('crlf file through UI', async () => {

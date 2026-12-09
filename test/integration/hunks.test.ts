@@ -68,6 +68,35 @@ async function openText(rel: string, line = 0): Promise<vscode.TextEditor> {
   return ed;
 }
 
+/** Make `doc` the active, focused editor so focus-routed commands (undo, revert) hit it. */
+async function focusDoc(doc: vscode.TextDocument): Promise<void> {
+  await vscode.window.showTextDocument(doc, { preview: false });
+  await vscode.commands.executeCommand('workbench.action.focusActiveEditorGroup');
+  await waitFor(() => vscode.window.activeTextEditor?.document === doc);
+}
+
+/** Undo in `doc` and wait for `expected` (LF-normalized); failure message names the focus state. */
+async function undoAndExpect(doc: vscode.TextDocument, expected: string): Promise<void> {
+  await waitFor(() => !doc.isDirty); // the reject's save has finished
+  await focusDoc(doc);
+  await vscode.commands.executeCommand('undo');
+  try {
+    await waitFor(() => doc.getText().replace(/\r\n/g, '\n') === expected, 3000);
+  } catch {
+    assert.fail(
+      `undo did not restore ${JSON.stringify(expected)}; text=${JSON.stringify(doc.getText())} ` +
+        `active=${vscode.window.activeTextEditor?.document.uri.fsPath} windowFocused=${vscode.window.state.focused}`,
+    );
+  }
+}
+
+/** Revert `doc` (focus-routed command) and wait until it is clean. */
+async function revertDoc(doc: vscode.TextDocument): Promise<void> {
+  await focusDoc(doc);
+  await vscode.commands.executeCommand('workbench.action.files.revert');
+  await waitFor(() => !doc.isDirty);
+}
+
 suite('hunk review', () => {
   const w = vscode.window as any;
 
@@ -161,7 +190,7 @@ suite('hunk review', () => {
       assert.strictEqual(ed.document.getText().replace(/\r\n/g, '\n'), 'Z\n2\n');
     } finally {
       w.showErrorMessage = orig;
-      await vscode.commands.executeCommand('workbench.action.files.revert');
+      await revertDoc(ed.document);
     }
   });
 
@@ -205,9 +234,8 @@ suite('hunk review', () => {
     const ed = await openText('a.txt', 0);
     await vscode.commands.executeCommand('claudeReview.rejectHunk');
     assert.strictEqual(read('a.txt'), '1\n2\n');
-    await vscode.commands.executeCommand('undo');
-    assert.strictEqual(ed.document.getText().replace(/\r\n/g, '\n'), 'X\n2\n');
-    await vscode.commands.executeCommand('workbench.action.files.revert');
+    await undoAndExpect(ed.document, 'X\n2\n');
+    await revertDoc(ed.document);
   });
 
   test('hunk commands are no-ops with a warning while running', async () => {
