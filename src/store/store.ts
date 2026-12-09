@@ -2,7 +2,7 @@ import { promises as fsp } from 'node:fs';
 import path from 'node:path';
 import { StaleHunkError, applyAccept, applyReject } from '../core/apply';
 import { computeHunks } from '../core/diff';
-import { decodeBaseline, isTextBuffer } from '../core/text';
+import { decodeBaseline, decodeTextBuffer, encodeText, type TextEncoding } from '../core/text';
 import { readState } from '../hook/state';
 import { plural } from '../shared/plural';
 import { retryTransient } from '../shared/retry';
@@ -50,6 +50,8 @@ interface Analysis {
   baseText: string | undefined;
   curText: string | undefined;
   isBinary: boolean;
+  /** How the text sides are stored on disk (UTF-16 keeps its BOM); utf8 when neither side has a BOM. */
+  enc: TextEncoding;
   hunks: Hunk[];
 }
 
@@ -72,6 +74,22 @@ function isRecord(v: unknown): v is BaselineRecord {
   );
 }
 
+function utf16Only(d: ReturnType<typeof decodeTextBuffer>): ReturnType<typeof decodeTextBuffer> {
+  return d && d.encoding !== 'utf8' ? d : undefined;
+}
+
+/** Bytes for the file / baseline: a plain string for utf8, BOM-prefixed bytes for UTF-16. */
+function toDisk(text: string, enc: TextEncoding): string | Buffer {
+  return enc === 'utf8' ? text : encodeText(text, enc);
+}
+
+/** Baseline record holding `text` in the file's encoding. */
+function recordWith(rec: BaselineRecord, text: string, enc: TextEncoding): BaselineRecord {
+  return enc === 'utf8'
+    ? { ...rec, isBinary: false, encoding: 'utf8', content: text }
+    : { ...rec, isBinary: false, encoding: 'base64', content: encodeText(text, enc).toString('base64') };
+}
+
 /** Pure classification of one baseline against the current bytes. */
 function analyze(rec: BaselineRecord, cur: Buffer | undefined): Analysis {
   const present = cur !== undefined;
@@ -80,11 +98,24 @@ function analyze(rec: BaselineRecord, cur: Buffer | undefined): Analysis {
   const resolved = (!rec.existed && !present) || (rec.existed && present && baseBytes.equals(cur));
 
   const status: FileStatus = !rec.existed && present ? 'added' : rec.existed && !present ? 'deleted' : 'modified';
-  const baseText = !rec.isBinary && rec.encoding === 'utf8' ? rec.content : undefined;
-  const curText = cur === undefined ? '' : isTextBuffer(cur) ? cur.toString('utf8') : undefined;
-  const isBinary = baseText === undefined || curText === undefined;
+  // UTF-16 (BOM) baselines are stored as raw bytes (base64); decide "text" here, not at capture.
+  const baseDec =
+    !rec.existed
+      ? { encoding: undefined, text: rec.content }
+      : !rec.isBinary && rec.encoding === 'utf8'
+        ? { encoding: 'utf8' as const, text: rec.content }
+        : rec.encoding === 'base64'
+        ? utf16Only(decodeTextBuffer(baseBytes))
+        : undefined;
+  const curDec = cur === undefined ? { encoding: undefined, text: '' } : decodeTextBuffer(cur);
+  const baseText = baseDec?.text;
+  const curText = curDec?.text;
+  // One encoding per file: a UTF-16 <-> UTF-8 switch is not diffed as text.
+  const mismatch = !!baseDec?.encoding && !!curDec?.encoding && baseDec.encoding !== curDec.encoding;
+  const isBinary = baseText === undefined || curText === undefined || mismatch;
+  const enc: TextEncoding = baseDec?.encoding ?? curDec?.encoding ?? 'utf8';
   const hunks = isBinary || resolved ? [] : computeHunks(baseText, curText);
-  return { resolved, status, baseText, curText, isBinary, hunks };
+  return { resolved, status, baseText, curText, isBinary, enc, hunks };
 }
 
 /**
@@ -157,7 +188,7 @@ export class ReviewStore {
         await this.deleteBaseline(relPath);
         return;
       }
-      await this.writeBaseline(relPath, { ...rec, isBinary: false, encoding: 'utf8', content: next });
+      await this.writeBaseline(relPath, recordWith(rec, next, a.enc));
     });
   }
 
@@ -172,7 +203,7 @@ export class ReviewStore {
         await this.deleteBaseline(relPath);
         return;
       }
-      await this.io.write(abs, next);
+      await this.io.write(abs, toDisk(next, a.enc));
       if (next === a.baseText) await this.deleteBaseline(relPath);
     });
   }

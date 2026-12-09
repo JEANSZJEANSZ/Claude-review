@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 import { captureBaseline } from '../../src/hook/capture';
 import { writeState } from '../../src/hook/state';
 import { baselinePath, storageDirFor } from '../../src/shared/paths';
+import { decodeTextBuffer, encodeText } from '../../src/core/text';
 import { nodeFileIO } from '../../src/store/io';
 import { ReviewStore } from '../../src/store/store';
 
@@ -203,5 +204,63 @@ describe('refresh and op robustness', () => {
     await expect(s.rejectHunk('a.txt', s.files[0].hunks[0].id)).resolves.toBeUndefined();
     expect(readFileSync(join(proj, 'a.txt'), 'utf8')).toBe('1\n2\n3\n4\nE\n');
     expect(logs.some((l) => l.includes('boom'))).toBe(true);
+  });
+});
+
+describe('UTF-16 files with BOM', () => {
+  const enc = (text: string, kind: 'le' | 'be'): Buffer => encodeText(text, kind === 'le' ? 'utf16le' : 'utf16be');
+
+  test.each(['le', 'be'] as const)('%s: reject hunk round-trips byte-exact (CRLF)', async (kind) => {
+    write('u.txt', enc('1\r\n2\r\n3\r\n4\r\n', kind));
+    await capture('u.txt');
+    write('u.txt', enc('X\r\n2\r\n3\r\nY\r\n', kind));
+    await store.refresh();
+    const f = file('u.txt')!;
+    expect(f.isBinary).toBe(false);
+    expect(f.hunks).toHaveLength(2);
+    expect(f.hunks[0].curLines.join('')).toBe('X\r\n');
+    await store.rejectHunk('u.txt', f.hunks[0].id);
+    expect(readFileSync(join(proj, 'u.txt'))).toEqual(enc('1\r\n2\r\n3\r\nY\r\n', kind));
+    expect(file('u.txt')!.hunks).toHaveLength(1);
+  });
+
+  test.each(['le', 'be'] as const)('%s: accept hunk then reject file restores accepted state', async (kind) => {
+    write('u.txt', enc('1\n2\n3\n4\n', kind));
+    await capture('u.txt');
+    write('u.txt', enc('X\n2\n3\nY\n', kind));
+    await store.refresh();
+    await store.acceptHunk('u.txt', file('u.txt')!.hunks[0].id);
+    await store.rejectFile('u.txt');
+    expect(readFileSync(join(proj, 'u.txt'))).toEqual(enc('X\n2\n3\n4\n', kind));
+    expect(store.files).toHaveLength(0);
+  });
+
+  test('added UTF-16 file: reject every hunk removes it', async () => {
+    await capture('n.txt');
+    write('n.txt', enc('a\nb\n', 'le'));
+    await store.refresh();
+    expect(file('n.txt')!.status).toBe('added');
+    for (const h of file('n.txt')!.hunks) await store.rejectHunk('n.txt', h.id);
+    expect(existsSync(join(proj, 'n.txt'))).toBe(false);
+  });
+
+  test('changing encoding is not diffed as text', async () => {
+    write('u.txt', enc('1\n', 'le'));
+    await capture('u.txt');
+    write('u.txt', '1\n');
+    await store.refresh();
+    expect(file('u.txt')!.isBinary).toBe(true);
+  });
+
+  test('utf8 baseline turned into UTF-16 is not diffed as text', async () => {
+    write('u.txt', 'one');
+    await capture('u.txt');
+    write('u.txt', enc('one', 'le'));
+    await store.refresh();
+    expect(file('u.txt')!.isBinary).toBe(true);
+  });
+
+  test('odd-length body after BOM stays binary', () => {
+    expect(decodeTextBuffer(Buffer.from([0xff, 0xfe, 0x41]))).toBeUndefined();
   });
 });
