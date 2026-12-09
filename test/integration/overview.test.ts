@@ -138,6 +138,41 @@ suite('review overview tab', () => {
     assert.strictEqual(vscode.window.tabGroups.all.length, groupsBefore, 'no extra group created');
   });
 
+  test('page shows the diff; keepHunk / undoHunk messages resolve one change', async () => {
+    await simulateClaude({ modify: 'a.txt', create: 'new.txt' });
+    await waitFor(() => overviewTabs().length === 1);
+    const api = await testApi();
+    await waitFor(() => (api.overview.html() ?? '').includes('changed by claude'));
+    const html: string = api.overview.html();
+    assert.ok(html.includes('class="line add"'));
+    const hunkOf = (rel: string) => {
+      const m = new RegExp(`data-action="keepHunk" data-folder="[^"]*" data-path="${rel.replace('.', '\\.')}" data-hunk="([^"]+)"`).exec(
+        api.overview.html(),
+      );
+      return m?.[1];
+    };
+    const a = hunkOf('a.txt');
+    assert.ok(a, 'a.txt has a Keep pill');
+    api.overview.post({ type: 'keepHunk', folderKey: folderKey(), relPath: 'a.txt', hunkId: a });
+    await waitFor(async () => (await pendingCount()) === 1);
+    assert.strictEqual(read('a.txt'), 'changed by claude\n');
+    const n = hunkOf('new.txt');
+    assert.ok(n, 'new.txt has an Undo pill');
+    api.overview.post({ type: 'undoHunk', folderKey: folderKey(), relPath: 'new.txt', hunkId: n });
+    await waitFor(async () => (await pendingCount()) === 0);
+    assert.ok(!fs.existsSync(path.join(wsDir(), 'new.txt')), 'rejecting every line of an added file removes it');
+  });
+
+  test('hunk messages with missing fields are ignored', async () => {
+    await simulateClaude({ modify: 'a.txt' });
+    await waitFor(() => overviewTabs().length === 1);
+    const api = await testApi();
+    api.overview.post({ type: 'keepHunk', folderKey: folderKey(), relPath: 'a.txt' });
+    api.overview.post({ type: 'undoHunk', folderKey: folderKey(), hunkId: 'x' });
+    await new Promise((r) => setTimeout(r, 300));
+    assert.strictEqual(await pendingCount(), 1);
+  });
+
   test('accept message accepts the file', async () => {
     await simulateClaude({ modify: 'a.txt' });
     await waitFor(() => overviewTabs().length === 1);

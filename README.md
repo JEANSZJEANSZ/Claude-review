@@ -6,7 +6,7 @@ Claude Code writes its edits straight to disk. Claude Review lets Claude finish 
 shows you every change across every file in one place. You accept or reject each hunk, each file, or
 everything at once. Nothing needs git, and the review works in folders that are not repositories.
 
-<!-- screenshot: review tab (the "Claude Review" overview tab listing pending files) -->
+<!-- screenshot: review tab (the "Claude Review" page with per-change Undo / Keep) -->
 
 <!-- screenshot: hunk view (inline diff with per-hunk Undo | Keep pills and click bar) -->
 
@@ -14,24 +14,27 @@ everything at once. Nothing needs git, and the review works in folders that are 
 
 - **Tracks Claude's file edits.** Changes made with Claude's `Write`, `Edit`, `MultiEdit` and `NotebookEdit`
   tools are recorded before they are applied. Pending changes accumulate across prompts until you review them.
-- **Review tab.** When Claude finishes a turn with pending changes, a `Claude Review` tab opens listing every
-  changed file (added, modified or deleted) with line counts, per-file Accept / Reject buttons, and Accept All /
-  Reject All in the header. Clicking a file opens its diff beside the list. The tab opens once per completed
-  turn, never while Claude is still working. Turn this off with the `claudeReview.openOverviewOnStop` setting.
+- **Review tab.** When Claude finishes a turn with pending changes, a `Claude Review` tab opens showing every
+  changed file (added, modified or deleted) as a diff: removed lines in red, added lines in green, line numbers
+  and a few lines of context, with long unchanged stretches folded. Every change ends with real **Undo** and
+  **Keep** buttons; each file has Open in Editor, Undo File and Keep File; a floating bar at the bottom has
+  previous / next change, the `i/N` position, Undo All and Keep All. Inside the tab, `Ctrl+Alt+Y` keeps and
+  `Ctrl+Alt+N` undoes the highlighted change, and `Alt+F5` / `Shift+Alt+F5` move between changes. After each
+  Keep or Undo the next change is highlighted. The page updates in place as you or Claude change files. To edit
+  code by hand, use Open in Editor. The tab opens once per completed turn, never while Claude is still working.
+  Turn this off with the `claudeReview.openOverviewOnStop` setting.
 - **Sidebar tree.** The `Changes` view in the Claude Review activity bar container lists pending files, with
   Accept File / Reject File on each row and Accept All / Reject All in the title bar. Files also get decorations
   in the Explorer.
-- **Inline diff with per-hunk actions.** Each file opens in VS Code's inline diff editor. Every change ends with
-  Cursor-style `Undo Ctrl+Alt+N` and `Keep Ctrl+Alt+Y` pills (they show the shortcuts; the key text follows the
-  shipped keybindings), and a thin `Claude change i/N` bar under the change carries real **Undo** and **Keep**
-  buttons. VS Code does not let extensions make styled decorations clickable, so the pills are for looks and the
-  bar is for clicking. Pill colors are themable (`claudeReview.keepBackground`, `claudeReview.keepForeground`,
-  `claudeReview.undoBackground`, `claudeReview.undoForeground`, `claudeReview.undoBorder` in
-  `workbench.colorCustomizations`). Hovering a change also shows Accept / Reject links. The editor title bar has
-  Previous Change, Next Change, Undo All, Keep All, Accept File and Reject File. The status bar shows `Claude i/N`,
-  the change at the cursor among all pending changes; click it for the next change.
-  The `claudeReview.controls` setting (`pills`, the default, or `codelens`) picks the per-change controls. With
-  `codelens`, the pills and bars are replaced by `$(check) Accept   $(close) Reject` CodeLens lines below each change.
+- **Inline diff with per-hunk actions.** Open in Editor (or the tree) shows a file in VS Code's inline diff editor,
+  where you can also edit. Every change ends with `Undo Ctrl+Alt+N` / `Keep Ctrl+Alt+Y` pills that show the
+  shortcuts, and hovering a change shows Accept / Reject links. Pill colors are themable
+  (`claudeReview.keepBackground`, `claudeReview.keepForeground`, `claudeReview.undoBackground`,
+  `claudeReview.undoForeground`, `claudeReview.undoBorder` in `workbench.colorCustomizations`). The editor title
+  bar has Previous Change, Next Change, Undo All, Keep All, Accept File and Reject File. The status bar shows
+  `Claude i/N`, the change at the cursor among all pending changes; click it for the next change.
+  `claudeReview.controls`: `pills` (default), `pillsAndBar` (adds a thin bar with real Undo / Keep buttons under
+  each change) or `codelens` (`$(check) Accept   $(close) Reject` lines instead of pills).
 - **Status bar.** Shows the number of pending files and changes, and `Claude editing...` while Claude runs.
 - **Safe while Claude runs.** Accept and Reject are disabled while a Claude turn is in progress, so the review
   never races Claude's writes.

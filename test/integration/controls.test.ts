@@ -77,6 +77,7 @@ suite('keep/undo pills and click bar', () => {
   });
 
   test('one pill pair and one click bar per hunk, on its last line; deleted-only hunk goes one line below', async () => {
+    await vscode.workspace.getConfiguration('claudeReview').update('controls', 'pillsAndBar', vscode.ConfigurationTarget.Workspace);
     await simulateClaude('a.txt', '1\n2\n3\n4\n5\n', 'X\n2\n3\nY\nY2\n');
     await openReview('a.txt');
     await waitFor(async () => (await pills('a.txt')).length === 2);
@@ -102,6 +103,7 @@ suite('keep/undo pills and click bar', () => {
   });
 
   test('no pills or bars for a non-pending file or while Claude is running', async () => {
+    await vscode.workspace.getConfiguration('claudeReview').update('controls', 'pillsAndBar', vscode.ConfigurationTarget.Workspace);
     fs.writeFileSync(path.join(wsDir(), 'a.txt'), '1\n2\n');
     await focusDoc(await vscode.workspace.openTextDocument(uri('a.txt')));
     assert.strictEqual((await pills('a.txt')).length, 0);
@@ -116,6 +118,7 @@ suite('keep/undo pills and click bar', () => {
   });
 
   test('Keep on the click bar accepts the hunk and auto-advances; counter updates', async () => {
+    await vscode.workspace.getConfiguration('claudeReview').update('controls', 'pillsAndBar', vscode.ConfigurationTarget.Workspace);
     const api = await testApi();
     await simulateClaude('a.txt', '1\n2\n3\n4\n5\n6\n7\n', 'X\n2\n3\nY\nY2\n5\n6\nZ\n');
     const doc = await openReview('a.txt');
@@ -131,6 +134,7 @@ suite('keep/undo pills and click bar', () => {
   });
 
   test('Undo on the click bar rejects the hunk', async () => {
+    await vscode.workspace.getConfiguration('claudeReview').update('controls', 'pillsAndBar', vscode.ConfigurationTarget.Workspace);
     await simulateClaude('a.txt', '1\n2\n', 'X\n2\n');
     await focusDoc(await openReview('a.txt'));
     await waitFor(async () => (await bars('a.txt')).length === 1);
@@ -194,14 +198,17 @@ suite('keep/undo pills and click bar', () => {
   });
 
   test('controls=codelens shows lenses and no pills or bars; switching back needs no reload', async () => {
+    await vscode.workspace.getConfiguration('claudeReview').update('controls', 'pillsAndBar', vscode.ConfigurationTarget.Workspace);
     await simulateClaude('a.txt', '1\n2\n3\n4\n', 'X\n2\n3\nY\n');
     await openReview('a.txt');
     await waitFor(async () => (await pills('a.txt')).length === 2);
     assert.strictEqual((await lenses('a.txt')).length, 0);
     await vscode.workspace.getConfiguration('claudeReview').update('controls', 'codelens', vscode.ConfigurationTarget.Workspace);
     await waitFor(async () => (await pills('a.txt')).length === 0 && (await bars('a.txt')).length === 0 && (await lenses('a.txt')).length === 4);
-    await vscode.workspace.getConfiguration('claudeReview').update('controls', 'pills', vscode.ConfigurationTarget.Workspace);
+    await vscode.workspace.getConfiguration('claudeReview').update('controls', 'pillsAndBar', vscode.ConfigurationTarget.Workspace);
     await waitFor(async () => (await pills('a.txt')).length === 2 && (await bars('a.txt')).length === 2 && (await lenses('a.txt')).length === 0);
+    await vscode.workspace.getConfiguration('claudeReview').update('controls', 'pills', vscode.ConfigurationTarget.Workspace);
+    await waitFor(async () => (await pills('a.txt')).length === 2 && (await bars('a.txt')).length === 0);
   });
 
   test('hover links stay with pills', async () => {

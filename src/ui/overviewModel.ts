@@ -1,5 +1,6 @@
 import { plural } from '../shared/plural';
 import type { PendingFile } from '../shared/types';
+import { buildDiffRows, deletedFileRows, type DiffRow } from './diffRows';
 
 export interface OverviewRow {
   folderKey: string;
@@ -9,6 +10,8 @@ export interface OverviewRow {
   added: number;
   removed: number;
   isBinary: boolean;
+  /** Displayed diff (empty for binary files or when the baseline text is unavailable). */
+  diff: DiffRow[];
 }
 
 export interface OverviewModel {
@@ -18,16 +21,30 @@ export interface OverviewModel {
   groups: { folderName: string; rows: OverviewRow[] }[];
 }
 
+/** Shortcut texts shown on the controls ('' hides the hint). */
+export interface OverviewKeys {
+  keep: string;
+  undo: string;
+  next: string;
+  prev: string;
+}
+
+const NO_KEYS: OverviewKeys = { keep: '', undo: '', next: '', prev: '' };
+
 export function buildOverviewModel(
   running: boolean,
-  files: { folderKey: string; folderName: string; file: PendingFile }[],
+  files: { folderKey: string; folderName: string; file: PendingFile; baseText?: string }[],
 ): OverviewModel {
   const byFolder = new Map<string, { folderName: string; rows: OverviewRow[] }>();
   let changeCount = 0;
-  for (const { folderKey, folderName, file } of files) {
+  for (const { folderKey, folderName, file, baseText } of files) {
     changeCount += file.hunks.length;
     let group = byFolder.get(folderKey);
     if (!group) byFolder.set(folderKey, (group = { folderName, rows: [] }));
+    let diff: DiffRow[] = [];
+    if (!file.isBinary && baseText !== undefined) {
+      diff = file.status === 'deleted' && file.hunks.length === 0 ? deletedFileRows(baseText) : buildDiffRows(baseText, file.hunks);
+    }
     group.rows.push({
       folderKey,
       folderName,
@@ -36,6 +53,7 @@ export function buildOverviewModel(
       added: file.hunks.reduce((n, h) => n + h.curLines.length, 0),
       removed: file.hunks.reduce((n, h) => n + h.baseLines.length, 0),
       isBinary: file.isBinary,
+      diff,
     });
   }
   const groups = [...byFolder.values()];
@@ -49,39 +67,133 @@ const esc = (s: string): string =>
 const BADGE = { added: 'A', modified: 'M', deleted: 'D' } as const;
 
 const STYLE = `
-body { font-family: var(--vscode-font-family); font-size: var(--vscode-font-size); color: var(--vscode-foreground); padding: 0 16px 16px; }
-header { display: flex; align-items: center; gap: 8px; padding: 12px 0; border-bottom: 1px solid var(--vscode-panel-border); position: sticky; top: 0; background: var(--vscode-editor-background); }
-header h1 { font-size: 1.15em; font-weight: 600; margin: 0; flex: 1; }
-.folder { margin: 16px 0 4px; font-weight: 600; opacity: .8; }
-.row { display: flex; align-items: center; gap: 8px; padding: 4px 6px; border-radius: 3px; }
-.row:hover { background: var(--vscode-list-hoverBackground); }
-.badge { width: 1.4em; text-align: center; font-weight: 600; }
+:root { --pill-radius: 5px; }
+* { box-sizing: border-box; }
+body { margin: 0; padding: 0 0 72px; font-family: var(--vscode-font-family); font-size: var(--vscode-font-size); color: var(--vscode-foreground); background: var(--vscode-editor-background); }
+header.top { display: flex; align-items: center; gap: 8px; padding: 10px 16px; position: sticky; top: 0; z-index: 3; background: var(--vscode-editor-background); border-bottom: 1px solid var(--vscode-panel-border); }
+header.top h1 { font-size: 1.05em; font-weight: 600; margin: 0; flex: 1; }
+.folder { margin: 16px 16px 4px; font-weight: 600; opacity: .8; }
+.file { margin: 12px 16px; border: 1px solid var(--vscode-panel-border); border-radius: 6px; overflow: hidden; }
+.fhead { display: flex; align-items: center; gap: 8px; padding: 6px 10px; position: sticky; top: 41px; z-index: 2; background: var(--vscode-sideBarSectionHeader-background, var(--vscode-editor-background)); border-bottom: 1px solid var(--vscode-panel-border); }
+.badge { width: 1.4em; text-align: center; font-weight: 700; }
 .badge.added { color: var(--vscode-gitDecoration-addedResourceForeground); }
 .badge.modified { color: var(--vscode-gitDecoration-modifiedResourceForeground); }
 .badge.deleted { color: var(--vscode-gitDecoration-deletedResourceForeground); }
 .path { flex: 1; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .path:hover { text-decoration: underline; }
-.counts { opacity: .8; font-variant-numeric: tabular-nums; }
+.counts { opacity: .85; font-variant-numeric: tabular-nums; }
 .plus { color: var(--vscode-gitDecoration-addedResourceForeground); }
 .minus { color: var(--vscode-gitDecoration-deletedResourceForeground); }
-button { font-family: inherit; font-size: inherit; color: var(--vscode-button-secondaryForeground); background: var(--vscode-button-secondaryBackground); border: none; border-radius: 2px; padding: 3px 10px; cursor: pointer; }
-button:hover:not([disabled]) { background: var(--vscode-button-secondaryHoverBackground); }
-button.primary { color: var(--vscode-button-foreground); background: var(--vscode-button-background); }
-button.primary:hover:not([disabled]) { background: var(--vscode-button-hoverBackground); }
-button[disabled] { opacity: .5; cursor: default; }
-.empty { padding: 24px 0; opacity: .8; }
+.code { font-family: var(--vscode-editor-font-family); font-size: var(--vscode-editor-font-size); line-height: 1.5; }
+.line { display: grid; grid-template-columns: 3.2em 3.2em 1.4em 1fr; white-space: pre; }
+.line .no { text-align: right; padding-right: 8px; color: var(--vscode-editorLineNumber-foreground); user-select: none; }
+.line .sign { user-select: none; opacity: .7; }
+.line .txt { overflow: hidden; padding-right: 12px; }
+.line.del { background: var(--vscode-diffEditor-removedLineBackground, rgba(255,0,0,.15)); }
+.line.add { background: var(--vscode-diffEditor-insertedLineBackground, rgba(0,255,0,.12)); }
+.line.del .sign, .line.del .no { color: var(--vscode-gitDecoration-deletedResourceForeground); }
+.line.add .sign, .line.add .no { color: var(--vscode-gitDecoration-addedResourceForeground); }
+.gap, .more { padding: 2px 0 2px 7.8em; color: var(--vscode-descriptionForeground); background: var(--vscode-editorGutter-background, transparent); font-style: italic; user-select: none; }
+.more a { color: var(--vscode-textLink-foreground); cursor: pointer; font-style: normal; }
+.hunk { position: relative; scroll-margin: 96px; }
+.hunk.current::before { content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--vscode-focusBorder); z-index: 1; }
+.end { display: flex; justify-content: flex-end; gap: 6px; padding: 4px 12px 6px; }
+button { font-family: inherit; font-size: inherit; cursor: pointer; border: 1px solid transparent; }
+button[disabled] { opacity: .45; cursor: default; }
+.pill { border-radius: var(--pill-radius); padding: 2px 9px; font-size: .92em; display: inline-flex; gap: 6px; align-items: center; }
+.pill .k { opacity: .65; font-size: .9em; }
+.pill.undo { color: var(--vscode-foreground); background: var(--vscode-editorWidget-background, #1f2933); border-color: var(--vscode-widget-border, var(--vscode-panel-border)); }
+.pill.undo:hover:not([disabled]) { background: var(--vscode-toolbar-hoverBackground); }
+.pill.keep { color: #0b1f12; background: #5fb97a; font-weight: 600; }
+.pill.keep:hover:not([disabled]) { background: #74c98d; }
+body.vscode-light .pill.keep { color: #fff; background: #2e7d32; }
+body.vscode-light .pill.keep:hover:not([disabled]) { background: #388e3c; }
+.ghost { color: var(--vscode-foreground); background: transparent; border-radius: var(--pill-radius); padding: 2px 8px; }
+.ghost:hover:not([disabled]) { background: var(--vscode-toolbar-hoverBackground); }
+.note { padding: 10px 14px; color: var(--vscode-descriptionForeground); }
+.empty { padding: 48px 16px; text-align: center; opacity: .8; font-size: 1.1em; }
+.bar { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); z-index: 5; display: flex; align-items: center; gap: 6px; padding: 5px 8px; border-radius: 9px; background: var(--vscode-editorWidget-background, #1f2933); border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border)); box-shadow: 0 4px 16px rgba(0,0,0,.35); }
+.bar .pos { min-width: 3.6em; text-align: center; font-variant-numeric: tabular-nums; }
+.bar .sep { width: 1px; align-self: stretch; background: var(--vscode-panel-border); margin: 0 4px; }
+.bar .nav { padding: 2px 7px; }
 `;
 
 const SCRIPT = `
 const vscode = acquireVsCodeApi();
+const state = vscode.getState() || { current: 0 };
+const hunks = () => [...document.querySelectorAll('.hunk')];
+function setCurrent(i, scroll) {
+  const all = hunks();
+  if (all.length === 0) { state.current = 0; updatePos(); return; }
+  state.current = Math.max(0, Math.min(i, all.length - 1));
+  all.forEach((h, k) => h.classList.toggle('current', k === state.current));
+  if (scroll) all[state.current].scrollIntoView({ block: 'center', behavior: 'smooth' });
+  vscode.setState(state);
+  updatePos();
+}
+function updatePos() {
+  const pos = document.querySelector('.bar .pos');
+  const n = hunks().length;
+  if (pos) pos.textContent = n ? (state.current + 1) + '/' + n : '0/0';
+}
+function send(el) {
+  const d = el.dataset;
+  vscode.postMessage({ type: d.action, folderKey: d.folder, relPath: d.path, hunkId: d.hunk });
+}
+function act(type) {
+  const h = hunks()[state.current];
+  const btn = h && h.querySelector('[data-action="' + type + '"]');
+  if (btn && !btn.disabled) send(btn);
+}
 document.addEventListener('click', (e) => {
+  const hunk = e.target.closest('.hunk');
+  if (hunk) setCurrent(hunks().indexOf(hunk), false);
   const el = e.target.closest('[data-action]');
   if (!el || el.disabled) return;
-  vscode.postMessage({ type: el.dataset.action, folderKey: el.dataset.folder, relPath: el.dataset.path });
+  const a = el.dataset.action;
+  if (a === 'next') return setCurrent(state.current + 1, true);
+  if (a === 'prev') return setCurrent(state.current - 1, true);
+  send(el);
 });
+document.addEventListener('keydown', (e) => {
+  const k = e.key.toLowerCase();
+  if (e.ctrlKey && e.altKey && !e.shiftKey && k === 'y') { e.preventDefault(); act('keepHunk'); }
+  else if (e.ctrlKey && e.altKey && !e.shiftKey && k === 'n') { e.preventDefault(); act('undoHunk'); }
+  else if (e.altKey && !e.ctrlKey && e.key === 'F5') { e.preventDefault(); setCurrent(state.current + (e.shiftKey ? -1 : 1), true); }
+});
+window.addEventListener('message', (e) => {
+  const m = e.data;
+  if (!m || m.type !== 'render') return;
+  document.getElementById('top').innerHTML = m.top;
+  document.getElementById('files').innerHTML = m.files;
+  document.getElementById('bar').innerHTML = m.bar;
+  document.getElementById('bar').hidden = !m.bar;
+  setCurrent(state.current, true);
+});
+setCurrent(state.current, false);
 `;
 
-function renderRow(r: OverviewRow, disabled: boolean): string {
+function lineHtml(r: DiffRow): string {
+  switch (r.kind) {
+    case 'ctx':
+      return `<div class="line ctx"><span class="no">${r.oldNo}</span><span class="no">${r.newNo}</span><span class="sign"> </span><span class="txt">${esc(r.text)}</span></div>`;
+    case 'del':
+      return `<div class="line del"><span class="no">${r.oldNo}</span><span class="no"></span><span class="sign">−</span><span class="txt">${esc(r.text)}</span></div>`;
+    case 'add':
+      return `<div class="line add"><span class="no"></span><span class="no">${r.newNo}</span><span class="sign">+</span><span class="txt">${esc(r.text)}</span></div>`;
+    case 'gap':
+      return `<div class="gap">⋯ ${plural(r.count, 'unchanged line')}</div>`;
+    case 'more':
+      return `<div class="more">⋯ ${plural(r.count, 'more changed line')} — <a data-action="open" DATA>open in editor</a></div>`;
+    case 'end':
+      return '';
+  }
+}
+
+const pill = (cls: string, action: string, label: string, key: string, data: string, dis: string, title: string) =>
+  `<button class="pill ${cls}" data-action="${action}" ${data} title="${esc(title)}"${dis}>${esc(label)}${key ? `<span class="k">${esc(key)}</span>` : ''}</button>`;
+
+function renderFile(r: OverviewRow, disabled: boolean, keys: OverviewKeys): string {
   const data = `data-folder="${esc(r.folderKey)}" data-path="${esc(r.relPath)}"`;
   const dis = disabled ? ' disabled' : '';
   let counts = '';
@@ -90,16 +202,45 @@ function renderRow(r: OverviewRow, disabled: boolean): string {
     if (r.added > 0) counts += `<span class="plus">+${r.added}</span> `;
     if (r.removed > 0) counts += `<span class="minus">−${r.removed}</span>`;
   }
-  return (
-    `<div class="row"><span class="badge ${r.status}" title="${r.status}">${BADGE[r.status]}</span>` +
-    `<span class="path" data-action="open" ${data} title="${esc(r.relPath)}">${esc(r.relPath)}</span>` +
+  const isDeleted = r.status === 'deleted';
+  const head =
+    `<div class="fhead"><span class="badge ${r.status}" title="${r.status}">${BADGE[r.status]}</span>` +
+    `<span class="path" data-action="open" ${data} title="Open in editor: ${esc(r.relPath)}">${esc(r.relPath)}</span>` +
     `<span class="counts">${counts.trim()}</span>` +
-    `<button data-action="accept" ${data}${dis}>Accept</button>` +
-    `<button data-action="reject" ${data}${dis}>Reject</button></div>`
-  );
+    `<button class="ghost" data-action="open" ${data}>Open in Editor</button>` +
+    `<button class="ghost" data-action="reject" ${data}${dis}>${isDeleted ? 'Restore File' : 'Undo File'}</button>` +
+    `<button class="pill keep" data-action="accept" ${data}${dis}>${isDeleted ? 'Delete File' : 'Keep File'}</button></div>`;
+  let body = '';
+  if (r.isBinary) body = '<div class="note">Binary file — use the file buttons above.</div>';
+  else if (r.diff.length === 0) body = '<div class="note">No preview available — open it in the editor.</div>';
+  else {
+    let chunk = '';
+    for (const row of r.diff) {
+      if (row.kind === 'end') {
+        const hdata = `${data} data-hunk="${esc(row.hunkId)}"`;
+        body +=
+          `<div class="hunk">${chunk}<div class="end">` +
+          pill('undo', 'undoHunk', 'Undo', keys.undo, hdata, dis, 'Reject this change') +
+          pill('keep', 'keepHunk', 'Keep', keys.keep, hdata, dis, 'Accept this change') +
+          '</div></div>';
+        chunk = '';
+      } else if (row.kind === 'gap') {
+        body += chunk + lineHtml(row);
+        chunk = '';
+      } else if (row.kind === 'more') {
+        chunk += lineHtml(row).replace('DATA', data);
+      } else {
+        // Context and changed lines join the next change's block (flushed at its `end`, or at the file end).
+        chunk += lineHtml(row);
+      }
+    }
+    body += chunk;
+  }
+  return `<section class="file">${head}<div class="code">${body}</div></section>`;
 }
 
-export function renderOverviewHtml(model: OverviewModel, nonce: string, cspSource: string): string {
+/** The parts of the page that change on every store update. */
+export function renderOverviewParts(model: OverviewModel, keys: OverviewKeys = NO_KEYS): { top: string; files: string; bar: string } {
   const dis = model.running ? ' disabled' : '';
   const title = model.running
     ? 'Claude editing…'
@@ -108,24 +249,38 @@ export function renderOverviewHtml(model: OverviewModel, nonce: string, cspSourc
       : `Claude Review — ${plural(model.fileCount, 'file')}, ${plural(model.changeCount, 'change')}`;
   const actions =
     model.fileCount > 0
-      ? `<button class="primary" data-action="acceptAll"${dis}>Accept All</button><button data-action="rejectAll"${dis}>Reject All</button>`
+      ? `<button class="ghost" data-action="rejectAll"${dis}>Undo All</button><button class="pill keep" data-action="acceptAll"${dis}>Keep All</button>`
       : '';
+  const top = `<h1>${esc(title)}</h1>${actions}`;
   const showFolders = model.groups.length > 1;
-  const body =
+  const files =
     model.fileCount === 0
       ? '<div class="empty">All changes reviewed.</div>'
       : model.groups
           .map(
             (g) =>
               (showFolders ? `<div class="folder">${esc(g.folderName)}</div>` : '') +
-              g.rows.map((r) => renderRow(r, model.running)).join(''),
+              g.rows.map((r) => renderFile(r, model.running, keys)).join(''),
           )
           .join('');
+  const k = (s: string) => (s ? ` title="${esc(s)}"` : '');
+  const bar =
+    model.changeCount === 0
+      ? ''
+      : `<button class="ghost nav" data-action="prev"${k(keys.prev)}>⌃</button><span class="pos"></span>` +
+        `<button class="ghost nav" data-action="next"${k(keys.next)}>⌄</button><span class="sep"></span>` +
+        `<button class="ghost" data-action="rejectAll"${dis}>Undo All</button>` +
+        `<button class="pill keep" data-action="acceptAll"${dis}>Keep All</button>`;
+  return { top, files, bar };
+}
+
+export function renderOverviewHtml(model: OverviewModel, nonce: string, cspSource: string, keys: OverviewKeys = NO_KEYS): string {
+  const { top, files, bar } = renderOverviewParts(model, keys);
   return `<!DOCTYPE html>
 <html lang="en"><head><meta charset="UTF-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${cspSource} 'nonce-${nonce}'; script-src 'nonce-${nonce}';">
 <title>Claude Review</title>
 <style nonce="${nonce}">${STYLE}</style></head>
-<body><header><h1>${esc(title)}</h1>${actions}</header>${body}
+<body><header class="top" id="top">${top}</header><main id="files">${files}</main><div class="bar" id="bar"${bar ? '' : ' hidden'}>${bar}</div>
 <script nonce="${nonce}">${SCRIPT}</script></body></html>`;
 }

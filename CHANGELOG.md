@@ -2,10 +2,12 @@
 
 ## Unreleased
 
-- Cursor-style per-change controls: `Undo` / `Keep` pills at the end of each change (showing the shortcuts) and a
-  `Claude change i/N` bar with real Undo / Keep buttons under it (`claudeReview.controls`: `pills`, default, or
-  `codelens`). Pill colors are themable. Title-bar Previous / Next Change, Undo All, Keep All, and a `Claude i/N`
-  status item.
+- The `Claude Review` tab is now a full review page: every change as a red / green diff with real Undo / Keep
+  buttons, per-file Open in Editor / Undo File / Keep File, and a floating bar with previous / next, `i/N`,
+  Undo All and Keep All. Keyboard: `Ctrl+Alt+Y` / `Ctrl+Alt+N` / `Alt+F5` inside the page.
+- In the inline diff editor: `Undo` / `Keep` pills showing the shortcuts (`claudeReview.controls`: `pills`,
+  default, `pillsAndBar` or `codelens`; pill colors themable), title-bar Previous / Next Change, Undo All,
+  Keep All, and a `Claude i/N` status item.
 - After Accept / Reject the review jumps to the next change, then the next file, then "All changes reviewed.".
 - Changes made through the `Bash` tool are now tracked via a private shadow-git snapshot taken before the first `Bash` call of a turn (`claudeReview.trackBash`, default on). Existing installs pick up the new `PreToolUse` matcher on activation, or by running Enable again.
 

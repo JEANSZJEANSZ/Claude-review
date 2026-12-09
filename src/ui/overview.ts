@@ -1,7 +1,7 @@
 import * as crypto from 'node:crypto';
 import * as vscode from 'vscode';
 import type { StoreSet } from './stores';
-import { buildOverviewModel, renderOverviewHtml } from './overviewModel';
+import { buildOverviewModel, renderOverviewHtml, renderOverviewParts, type OverviewKeys } from './overviewModel';
 
 const CLOSE_DELAY_MS = 1500;
 
@@ -12,21 +12,33 @@ const COMMANDS = new Map<string, string>([
   ['rejectAll', 'claudeReview.rejectAll'],
 ]);
 
-/** The `Claude Review` editor tab: a live list of pending files. A view over the stores, no state of its own. */
+const HUNK_COMMANDS = new Map<string, string>([
+  ['keepHunk', 'claudeReview.acceptHunk'],
+  ['undoHunk', 'claudeReview.rejectHunk'],
+]);
+
+/**
+ * The `Claude Review` editor tab: every pending change as a diff with Undo / Keep buttons, file actions and a
+ * floating Undo All / Keep All bar. A view over the stores, no state of its own.
+ */
 export class OverviewPanel implements vscode.Disposable {
   private panel: vscode.WebviewPanel | undefined;
   private closeTimer: NodeJS.Timeout | undefined;
   private lastHtml = '';
+  private fullHtml: string | undefined;
   private hadFiles = false;
   private readonly sub: vscode.Disposable;
 
-  constructor(private readonly set: StoreSet) {
+  constructor(
+    private readonly set: StoreSet,
+    private readonly keys?: OverviewKeys,
+  ) {
     this.sub = set.onDidChange(() => this.refresh());
   }
 
   /** Current HTML of the open tab (test hook); undefined when closed. */
   get html(): string | undefined {
-    return this.panel?.webview.html;
+    return this.panel ? this.fullHtml : undefined;
   }
 
   get isOpen(): boolean {
@@ -45,10 +57,11 @@ export class OverviewPanel implements vscode.Disposable {
         'claudeReview.overview',
         'Claude Review',
         { viewColumn: background ? vscode.ViewColumn.Beside : vscode.ViewColumn.Active, preserveFocus: background },
-        { enableScripts: true },
+        { enableScripts: true, retainContextWhenHidden: true },
       );
       this.panel = panel;
       this.lastHtml = '';
+      this.fullHtml = undefined;
       this.hadFiles = false;
       panel.webview.onDidReceiveMessage((m) => this.handle(m));
       panel.onDidDispose(() => {
@@ -61,8 +74,14 @@ export class OverviewPanel implements vscode.Disposable {
 
   /** Handle a webview message (also the test entry point). */
   handle(msg: unknown): void {
-    const m = msg as { type?: unknown; folderKey?: unknown; relPath?: unknown } | undefined;
+    const m = msg as { type?: unknown; folderKey?: unknown; relPath?: unknown; hunkId?: unknown } | undefined;
     if (!m || typeof m.type !== 'string') return;
+    const hunkCommand = HUNK_COMMANDS.get(m.type);
+    if (hunkCommand) {
+      if (typeof m.folderKey !== 'string' || typeof m.relPath !== 'string' || typeof m.hunkId !== 'string') return;
+      void vscode.commands.executeCommand(hunkCommand, m.relPath, m.hunkId, m.folderKey);
+      return;
+    }
     const command = m.type === 'open' ? 'claudeReview.openFile' : COMMANDS.get(m.type);
     if (!command) return;
     if (m.type === 'acceptAll' || m.type === 'rejectAll') {
@@ -95,15 +114,22 @@ export class OverviewPanel implements vscode.Disposable {
     if (!panel) return;
     const model = buildOverviewModel(
       this.set.running,
-      this.set.pending().map((p) => ({ folderKey: p.folder.uri.toString(), folderName: p.folder.name, file: p.file })),
+      this.set.pending().map((p) => ({
+        folderKey: p.folder.uri.toString(),
+        folderName: p.folder.name,
+        file: p.file,
+        baseText: p.store.baselineText(p.file.relPath),
+      })),
     );
-    // Nonce is fixed per panel render; skip identical re-renders so the scroll position survives.
-    const nonce = crypto.randomBytes(16).toString('base64');
-    const html = renderOverviewHtml(model, nonce, panel.webview.cspSource);
-    const key = html.replaceAll(nonce, '');
+    const parts = renderOverviewParts(model, this.keys);
+    const key = JSON.stringify(parts);
     if (key !== this.lastHtml) {
+      const nonce = crypto.randomBytes(16).toString('base64');
+      this.fullHtml = renderOverviewHtml(model, nonce, panel.webview.cspSource, this.keys);
+      // First render sets the page; later ones patch it in place so scroll and the current change survive.
+      if (!this.lastHtml) panel.webview.html = this.fullHtml;
+      else void panel.webview.postMessage({ type: 'render', ...parts });
       this.lastHtml = key;
-      panel.webview.html = html;
     }
     if (model.fileCount > 0) {
       this.hadFiles = true;

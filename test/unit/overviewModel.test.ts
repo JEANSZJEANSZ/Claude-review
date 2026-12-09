@@ -43,12 +43,45 @@ describe('overview model', () => {
     expect(html).toContain('other');
   });
 
-  it('running disables buttons', () => {
-    const html = renderOverviewHtml(buildOverviewModel(true, [entry(file('a.ts'))]), 'n', 'c');
+  it('running disables every accept/reject button; viewing stays enabled', () => {
+    const f = file('a.ts', { hunks: [hunk('h1', ['x\n'], ['y\n'])] });
+    const html = renderOverviewHtml(buildOverviewModel(true, [{ ...entry(f), baseText: 'x\n' }]), 'n', 'c');
     expect(html).toContain('Claude editing…');
     const buttons = html.match(/<button[^>]*>/g) ?? [];
-    expect(buttons.length).toBeGreaterThan(0);
-    for (const b of buttons) expect(b).toContain('disabled');
+    const acting = buttons.filter((b) => /data-action="(accept|reject|acceptAll|rejectAll|keepHunk|undoHunk)"/.test(b));
+    expect(acting.length).toBeGreaterThan(4);
+    for (const b of acting) expect(b).toContain('disabled');
+    for (const b of buttons.filter((x) => /data-action="(open|next|prev)"/.test(x))) expect(b).not.toContain('disabled');
+  });
+
+  it('renders each change as a diff with Undo / Keep pills carrying the hunk id and key hints', () => {
+    const base = 'one\ntwo\nthree\n';
+    const f = file('a.ts', { hunks: [{ id: 'h-2', baseStart: 1, baseLines: ['two\n'], curStart: 1, curLines: ['<TWO>\n'] }] });
+    const keys = { keep: 'Ctrl+Alt+Y', undo: 'Ctrl+Alt+N', next: 'Alt+F5', prev: 'Shift+Alt+F5' };
+    const html = renderOverviewHtml(buildOverviewModel(false, [{ ...entry(f), baseText: base }]), 'n', 'c', keys);
+    expect(html).toContain('class="line del"');
+    expect(html).toContain('class="line add"');
+    expect(html).toContain('&lt;TWO&gt;');
+    expect(html).not.toContain('<TWO>');
+    expect(html).toMatch(/data-action="undoHunk"[^>]*data-hunk="h-2"/);
+    expect(html).toMatch(/data-action="keepHunk"[^>]*data-hunk="h-2"/);
+    expect(html).toContain('<span class="k">Ctrl+Alt+Y</span>');
+    expect(html).toContain('<span class="k">Ctrl+Alt+N</span>');
+    expect((html.match(/class="hunk"/g) ?? []).length).toBe(1);
+  });
+
+  it('code text containing DATA is left alone', () => {
+    const f = file('a.ts', { hunks: [hunk('h', ['x\n'], ['DATA\n'])] });
+    const html = renderOverviewHtml(buildOverviewModel(false, [{ ...entry(f), baseText: 'x\n' }]), 'n', 'c');
+    expect(html).toContain('<span class="txt">DATA</span>');
+  });
+
+  it('deleted file offers Restore / Delete and shows the removed lines', () => {
+    const f = file('old.txt', { status: 'deleted', hunks: [] });
+    const html = renderOverviewHtml(buildOverviewModel(false, [{ ...entry(f), baseText: 'a\nb\n' }]), 'n', 'c');
+    expect(html).toContain('Restore File');
+    expect(html).toContain('Delete File');
+    expect((html.match(/class="line del"/g) ?? []).length).toBe(2);
   });
 
   it('empty model renders All changes reviewed.', () => {

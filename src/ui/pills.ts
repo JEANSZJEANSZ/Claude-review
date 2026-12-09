@@ -37,7 +37,7 @@ const PILL_CSS = 'none; border-radius: 4px; padding: 0 6px; font-size: 90%;';
 /**
  * Cursor-style per-change controls in the review editor.
  * - Pills: `Undo <key>` / `Keep <key>` drawn at the end of each change (decorations; visual only, they show the keys).
- * - Click bar: a comment thread under each change whose title bar has real `Undo` / `Keep` buttons.
+ * - Click bar (opt-in, `pillsAndBar`): a comment thread under each change whose title bar has real Undo / Keep buttons.
  */
 export class KeepUndoControls implements vscode.Disposable {
   private readonly type: vscode.TextEditorDecorationType;
@@ -117,7 +117,7 @@ export class KeepUndoControls implements vscode.Disposable {
     if (doc.uri.scheme !== 'file') return undefined;
     const ref = this.set.find(doc.uri);
     if (!ref || ref.store.running || ref.file.isBinary || ref.file.status === 'deleted' || ref.file.hunks.length === 0) return undefined;
-    return controlsMode(doc) === 'pills' ? ref : undefined;
+    return controlsMode(doc) === 'codelens' ? undefined : ref;
   }
 
   private sync(): void {
@@ -144,7 +144,7 @@ export class KeepUndoControls implements vscode.Disposable {
       });
       editor.setDecorations(this.type, opts);
       this.pills.set(uriKey, lines.map((line) => ({ line, undo, keep })));
-      if (seen.has(uriKey)) continue; // same document in two editors: one set of threads
+      if (controlsMode(doc) !== 'pillsAndBar' || seen.has(uriKey)) continue; // bars are opt-in; one set per document
       seen.add(uriKey);
       ref.file.hunks.forEach((h, i) => {
         const key = `${uriKey}|${h.id}`;

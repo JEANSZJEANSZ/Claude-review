@@ -14,6 +14,7 @@ import { OverviewPanel, watchStop } from './ui/overview';
 import { Lifecycle } from './ui/lifecycle';
 import { KeepUndoControls } from './ui/pills';
 import { PositionStatus } from './ui/position';
+import { keyFor } from './ui/keyLabel';
 import { ReviewStatusBar } from './ui/statusBar';
 import { StoreSet } from './ui/stores';
 import { ReviewTreeProvider } from './ui/tree';
@@ -93,7 +94,13 @@ export function activate(ctx: vscode.ExtensionContext) {
     const bindings = (ctx.extension.packageJSON?.contributes?.keybindings ?? []) as { command: string; key: string; mac?: string }[];
     const controls = new KeepUndoControls(stores, bindings);
     const position = new PositionStatus(stores, hunkView);
-    const overview = new OverviewPanel(stores);
+    const mac = process.platform === 'darwin';
+    const overview = new OverviewPanel(stores, {
+      keep: keyFor(bindings, 'claudeReview.acceptHunk', mac),
+      undo: keyFor(bindings, 'claudeReview.rejectHunk', mac),
+      next: keyFor(bindings, 'claudeReview.nextHunk', mac),
+      prev: keyFor(bindings, 'claudeReview.prevHunk', mac),
+    });
     const lifecycle = new Lifecycle(stores, statusBar);
     ctx.subscriptions.push(
       stores,

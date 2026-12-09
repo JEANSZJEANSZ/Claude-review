@@ -349,11 +349,13 @@
           "type": "string",
           "enum": [
             "pills",
+            "pillsAndBar",
             "codelens"
           ],
           "default": "pills",
           "enumDescriptions": [
-            "Undo / Keep pills at the end of each change (they show the shortcuts) and a bar with real Undo / Keep buttons under it.",
+            "Undo / Keep pills at the end of each change, showing the shortcuts (click in the review tab or use the keys).",
+            "Pills plus a thin bar with real Undo / Keep buttons under each change.",
             "Accept / Reject CodeLens lines below each change."
           ],
           "description": "How per-change Keep / Undo controls are shown in the review editor."
