@@ -28,6 +28,9 @@ export class OverviewPanel implements vscode.Disposable {
   private panel: vscode.WebviewPanel | undefined;
   private closeTimer: NodeJS.Timeout | undefined;
   private lastHtml = '';
+  /** Parts key of the HTML the page was loaded from, and the latest parts (resent when a reloaded page is behind). */
+  private loadedHtml = '';
+  private lastParts: ReturnType<typeof renderOverviewParts> | undefined;
   private fullHtml: string | undefined;
   private nonce = '';
   private hadFiles = false;
@@ -78,6 +81,8 @@ export class OverviewPanel implements vscode.Disposable {
       );
       this.panel = panel;
       this.lastHtml = '';
+      this.loadedHtml = '';
+      this.lastParts = undefined;
       this.fullHtml = undefined;
       this.lastProbe = undefined;
       this.hadFiles = false;
@@ -100,6 +105,11 @@ export class OverviewPanel implements vscode.Disposable {
       const changed = JSON.stringify(probe) !== JSON.stringify(this.lastProbe);
       this.lastProbe = probe;
       if (changed) this.log(`review tab: first token class "${probe.cls}" painted ${probe.color || '(none)'}; ${probe.rules} color rules`);
+      return;
+    }
+    if (m.type === 'ready') {
+      // The page (re)loaded from its first HTML, e.g. after "Reload Webviews": bring it up to date.
+      if (this.panel && this.lastParts && this.lastHtml !== this.loadedHtml) void this.panel.webview.postMessage({ type: 'render', ...this.lastParts });
       return;
     }
     const hunkCommand = HUNK_COMMANDS.get(m.type);
@@ -214,12 +224,14 @@ export class OverviewPanel implements vscode.Disposable {
     const parts = renderOverviewParts(model, this.keys, css);
     const key = JSON.stringify(parts);
     if (key === this.lastHtml) return;
-    // One nonce per page load: patches reuse it for the highlight <style> they insert.
     if (!this.lastHtml) this.nonce = crypto.randomBytes(16).toString('base64');
     this.fullHtml = renderOverviewHtml(model, this.nonce, panel.webview.cspSource, this.keys, css);
+    this.lastParts = parts;
     // First render sets the page; later ones patch it in place so scroll and the current change survive.
-    if (!this.lastHtml) panel.webview.html = this.fullHtml;
-    else void panel.webview.postMessage({ type: 'render', nonce: this.nonce, ...parts });
+    if (!this.lastHtml) {
+      panel.webview.html = this.fullHtml;
+      this.loadedHtml = key;
+    } else void panel.webview.postMessage({ type: 'render', ...parts });
     this.lastHtml = key;
   }
 

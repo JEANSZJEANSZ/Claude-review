@@ -124,10 +124,18 @@ const SCRIPT = `
 const vscode = acquireVsCodeApi();
 const state = vscode.getState() || { current: 0 };
 const hunks = () => [...document.querySelectorAll('.hunk')];
+/** A change's identity across updates: file and content (hunk ids also carry line numbers, which shift). */
+function keyOf(h) {
+  const b = h && h.querySelector('[data-hunk]');
+  return b ? JSON.stringify([b.dataset.folder, b.dataset.path, b.dataset.hunk.split(':').pop()]) : '';
+}
+/** Set when this page sent an action; the next update then scrolls to the change that is current after it. */
+let acted = false;
 function setCurrent(i, scroll) {
   const all = hunks();
-  if (all.length === 0) { state.current = 0; updatePos(); return; }
+  if (all.length === 0) { state.current = 0; state.key = ''; updatePos(); return; }
   state.current = Math.max(0, Math.min(i, all.length - 1));
+  state.key = keyOf(all[state.current]);
   all.forEach((h, k) => h.classList.toggle('current', k === state.current));
   if (scroll) all[state.current].scrollIntoView({ block: 'center', behavior: 'smooth' });
   vscode.setState(state);
@@ -138,8 +146,14 @@ function updatePos() {
   const n = hunks().length;
   if (pos) pos.textContent = n ? (state.current + 1) + '/' + n : '0/0';
 }
+/** Index of the current change: found by its key, else (it was resolved) whatever now sits at its index. */
+function currentIndex() {
+  const at = state.key ? hunks().findIndex((h) => keyOf(h) === state.key) : -1;
+  return at >= 0 ? at : state.current;
+}
 function send(el) {
   const d = el.dataset;
+  if (d.action !== 'open') acted = true;
   vscode.postMessage({ type: d.action, folderKey: d.folder, relPath: d.path, hunkId: d.hunk });
 }
 function act(type) {
@@ -177,7 +191,9 @@ window.addEventListener('message', (e) => {
   document.getElementById('bar').innerHTML = m.bar;
   document.getElementById('bar').hidden = !m.bar;
   measureTop();
-  setCurrent(state.current, true);
+  // Keep the same change current; scroll only after an action from this page, never on Claude's or other updates.
+  setCurrent(currentIndex(), acted);
+  acted = false;
   probe();
 });
 /** Tell the host what color the first highlighted token is actually painted (diagnostics and tests). */
@@ -191,8 +207,10 @@ function measureTop() {
 }
 window.addEventListener('resize', measureTop);
 measureTop();
-setCurrent(state.current, false);
+setCurrent(currentIndex(), false);
 probe();
+// After a reload (the page is rebuilt from its first HTML) the host answers with the current content.
+vscode.postMessage({ type: 'ready' });
 `;
 
 function lineHtml(r: DiffRow, hl?: OverviewRow['hl']): string {
@@ -243,8 +261,8 @@ function renderFile(r: OverviewRow, disabled: boolean, keys: OverviewKeys): stri
         const hdata = `${data} data-hunk="${esc(row.hunkId)}"`;
         body +=
           `<div class="hunk">${chunk}<div class="end">` +
-          pill('undo', 'undoHunk', 'Undo', keys.undo, hdata, dis, 'Reject this change') +
-          pill('keep', 'keepHunk', 'Keep', keys.keep, hdata, dis, 'Accept this change') +
+          pill('undo', 'undoHunk', isDeleted ? 'Restore' : 'Undo', keys.undo, hdata, dis, isDeleted ? 'Restore this file' : 'Reject this change') +
+          pill('keep', 'keepHunk', isDeleted ? 'Delete' : 'Keep', keys.keep, hdata, dis, isDeleted ? 'Accept the deletion' : 'Accept this change') +
           '</div></div>';
         chunk = '';
       } else if (row.kind === 'gap') {

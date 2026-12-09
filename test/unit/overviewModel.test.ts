@@ -84,6 +84,21 @@ describe('overview model', () => {
     expect((html.match(/class="line del"/g) ?? []).length).toBe(2);
   });
 
+  it("a deleted file's change pills read Restore / Delete, like its file buttons", () => {
+    const f = file('old.txt', { status: 'deleted', hunks: [hunk('h', ['a\n', 'b\n'], [])] });
+    const html = renderOverviewHtml(buildOverviewModel(false, [{ ...entry(f), baseText: 'a\nb\n' }]), 'n', 'c');
+    expect(html).toMatch(/data-action="undoHunk"[^>]*>Restore</);
+    expect(html).toMatch(/data-action="keepHunk"[^>]*>Delete</);
+    expect(html).not.toMatch(/>Undo<|>Keep</);
+  });
+
+  it('page script follows the current change by key and scrolls only after its own actions', () => {
+    const html = renderOverviewHtml(buildOverviewModel(false, []), 'n', 'c');
+    expect(html).toContain('setCurrent(currentIndex(), acted)');
+    expect(html).not.toContain('setCurrent(state.current, true)');
+    expect(html).toContain("vscode.postMessage({ type: 'ready' })");
+  });
+
   it('empty model renders All changes reviewed.', () => {
     const html = renderOverviewHtml(buildOverviewModel(false, []), 'n', 'c');
     expect(html).toContain('All changes reviewed.');
