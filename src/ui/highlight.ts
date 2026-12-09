@@ -164,7 +164,8 @@ export class PageHighlighter {
       this.core = createHighlighterCore({
         themes: [custom ?? bundledThemes[fallback]],
         langs: [],
-        engine: createJavaScriptRegexEngine({ forgiving: true }),
+        // ES2018 regexes (`u` flag, no `v`): Cursor's extension host rejects the `v` flag ("Invalid flags: dgv").
+        engine: createJavaScriptRegexEngine({ forgiving: true, target: 'ES2018' }),
       });
     }
     return this.core;
