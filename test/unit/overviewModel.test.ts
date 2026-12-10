@@ -94,9 +94,29 @@ describe('overview model', () => {
 
   it('page script follows the current change by key and scrolls only after its own actions', () => {
     const html = renderOverviewHtml(buildOverviewModel(false, []), 'n', 'c');
-    expect(html).toContain('setCurrent(currentIndex(), acted)');
+    expect(html).toContain('if (after) setCurrent(nextIndex(after), true);');
+    expect(html).toContain('else setCurrent(currentIndex(), false);');
     expect(html).not.toContain('setCurrent(state.current, true)');
     expect(html).toContain("vscode.postMessage({ type: 'ready' })");
+  });
+
+  it('page script moves top to bottom after an action and keeps the Undo / Keep buttons in view', () => {
+    const html = renderOverviewHtml(buildOverviewModel(false, []), 'n', 'c');
+    // An action remembers the changes below its change, or below its file for a file button (binary files too).
+    expect(html).toContain("after = keysAfter(el)");
+    expect(html).toContain("el.closest('.hunk') || el.closest('.file')");
+    // A change taller than the window scrolls its buttons into view instead of its middle.
+    expect(html).toContain("end.scrollIntoView({ block: 'center', behavior: 'smooth' })");
+  });
+
+  it('nav buttons use svg chevrons and navigation wraps around', () => {
+    const f = file('a.ts', { hunks: [hunk('h', ['a\n'], ['b\n'])] });
+    const html = renderOverviewHtml(buildOverviewModel(false, [{ ...entry(f), baseText: 'a\n' }]), 'n', 'c');
+    expect(html).toMatch(/data-action="prev"[^>]*><svg/);
+    expect(html).toMatch(/data-action="next"[^>]*><svg/);
+    expect(html).not.toContain('⌃');
+    expect(html).not.toContain('⌄');
+    expect(html).toContain('(state.current + d + n) % n');
   });
 
   it('empty model renders All changes reviewed.', () => {

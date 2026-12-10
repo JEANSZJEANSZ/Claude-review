@@ -117,7 +117,8 @@ body.vscode-light .pill.keep:hover:not([disabled]) { background: #388e3c; }
 .bar { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); z-index: 5; display: flex; align-items: center; gap: 6px; padding: 5px 8px; border-radius: 9px; background: var(--vscode-editorWidget-background, #1f2933); border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border)); box-shadow: 0 4px 16px rgba(0,0,0,.35); }
 .bar .pos { min-width: 3.6em; text-align: center; font-variant-numeric: tabular-nums; }
 .bar .sep { width: 1px; align-self: stretch; background: var(--vscode-panel-border); margin: 0 4px; }
-.bar .nav { padding: 2px 7px; }
+.bar .nav { padding: 2px 7px; display: inline-flex; align-items: center; justify-content: center; }
+.bar .nav svg { width: 16px; height: 16px; display: block; pointer-events: none; }
 `;
 
 const SCRIPT = `
@@ -129,17 +130,45 @@ function keyOf(h) {
   const b = h && h.querySelector('[data-hunk]');
   return b ? JSON.stringify([b.dataset.folder, b.dataset.path, b.dataset.hunk.split(':').pop()]) : '';
 }
-/** Set when this page sent an action; the next update then scrolls to the change that is current after it. */
-let acted = false;
+/**
+ * Set when this page sent an action: the keys of the changes below the button that was pressed, in page order.
+ * The next update makes the first of them that is still pending current and scrolls to it (top to bottom).
+ */
+let after = null;
+/** Keys of the changes after el's change (or after el's file, for a file button), in page order. */
+function keysAfter(el) {
+  const scope = el.closest('.hunk') || el.closest('.file');
+  if (!scope) return [];
+  return hunks()
+    .filter((h) => !scope.contains(h) && (scope.compareDocumentPosition(h) & Node.DOCUMENT_POSITION_FOLLOWING))
+    .map(keyOf);
+}
+/** Scroll a change into view with its Undo / Keep buttons visible: centered if it fits, else its buttons centered. */
+function reveal(h) {
+  const room = window.innerHeight - document.getElementById('top').offsetHeight - 120;
+  const end = h.querySelector('.end');
+  if (h.offsetHeight <= room || !end) h.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  else end.scrollIntoView({ block: 'center', behavior: 'smooth' });
+}
+function step(d) { const n = hunks().length; if (n) setCurrent((state.current + d + n) % n, true); }
 function setCurrent(i, scroll) {
   const all = hunks();
   if (all.length === 0) { state.current = 0; state.key = ''; updatePos(); return; }
   state.current = Math.max(0, Math.min(i, all.length - 1));
   state.key = keyOf(all[state.current]);
   all.forEach((h, k) => h.classList.toggle('current', k === state.current));
-  if (scroll) all[state.current].scrollIntoView({ block: 'center', behavior: 'smooth' });
+  if (scroll) reveal(all[state.current]);
   vscode.setState(state);
   updatePos();
+}
+/** Index of the first change in after that is still on the page; the first change when none is left below. */
+function nextIndex(keys) {
+  const now = hunks().map(keyOf);
+  for (const k of keys) {
+    const i = now.indexOf(k);
+    if (i >= 0) return i;
+  }
+  return 0;
 }
 function updatePos() {
   const pos = document.querySelector('.bar .pos');
@@ -153,7 +182,7 @@ function currentIndex() {
 }
 function send(el) {
   const d = el.dataset;
-  if (d.action !== 'open') acted = true;
+  if (d.action !== 'open') after = keysAfter(el);
   vscode.postMessage({ type: d.action, folderKey: d.folder, relPath: d.path, hunkId: d.hunk });
 }
 function act(type) {
@@ -167,15 +196,15 @@ document.addEventListener('click', (e) => {
   const el = e.target.closest('[data-action]');
   if (!el || el.disabled) return;
   const a = el.dataset.action;
-  if (a === 'next') return setCurrent(state.current + 1, true);
-  if (a === 'prev') return setCurrent(state.current - 1, true);
+  if (a === 'next') return step(1);
+  if (a === 'prev') return step(-1);
   send(el);
 });
 document.addEventListener('keydown', (e) => {
   const k = e.key.toLowerCase();
   if (e.ctrlKey && e.altKey && !e.shiftKey && k === 'y') { e.preventDefault(); act('keepHunk'); }
   else if (e.ctrlKey && e.altKey && !e.shiftKey && k === 'n') { e.preventDefault(); act('undoHunk'); }
-  else if (e.altKey && !e.ctrlKey && e.key === 'F5') { e.preventDefault(); setCurrent(state.current + (e.shiftKey ? -1 : 1), true); }
+  else if (e.altKey && !e.ctrlKey && e.key === 'F5') { e.preventDefault(); step(e.shiftKey ? -1 : 1); }
 });
 window.addEventListener('message', (e) => {
   const m = e.data;
@@ -191,9 +220,11 @@ window.addEventListener('message', (e) => {
   document.getElementById('bar').innerHTML = m.bar;
   document.getElementById('bar').hidden = !m.bar;
   measureTop();
-  // Keep the same change current; scroll only after an action from this page, never on Claude's or other updates.
-  setCurrent(currentIndex(), acted);
-  acted = false;
+  // After an action from this page, go to the next pending change below it and scroll there. On Claude's or
+  // other updates, keep the same change current and never scroll.
+  if (after) setCurrent(nextIndex(after), true);
+  else setCurrent(currentIndex(), false);
+  after = null;
   probe();
 });
 /** Tell the host what color the first highlighted token is actually painted (diagnostics and tests). */
@@ -312,8 +343,8 @@ export function renderOverviewParts(
   const bar =
     model.changeCount === 0
       ? ''
-      : `<button class="ghost nav" data-action="prev"${k(keys.prev)}>⌃</button><span class="pos"></span>` +
-        `<button class="ghost nav" data-action="next"${k(keys.next)}>⌄</button><span class="sep"></span>` +
+      : `<button class="ghost nav" data-action="prev" aria-label="Previous change"${k(keys.prev)}><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 10l4-4 4 4"/></svg></button><span class="pos"></span>` +
+        `<button class="ghost nav" data-action="next" aria-label="Next change"${k(keys.next)}><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6l4 4 4-4"/></svg></button><span class="sep"></span>` +
         `<button class="ghost" data-action="rejectAll"${dis}>Undo All</button>` +
         `<button class="pill keep" data-action="acceptAll"${dis}>Keep All</button>`;
   return { top, files, bar, css };

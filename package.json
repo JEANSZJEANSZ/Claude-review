@@ -3,7 +3,7 @@
   "displayName": "Claude Review",
   "description": "Cursor-style batch review of Claude Code edits: review, accept or reject every change Claude makes, per hunk, per file or all at once.",
   "icon": "media/icon.png",
-  "version": "0.1.0",
+  "version": "0.1.4",
   "publisher": "local",
   "private": true,
   "license": "UNLICENSED",
@@ -15,6 +15,7 @@
     "onStartupFinished"
   ],
   "scripts": {
+    "vscode:prepublish": "npm run build",
     "build": "node esbuild.mjs",
     "watch": "node esbuild.mjs --watch",
     "test": "vitest run",

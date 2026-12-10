@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.4
+
+- Review tab: after Keep or Undo, the next change below is highlighted, top to bottom. This also applies to
+  Keep File / Undo File, including on binary files, which before jumped back to an unrelated change.
+- Review tab: a change taller than the window now scrolls to its Undo / Keep buttons instead of its middle.
+- Review tab: the previous / next buttons in the bottom bar show arrow icons instead of text characters.
+- Review tab: next on the last change goes back to the first, and previous on the first goes to the last.
+  `Alt+F5` / `Shift+Alt+F5` wrap the same way.
+- `npm run package` now builds the extension first, so a package never contains stale code.
+
 ## 0.1.0
 
 First packaged release.
