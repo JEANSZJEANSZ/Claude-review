@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.2
+
+- Files Claude creates or changes with Bash are now detected when the opened folder holds other git repos (for example a folder with a frontend and a backend repo). Each inner repo is snapshotted on its own and uses its own .gitignore.
+- A snapshot that times out no longer blocks the next ones for 5 minutes.
+
 ## 0.3.1
 
 - Enable can now pick several folders at once. Folders that are not enabled yet are pre-checked.

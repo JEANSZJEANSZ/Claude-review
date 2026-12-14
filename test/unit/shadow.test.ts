@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, promises as fsp, readFileSync, writeFileSync, existsSync, rmSync } from 'node:fs';
 import os from 'node:os';
@@ -5,8 +6,8 @@ import path, { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { captureBaseline } from '../../src/hook/capture';
 import { runHook } from '../../src/hook/hook';
-import { fillBaselinesFromSnapshot, parseCatBatch, snapshot, withSnapshotLock } from '../../src/hook/shadow';
-import { readState } from '../../src/hook/state';
+import { findNestedRepos, fillBaselinesFromSnapshot, parseCatBatch, snapshot, snapshotAll, withSnapshotLock } from '../../src/hook/shadow';
+import { readState, writeState } from '../../src/hook/state';
 import { baselinePath, storageDirFor } from '../../src/shared/paths';
 import type { BaselineRecord } from '../../src/shared/types';
 
@@ -411,5 +412,182 @@ describe('hook integration', () => {
       for (const k of Object.keys(saved)) if (k.toUpperCase() === 'PATH') process.env[k] = saved[k];
     }
     expect(readFileSync(join(storage, 'hook.log'), 'utf8')).toMatch(/git not found/);
+  });
+});
+
+describe('nested git repos under a non-repo folder', () => {
+  const BE = 'demo-backend';
+  const FE = 'demo-frontend';
+  const gitIn = (rel: string, ...args: string[]) =>
+    execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd: join(proj, rel), stdio: 'ignore' });
+  function initRepo(rel: string, files: Record<string, string>): void {
+    mkdirSync(join(proj, rel), { recursive: true });
+    execFileSync('git', ['init', '-q'], { cwd: join(proj, rel) });
+    for (const [f, t] of Object.entries(files)) write(`${rel}/${f}`, t);
+    gitIn(rel, 'add', '-A');
+    gitIn(rel, 'commit', '-q', '-m', 'init');
+  }
+  function setup(): void {
+    write('demo-workspace/readme.txt', 'top');
+    initRepo(`demo-workspace/${BE}`, { '.gitignore': 'bin/\n', 'src/a.cs': 'a0', 'bin/old.dll': 'x' });
+    initRepo(`demo-workspace/${FE}`, { 'src/app.ts': 'f0' });
+  }
+  const NP = 'demo-workspace';
+  const hookEv = (event: string, tool?: string) =>
+    runHook(['--claude-review', event], JSON.stringify(tool ? { tool_name: tool, tool_input: { command: 'x' } } : {}), {
+      ...env,
+      CLAUDE_PROJECT_DIR: join(proj, NP),
+    });
+
+  gitTest('Bash changes inside nested repos get prefixed baselines; ignored files are skipped', async () => {
+    setup();
+    const root = join(proj, NP);
+    const st = storageDirFor(root, env);
+    await hookEv('UserPromptSubmit');
+    await hookEv('PreToolUse', 'Bash');
+    const state = await readState(st);
+    expect(state.snapshot).toMatch(/^[0-9a-f]{40}$/);
+    expect(Object.keys(state.nestedSnapshots ?? {}).sort()).toEqual([BE, FE]);
+    // what a shell command might do
+    write(`${NP}/${BE}/src/a.cs`, 'a1');
+    write(`${NP}/${BE}/src/new.cs`, 'new');
+    write(`${NP}/${BE}/bin/fresh.dll`, 'ignored');
+    write(`${NP}/${FE}/src/app.ts`, 'f1');
+    write(`${NP}/${FE}/dist/out.js`, 'built');
+    write(`${NP}/readme.txt`, 'top2');
+    await hookEv('Stop');
+    const b = (rel: string): BaselineRecord | undefined => {
+      const p = baselinePath(st, rel);
+      return existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) : undefined;
+    };
+    expect(b(`${BE}/src/a.cs`)).toMatchObject({ existed: true, content: 'a0', relPath: `${BE}/src/a.cs` });
+    expect(b(`${BE}/src/new.cs`)).toMatchObject({ existed: false });
+    expect(b(`${BE}/bin/fresh.dll`)).toBeUndefined();
+    expect(b(`${FE}/src/app.ts`)).toMatchObject({ existed: true, content: 'f0' });
+    expect(b('readme.txt')).toMatchObject({ existed: true, content: 'top' });
+    expect(b(BE)).toBeUndefined(); // no gitlink baseline
+    expect((await readState(st)).running).toBe(false);
+    expect((await readState(st)).nestedSnapshots).toBeUndefined();
+  });
+
+  gitTest('the project .git of nested repos is untouched', async () => {
+    setup();
+    const root = join(proj, NP);
+    const head = readFileSync(join(root, BE, '.git', 'HEAD'), 'utf8');
+    await snapshotAll(root, storageDirFor(root, env));
+    expect(existsSync(join(root, BE, '.git', 'index.lock'))).toBe(false);
+    expect(readFileSync(join(root, BE, '.git', 'HEAD'), 'utf8')).toBe(head);
+    expect(execFileSync('git', ['status', '--porcelain'], { cwd: join(root, BE) }).toString()).toBe('');
+  });
+
+  gitTest('outer folder holding a repo with commits no longer fails the snapshot', async () => {
+    write('top.txt', 't0');
+    initRepo('claude-review', { 'a.ts': 'a0' });
+    const logs: string[] = [];
+    const snap = await snapshotAll(proj, storage, { log: (m) => logs.push(m) });
+    expect(snap?.tree).toMatch(/^[0-9a-f]{40}$/);
+    expect(Object.keys(snap!.nested)).toEqual(['claude-review']);
+    expect(logs.join('\n')).not.toMatch(/unpopulated|error|failed/);
+    write('top.txt', 't1');
+    write('claude-review/a.ts', 'a1');
+    expect(await fillBaselinesFromSnapshot(proj, storage, snap!.tree, {}, snap!.nested)).toBe(2);
+    expect(baseline('top.txt')!.content).toBe('t0');
+    expect(baseline('claude-review/a.ts')!.content).toBe('a0');
+  });
+
+  gitTest('a nested repo that cannot be snapshotted does not stop the others or the top level', async () => {
+    setup();
+    const root = join(proj, NP);
+    const st = storageDirFor(root, env);
+    // a file where the first nested repo's shadow dir must go makes its init fail
+    const bad = join(st, 'shadow-nested', `${createHash('sha1').update(BE).digest('hex')}.git`);
+    mkdirSync(path.dirname(bad), { recursive: true });
+    writeFileSync(bad, 'not a dir');
+    const logs: string[] = [];
+    const snap = await snapshotAll(root, st, { log: (m) => logs.push(m) });
+    expect(snap?.tree).toBeDefined();
+    expect(Object.keys(snap!.nested)).toEqual([FE]);
+    expect(logs.join('\n')).toContain(`nested snapshot failed (${BE})`);
+  });
+
+  gitTest('old state.json without nestedSnapshots still reads; new field round-trips', async () => {
+    mkdirSync(storage, { recursive: true });
+    writeFileSync(join(storage, 'state.json'), JSON.stringify({ running: true, updatedAt: 'x', snapshot: 'abc' }));
+    expect(await readState(storage)).toMatchObject({ running: true, snapshot: 'abc' });
+    expect((await readState(storage)).nestedSnapshots).toBeUndefined();
+    await writeState(storage, true, 'abc', undefined, undefined, { 'a/b': 'def' });
+    expect((await readState(storage)).nestedSnapshots).toEqual({ 'a/b': 'def' });
+  });
+
+  gitTest('findNestedRepos skips heavy dirs, does not descend into repos, is depth bounded', async () => {
+    initRepo('one', { 'x.txt': '1' });
+    initRepo('one/inner', { 'y.txt': '1' });
+    mkdirSync(join(proj, 'node_modules', 'pkg', '.git'), { recursive: true });
+    mkdirSync(join(proj, 'a', 'b', 'c', '.git'), { recursive: true });
+    mkdirSync(join(proj, 'a', 'b', 'c', 'd', 'e', '.git'), { recursive: true });
+    mkdirSync(join(proj, 'gitfile'), { recursive: true });
+    write('gitfile/.git', 'gitdir: elsewhere');
+    expect(await findNestedRepos(proj)).toEqual(['a/b/c', 'gitfile', 'one']);
+  });
+
+  gitTest('a top level that cannot be snapshotted still lets nested repos be snapshotted and filled', async () => {
+    setup();
+    for (let i = 0; i < 12; i++) write(`${NP}/loose${i}.txt`, 'x'); // top level over the cap, nested repos under it
+    const root = join(proj, NP);
+    const st = storageDirFor(root, env);
+    const snap = await snapshotAll(root, st, { maxFiles: 8 });
+    expect(snap?.tree).toBeUndefined();
+    expect(Object.keys(snap!.nested).sort()).toEqual([BE, FE]);
+    expect(snap!.repos).toEqual([BE, FE]);
+    write(`${NP}/${BE}/src/a.cs`, 'a1');
+    expect(await fillBaselinesFromSnapshot(root, st, undefined, {}, snap!.nested, snap!.repos)).toBe(1);
+    const p = baselinePath(st, `${BE}/src/a.cs`);
+    expect(JSON.parse(readFileSync(p, 'utf8')).content).toBe('a0');
+  });
+
+  gitTest('snapshot stores the nested repo list in state and Stop reuses it without scanning', async () => {
+    setup();
+    const root = join(proj, NP);
+    const st = storageDirFor(root, env);
+    await hookEv('UserPromptSubmit');
+    await hookEv('PreToolUse', 'Bash');
+    expect((await readState(st)).nestedRepos).toEqual([BE, FE]);
+    initRepo(`${NP}/Added_Later`, { 'z.txt': 'z0' }); // appears after the snapshot
+    write(`${NP}/${BE}/src/a.cs`, 'a1');
+    const spy = vi.spyOn(fsp, 'readdir');
+    try {
+      await hookEv('Stop');
+      expect(spy.mock.calls.some((c) => String(c[0]).startsWith(root))).toBe(false);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(existsSync(baselinePath(st, `${BE}/src/a.cs`))).toBe(true);
+    expect(existsSync(baselinePath(st, 'Added_Later/z.txt'))).toBe(false);
+    expect(existsSync(baselinePath(st, 'Added_Later'))).toBe(false);
+  });
+
+  gitTest('a truncated nested scan is logged', async () => {
+    write('a/x.txt', '1');
+    initRepo('r', { 'f.txt': '1' });
+    const logs: string[] = [];
+    const orig = fsp.readdir;
+    // a deadline already in the past cuts the scan short
+    const snap = await snapshotAll(proj, storage, { snapshotBudgetMs: -1, log: (m) => logs.push(m) });
+    expect(snap).toBeUndefined();
+    expect(logs.join('\n')).toContain('nested scan truncated');
+    expect(fsp.readdir).toBe(orig);
+  });
+
+  gitTest('a git call killed at its timeout leaves no index.lock and the next snapshot works', async () => {
+    for (let i = 0; i < 300; i++) write(`d/f${i}.ts`, `v${i}`);
+    expect(await snapshot(proj, storage)).toBeDefined();
+    const lock = join(storage, 'shadow.git', 'index.lock');
+    for (const budget of [1, 15, 40, 80, 150]) {
+      write('d/f1.ts', `changed${budget}`);
+      await snapshot(proj, storage, { snapshotBudgetMs: budget });
+      expect(existsSync(lock)).toBe(false);
+    }
+    expect(await snapshot(proj, storage)).toBeDefined();
+    expect(existsSync(lock)).toBe(false);
   });
 });
