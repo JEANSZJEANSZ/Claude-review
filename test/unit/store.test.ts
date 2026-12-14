@@ -56,6 +56,43 @@ function file(rel: string) {
 }
 
 describe('ReviewStore', () => {
+  test('a file whose line endings alone changed (LF to CRLF) is not pending', async () => {
+    write(proj, 'eol.txt', 'one\ntwo\n');
+    await capture('eol.txt');
+    write(proj, 'eol.txt', 'one\r\ntwo\r\n');
+    await store.refresh();
+    expect(file('eol.txt')).toBeUndefined();
+  });
+
+  test('LF to CRLF plus one edit: one hunk; Keep resolves, Undo restores the line with CRLF', async () => {
+    write(proj, 'k.txt', 'a\nb\nc\n');
+    await capture('k.txt');
+    write(proj, 'k.txt', 'a\r\nB\r\nc\r\n');
+    await store.refresh();
+    expect(file('k.txt')!.hunks).toHaveLength(1);
+    await store.acceptHunk('k.txt', file('k.txt')!.hunks[0].id);
+    expect(file('k.txt')).toBeUndefined();
+    expect(read(proj, 'k.txt')).toBe('a\r\nB\r\nc\r\n');
+
+    write(proj, 'u.txt', 'a\nb\nc\n');
+    await capture('u.txt');
+    write(proj, 'u.txt', 'a\r\nB\r\nc\r\n');
+    await store.refresh();
+    await store.rejectHunk('u.txt', file('u.txt')!.hunks[0].id);
+    expect(read(proj, 'u.txt')).toBe('a\r\nb\r\nc\r\n');
+    expect(file('u.txt')).toBeUndefined();
+    expect(baselineExists('u.txt')).toBe(false);
+  });
+
+  test('Undo File restores the original line endings', async () => {
+    write(proj, 'f.txt', 'a\nb\n');
+    await capture('f.txt');
+    write(proj, 'f.txt', 'a\r\nB\r\n');
+    await store.refresh();
+    await store.rejectFile('f.txt');
+    expect(read(proj, 'f.txt')).toBe('a\nb\n');
+  });
+
   test('lists added, modified, deleted', async () => {
     write(proj, 'a.txt', 'one\ntwo\n');
     write(proj, 'gone.txt', 'bye\n');

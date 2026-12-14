@@ -8,7 +8,7 @@ import { storageDirFor } from '../../src/shared/paths';
 import { retryTransient } from '../../src/shared/retry';
 
 async function testApi(): Promise<any> {
-  const ext = vscode.extensions.getExtension('local.claude-review')!;
+  const ext = vscode.extensions.getExtension('MarqoChocolate.claude-review')!;
   return (await ext.activate())._test;
 }
 
@@ -327,6 +327,40 @@ suite('review overview tab', () => {
     const opened = allTabs().filter((t) => t.input instanceof vscode.TabInputText && t.input.uri.fsPath === aPath);
     assert.strictEqual(opened.length, 0, 'a.txt must not be reopened as a plain editor');
     assert.strictEqual(vscode.window.tabGroups.activeTabGroup.activeTab?.label, 'Claude Review');
+  });
+
+  test('Keep File on a binary file lands on the next binary file, then on the next change', async () => {
+    const ws = wsDir();
+    const bins = ['bin1.bin', 'bin2.bin'];
+    const api = await testApi();
+    try {
+      for (const b of bins) fs.writeFileSync(path.join(ws, b), Buffer.from([0, 1, 2, 3]));
+      await writeState(storage(), true);
+      await waitFor(() => [...api.stores.values()].every((s: any) => s.running));
+      try {
+        for (const b of bins) await captureBaseline(ws, b, process.env);
+        await captureBaseline(ws, 'zz.txt', process.env);
+        for (const b of bins) fs.writeFileSync(path.join(ws, b), Buffer.from([0, 9, 9, 9]));
+        fs.writeFileSync(path.join(ws, 'zz.txt'), 'brand new\n');
+      } finally {
+        await writeState(storage(), false);
+      }
+      await waitFor(async () => overviewTabs().length === 1 && (await pendingCount()) === 3);
+      await waitFor(() => (api.overview.html() ?? '').includes('bin2.bin') && (api.overview.html() ?? '').includes('brand new'));
+      await new Promise((r) => setTimeout(r, 500)); // the page has rendered the final content
+      const panel = api.overview.panel;
+      panel.lastStop = undefined;
+      panel.press('accept', 'bin1.bin');
+      await waitFor(() => panel.lastStop?.relPath === 'bin2.bin');
+      assert.strictEqual(panel.lastStop.kind, 'file');
+      assert.strictEqual(panel.lastStop.current, 0, 'the first change below the file is current');
+      panel.lastStop = undefined;
+      panel.press('accept', 'bin2.bin');
+      await waitFor(() => panel.lastStop?.kind === 'change');
+      assert.strictEqual(panel.lastStop.relPath, 'zz.txt');
+    } finally {
+      for (const b of [...bins, 'zz.txt']) await retryTransient(async () => fs.rmSync(path.join(ws, b), { force: true }));
+    }
   });
 
   test('buttons do nothing while running', async () => {

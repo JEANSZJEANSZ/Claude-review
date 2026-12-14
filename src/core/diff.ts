@@ -1,15 +1,20 @@
 import { createHash } from 'node:crypto';
 import { diffArrays } from 'diff';
 import type { Hunk } from '../shared/types';
-import { splitLinesKeepEnds } from './text';
+import { lineKey, splitLinesKeepEnds } from './text';
 
 function sha1(s: string): string {
   return createHash('sha1').update(s).digest('hex');
 }
 
-/** Line-level hunks (0-based indexes) turning `baseline` into `current`, in position order. */
+/**
+ * Line-level hunks (0-based indexes) turning `baseline` into `current`, in position order. Lines that differ only in
+ * their line ending (CRLF vs LF) count as unchanged, as in VS Code's diff: converting a file's line endings is not a change.
+ */
 export function computeHunks(baseline: string, current: string): Hunk[] {
-  const parts = diffArrays(splitLinesKeepEnds(baseline), splitLinesKeepEnds(current));
+  const parts = diffArrays(splitLinesKeepEnds(baseline), splitLinesKeepEnds(current), {
+    comparator: (a: string, b: string) => a === b || lineKey(a) === lineKey(b),
+  });
   const hunks: Hunk[] = [];
   let base = 0;
   let cur = 0;

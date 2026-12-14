@@ -19,6 +19,7 @@ import { ReviewStatusBar } from './ui/statusBar';
 import { StoreSet } from './ui/stores';
 import { ReviewTreeProvider } from './ui/tree';
 import { vscodeIO } from './ui/vscodeIO';
+import { registerUpdater } from './update/updater';
 
 function folderEnabled(folder: vscode.WorkspaceFolder): boolean {
   try {
@@ -80,6 +81,12 @@ export function activate(ctx: vscode.ExtensionContext) {
     registerInstaller(ctx, out);
   } catch (e) {
     out.appendLine(`activation error: ${e instanceof Error ? e.stack ?? e.message : String(e)}`);
+  }
+
+  try {
+    registerUpdater(ctx, out);
+  } catch (e) {
+    out.appendLine(`updater error: ${e instanceof Error ? e.stack ?? e.message : String(e)}`);
   }
 
   try {

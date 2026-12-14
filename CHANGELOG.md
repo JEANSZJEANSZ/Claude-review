@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.3.1
+
+- Enable can now pick several folders at once. Folders that are not enabled yet are pre-checked.
+- Claude Review offers to enable the remaining folders when only some are enabled. Don't Ask turns the offer off.
+- A Claude session started in one folder can now edit files in another open folder. Those edits show under the owning folder, which also locks while Claude runs.
+- Bash changes in other open folders are tracked too, when trackBash is on.
+
+## 0.3.0
+
+- The Review tab is back to the read-only diff view; the editable editors of 0.2.x are removed. To edit, use Open in
+  Editor.
+- Keep and Undo now move to the next item below, top to bottom. Binary files are included: each gets its own stop.
+- Files whose only difference is CRLF vs LF line endings are no longer listed as changed, and lines that differ only
+  in line ending count as unchanged.
+- Claude Review checks for new versions and offers to install them. Run Claude Review: Check for Updates, or set
+  claudeReview.update.mode.
+- The extension ID is now MarqoChocolate.claude-review. Uninstall the old local.claude-review once.
+
 ## 0.1.4
 
 - Review tab: after Keep or Undo, the next change below is highlighted, top to bottom. This also applies to

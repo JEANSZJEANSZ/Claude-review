@@ -94,7 +94,7 @@ describe('overview model', () => {
 
   it('page script follows the current change by key and scrolls only after its own actions', () => {
     const html = renderOverviewHtml(buildOverviewModel(false, []), 'n', 'c');
-    expect(html).toContain('if (after) setCurrent(nextIndex(after), true);');
+    expect(html).toContain('if (after) goTo(nextStop(after));');
     expect(html).toContain('else setCurrent(currentIndex(), false);');
     expect(html).not.toContain('setCurrent(state.current, true)');
     expect(html).toContain("vscode.postMessage({ type: 'ready' })");
@@ -107,6 +107,24 @@ describe('overview model', () => {
     expect(html).toContain("el.closest('.hunk') || el.closest('.file')");
     // A change taller than the window scrolls its buttons into view instead of its middle.
     expect(html).toContain("end.scrollIntoView({ block: 'center', behavior: 'smooth' })");
+  });
+
+  it('page script stops at changes and at files with no changes, and wraps to the first stop', () => {
+    const html = renderOverviewHtml(buildOverviewModel(false, []), 'n', 'c');
+    // A stop is a change or a file without changes; keys after the pressed button come from the stops, not just the changes.
+    expect(html).toContain("e.classList.contains('hunk') || !e.querySelector('.hunk')");
+    expect(html).toContain('return stops()');
+    // A file stop is centered by its header and makes the first change below it current (the first change overall if none).
+    expect(html).toContain('const r = stop.getBoundingClientRect();');
+    expect(html).toContain('setCurrent(i < 0 ? 0 : i, false);');
+    // Nothing left below: the first stop on the page.
+    expect(html).toContain('return all[0];');
+  });
+
+  it('file sections carry their folder and path so a file stop has a key', () => {
+    const f = file('b.bin', { isBinary: true, hunks: [] });
+    const html = renderOverviewHtml(buildOverviewModel(false, [entry(f)]), 'n', 'c');
+    expect(html).toMatch(/<section class="file" data-folder="[^"]*" data-path="b\.bin">/);
   });
 
   it('nav buttons use svg chevrons and navigation wraps around', () => {

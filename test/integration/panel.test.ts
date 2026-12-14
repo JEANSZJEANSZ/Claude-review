@@ -13,7 +13,7 @@ import { createVscodeIO } from '../../src/ui/vscodeIO';
 const real = (p: string) => fs.realpathSync(p).toLowerCase();
 
 async function testApi(): Promise<any> {
-  const ext = vscode.extensions.getExtension('local.claude-review')!;
+  const ext = vscode.extensions.getExtension('MarqoChocolate.claude-review')!;
   const exports = await ext.activate();
   return exports._test;
 }

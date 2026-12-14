@@ -57,3 +57,25 @@ export function encodeText(text: string, encoding: TextEncoding): Buffer {
     ? Buffer.concat([Buffer.from([0xff, 0xfe]), body])
     : Buffer.concat([Buffer.from([0xfe, 0xff]), swapped(body)]);
 }
+
+/** A line with a CRLF ending read as LF: lines that differ only in their line ending compare equal. */
+export function lineKey(line: string): string {
+  return line.endsWith('\r\n') ? `${line.slice(0, -2)}\n` : line;
+}
+
+/** True when two texts differ at most in line endings (CRLF vs LF). A missing final newline still counts. */
+export function sameIgnoringEol(a: string, b: string): boolean {
+  return a === b || a.replace(/\r\n/g, '\n') === b.replace(/\r\n/g, '\n');
+}
+
+/** The line ending most lines of `text` use ('\n' when it has none). */
+export function dominantEol(text: string): '\r\n' | '\n' {
+  const crlf = (text.match(/\r\n/g) ?? []).length;
+  const lf = (text.match(/\n/g) ?? []).length - crlf;
+  return crlf > lf ? '\r\n' : '\n';
+}
+
+/** `line` with its CRLF / LF ending replaced by `eol` (a last line without an ending is left as is). */
+export function withEol(line: string, eol: '\r\n' | '\n'): string {
+  return line.endsWith('\n') ? line.replace(/\r?\n$/, eol) : line;
+}

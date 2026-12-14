@@ -3,8 +3,8 @@
   "displayName": "Claude Review",
   "description": "Cursor-style batch review of Claude Code edits: review, accept or reject every change Claude makes, per hunk, per file or all at once.",
   "icon": "media/icon.png",
-  "version": "0.1.4",
-  "publisher": "local",
+  "version": "0.3.1",
+  "publisher": "MarqoChocolate",
   "private": true,
   "license": "UNLICENSED",
   "engines": {
@@ -21,7 +21,9 @@
     "test": "vitest run",
     "compile:int": "node -e \"require('fs').rmSync('out',{recursive:true,force:true})\" && tsc -p tsconfig.int.json",
     "test:int": "npm run build && npm run compile:int && vscode-test",
-    "package": "vsce package --no-dependencies --allow-missing-repository --skip-license"
+    "package": "vsce package --no-dependencies --allow-missing-repository --skip-license",
+    "release": "node scripts/release.mjs",
+    "release:dry": "node scripts/release.mjs --dry-run"
   },
   "dependencies": {
     "diff": "^9.0.0"
@@ -34,9 +36,10 @@
     "@vscode/test-electron": "^3.1.0",
     "@vscode/vsce": "^4.1.1",
     "esbuild": "^0.28.2",
+    "shiki": "^3.23.0",
     "typescript": "~5.9",
     "vitest": "^3.2.7",
-    "shiki": "^3.23.0"
+    "wrangler": "^4.172.1"
   },
   "contributes": {
     "commands": [
@@ -128,6 +131,10 @@
         "command": "claudeReview.unlock",
         "title": "Unlock Stale Review",
         "category": "Claude Review"
+      },
+      {
+        "command": "claudeReview.checkForUpdates",
+        "title": "Claude Review: Check for Updates"
       }
     ],
     "viewsContainers": {
@@ -332,6 +339,32 @@
           "type": "boolean",
           "default": true,
           "description": "Open the Claude Review tab when Claude finishes a turn with pending changes."
+        },
+        "claudeReview.update.mode": {
+          "type": "string",
+          "enum": [
+            "notify",
+            "auto",
+            "off"
+          ],
+          "default": "notify",
+          "enumDescriptions": [
+            "Show a notification when a new version is available.",
+            "Install new versions without asking, then offer a reload.",
+            "Never check in the background (the Check for Updates command still works)."
+          ],
+          "description": "How Claude Review handles new versions."
+        },
+        "claudeReview.update.url": {
+          "type": "string",
+          "default": "https://claude-review.pages.dev/metadata.json",
+          "description": "Address of the metadata.json that lists the latest release. Must be https."
+        },
+        "claudeReview.update.intervalMinutes": {
+          "type": "number",
+          "default": 30,
+          "minimum": 5,
+          "description": "Minutes between background update checks."
         }
       }
     }

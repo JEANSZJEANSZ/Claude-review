@@ -1,4 +1,4 @@
-import { promises as fsp, mkdirSync, writeFileSync, readFileSync } from 'node:fs';
+import { existsSync, promises as fsp, mkdirSync, writeFileSync, readFileSync } from 'node:fs';
 import os from 'node:os';
 import path, { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
@@ -89,5 +89,54 @@ describe('state', () => {
     expect((await readState(dir)).running).toBe(false);
     await writeState(dir, true);
     expect((await readState(dir)).running).toBe(true);
+  });
+});
+
+describe('captureBaseline routing', () => {
+  const mark = (dir: string) => {
+    const sd = storageDirFor(dir, env);
+    mkdirSync(sd, { recursive: true });
+    writeFileSync(join(sd, 'root.json'), JSON.stringify({ projectDir: dir, owners: { [String(process.pid)]: { siblings: [dir] } } }));
+  };
+  test('file in another marked folder goes to that folder', async () => {
+    mark(otherDir);
+    write(otherDir, 'src/b.ts', 'bk');
+    expect(await captureBaseline(proj, join(otherDir, 'src/b.ts'), env)).toBe('created');
+    expect(readBaseline(otherDir, 'src/b.ts')).toMatchObject({ relPath: 'src/b.ts', content: 'bk' });
+    expect(existsSync(baselinePath(storageDirFor(proj, env), 'src/b.ts'))).toBe(false);
+  });
+  test('nested folders: nearest marked root wins, even inside the session folder', async () => {
+    const inner = join(proj, 'packages', 'ui');
+    mark(proj);
+    mark(inner);
+    write(inner, 'c.ts', 'ui');
+    write(proj, 'd.ts', 'top');
+    expect(await captureBaseline(proj, join(inner, 'c.ts'), env)).toBe('created');
+    expect(readBaseline(inner, 'c.ts').content).toBe('ui');
+    expect(existsSync(baselinePath(storageDirFor(proj, env), 'packages/ui/c.ts'))).toBe(false);
+    expect(await captureBaseline(proj, join(proj, 'd.ts'), env)).toBe('created');
+    expect(readBaseline(proj, 'd.ts').content).toBe('top');
+  });
+  test('session started in the nested folder routes a parent-folder file to the parent', async () => {
+    const inner = join(proj, 'packages', 'ui');
+    mark(proj);
+    mark(inner);
+    write(proj, 'top.ts', 'top');
+    expect(await captureBaseline(inner, join(proj, 'top.ts'), env)).toBe('created');
+    expect(readBaseline(proj, 'top.ts').content).toBe('top');
+  });
+  test('dead-pid marker does not route', async () => {
+    const sd = storageDirFor(otherDir, env);
+    mkdirSync(sd, { recursive: true });
+    writeFileSync(join(sd, 'root.json'), JSON.stringify({ projectDir: otherDir, owners: { '2147483646': { siblings: [otherDir] } } }));
+    write(otherDir, 'z.ts', 'z');
+    expect(await captureBaseline(proj, join(otherDir, 'z.ts'), env)).toBe('outside');
+    expect(existsSync(join(sd, 'baselines'))).toBe(false);
+  });
+  test('file outside every marked folder stays outside and creates no storage dir', async () => {
+    mark(proj);
+    write(otherDir, 'x.ts', 'x');
+    expect(await captureBaseline(proj, join(otherDir, 'x.ts'), env)).toBe('outside');
+    expect(existsSync(storageDirFor(otherDir, env))).toBe(false);
   });
 });

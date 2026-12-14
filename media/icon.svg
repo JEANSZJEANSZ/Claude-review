@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#E08A6A"/>
+      <stop offset="1" stop-color="#C96442"/>
+    </linearGradient>
+  </defs>
+  <rect width="256" height="256" rx="56" fill="url(#bg)"/>
+  <!-- page -->
+  <rect x="52" y="44" width="132" height="168" rx="16" fill="#FAF6EF"/>
+  <!-- unchanged line -->
+  <rect x="72" y="70" width="72" height="12" rx="6" fill="#D9CFC1"/>
+  <!-- removed line -->
+  <rect x="66" y="96" width="104" height="24" rx="8" fill="#F3D9CF"/>
+  <rect x="76" y="106" width="12" height="4" rx="2" fill="#B5543A"/>
+  <rect x="96" y="104" width="56" height="8" rx="4" fill="#D9917A"/>
+  <!-- added line -->
+  <rect x="66" y="126" width="104" height="24" rx="8" fill="#E3E8D2"/>
+  <rect x="76" y="136" width="12" height="4" rx="2" fill="#5E7A3A"/>
+  <rect x="80" y="132" width="4" height="12" rx="2" fill="#5E7A3A"/>
+  <rect x="96" y="134" width="64" height="8" rx="4" fill="#9DB07A"/>
+  <!-- unchanged line -->
+  <rect x="72" y="164" width="56" height="12" rx="6" fill="#D9CFC1"/>
+  <!-- keep badge -->
+  <circle cx="188" cy="184" r="40" fill="#2B2622" stroke="#FAF6EF" stroke-width="8"/>
+  <path d="M170 185 L183 198 L207 172" fill="none" stroke="#FAF6EF" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

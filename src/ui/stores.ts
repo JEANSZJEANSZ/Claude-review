@@ -1,7 +1,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import { projectId, storageDirFor, toRelPath } from '../shared/paths';
+import { pidAlive, projectId, readRootMarker, storageDirFor, toRelPath } from '../shared/paths';
 import type { PendingFile } from '../shared/types';
 import type { CurrentFileIO } from '../store/io';
 import { ReviewStore } from '../store/store';
@@ -42,8 +42,12 @@ export class StoreSet implements vscode.Disposable {
     for (const f of vscode.workspace.workspaceFolders ?? []) this.add(f);
     this.subs.push(
       vscode.workspace.onDidChangeWorkspaceFolders((e) => {
-        for (const f of e.removed) this.remove(f);
+        for (const f of e.removed) {
+          this.remove(f);
+          this.removeMarker(f);
+        }
         for (const f of e.added) this.add(f);
+        this.writeMarkers();
         this.emitter.fire();
       }),
       // The user editing or saving a pending file changes its hunks.
@@ -95,7 +99,10 @@ export class StoreSet implements vscode.Disposable {
   }
 
   dispose(): void {
-    for (const f of this.folders()) this.remove(f);
+    for (const f of this.folders()) {
+      this.removeMarker(f);
+      this.remove(f);
+    }
     for (const s of this.subs) s.dispose();
     this.emitter.dispose();
   }
@@ -124,7 +131,49 @@ export class StoreSet implements vscode.Disposable {
     }
     this.entries.set(key, entry);
     this.stores.set(key, store);
+    this.writeMarkers();
     void this.refreshEntry(entry);
+  }
+
+  /**
+   * root.json marks each open folder's storage dir as a review root, so the hook can route edits
+   * from another folder's Claude session here. It lists one entry per live extension host (pid), so a
+   * window closing never removes another window's marker and a dead pid never routes.
+   */
+  private writeMarkers(): void {
+    const siblings = this.folders().map((f) => f.uri.fsPath);
+    for (const projectDir of siblings) this.updateMarker(projectDir, (owners) => ({ ...owners, [String(process.pid)]: siblings }));
+  }
+
+  private removeMarker(folder: vscode.WorkspaceFolder): void {
+    this.updateMarker(folder.uri.fsPath, (owners) => {
+      const { [String(process.pid)]: _own, ...rest } = owners;
+      return rest;
+    });
+  }
+
+  /** Read-modify-write root.json (tmp + rename); deleted when no live owner remains. */
+  private updateMarker(projectDir: string, change: (owners: Record<string, string[]>) => Record<string, string[]>): void {
+    const dir = storageDirFor(projectDir, process.env);
+    const file = path.join(dir, 'root.json');
+    try {
+      const current = readRootMarker(dir).owners;
+      const alive: Record<string, string[]> = {};
+      for (const [pid, sib] of Object.entries(current)) if (pidAlive(Number(pid))) alive[pid] = sib;
+      const owners = change(alive);
+      if (Object.keys(owners).length === 0) {
+        fs.rmSync(file, { force: true });
+        return;
+      }
+      const outer: Record<string, { siblings: string[] }> = {};
+      for (const [pid, siblings] of Object.entries(owners)) outer[pid] = { siblings };
+      fs.mkdirSync(dir, { recursive: true });
+      const tmp = `${file}.${process.pid}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify({ projectDir, owners: outer }));
+      fs.renameSync(tmp, file);
+    } catch (e) {
+      this.out.appendLine(`cannot update root.json for ${projectDir}: ${e instanceof Error ? e.message : String(e)}`);
+    }
   }
 
   private remove(folder: vscode.WorkspaceFolder): void {

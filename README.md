@@ -70,6 +70,19 @@ settings, other diff editors (for example git diffs) also render inline while a 
 
 Requires `node` on PATH: the hooks run as `node …/dist/hook.js`.
 
+### Updates
+
+The latest release is always at <https://claude-review.pages.dev/claude-review-latest.vsix>.
+
+Once installed, Claude Review checks for a newer version 5 seconds after the window opens, every 30 minutes, and
+when you come back to the window after a while. When one is available it shows a notification: **Update Now**
+downloads it, checks it against the checksum the release site lists, and installs it; **What's New** shows the
+release notes; **Skip This Version** stops offering that version. Run **Claude Review: Check for Updates** to check at
+any time.
+
+Settings: `claudeReview.update.mode` (`notify`, the default; `auto` to install without asking; `off` to stop
+background checks) and `claudeReview.update.intervalMinutes`. Updates come only over https.
+
 ## Enable per workspace
 
 Review is off until you enable it for a workspace:
@@ -83,6 +96,14 @@ Review is off until you enable it for a workspace:
 Use **Claude Review: Disable for this Workspace** to remove only the extension's hook entries. If Enable created
 the file and nothing else was added to it since, Disable removes the file again. Hooks are written
 to `.claude/settings.local.json`, which is normally git-ignored, not to the shared `settings.json`.
+
+### Multiple folders
+
+- Enable lets you pick several folders at once. Folders that are not enabled yet are pre-checked.
+- When some folders are enabled and others are not, the extension offers to enable the rest. Choose Don't Ask to stop the offer.
+- If a Claude session started in one folder edits files in another open folder, those edits show under the folder that owns the file. That folder also locks while Claude runs.
+- Bash changes in other open folders are tracked too, when `claudeReview.trackBash` is on.
+- Not covered: a Claude session started in a folder that is not a workspace folder, and is not inside one, gets no hooks.
 
 ## Keybindings
 
@@ -175,7 +196,7 @@ Unlock clears the running flag only; it does not change any file.
 1. Close any open review tabs, so the two `diffEditor` settings are restored (see Limitations).
 2. Run **Claude Review: Disable for this Workspace** in each workspace where you enabled it. This removes the
    hook entries from `.claude/settings.local.json`. Do this first, while the extension is still installed.
-3. Uninstall the extension from the Extensions view (or `code --uninstall-extension local.claude-review`).
+3. Uninstall the extension from the Extensions view (or `code --uninstall-extension MarqoChocolate.claude-review`).
 4. Optionally delete `~/.claude-review/`.
 
 ## Development

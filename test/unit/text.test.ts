@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, test } from 'vitest';
-import { decodeBaseline, isTextBuffer, splitLinesKeepEnds } from '../../src/core/text';
+import { decodeBaseline, dominantEol, isTextBuffer, lineKey, sameIgnoringEol, splitLinesKeepEnds, withEol } from '../../src/core/text';
 
 const fixture = (name: string): string => path.join(__dirname, '..', 'fixtures', name);
 
@@ -47,5 +47,28 @@ describe('decodeBaseline', () => {
     const base = { version: 1, relPath: 'a', existed: true, isBinary: false, capturedAt: '' } as const;
     expect(decodeBaseline({ ...base, encoding: 'utf8', content: 'hi' })).toBe('hi');
     expect(decodeBaseline({ ...base, isBinary: true, encoding: 'base64', content: 'AAEC/w==' })).toEqual(Buffer.from([0, 1, 2, 255]));
+  });
+});
+
+describe('line ending helpers', () => {
+  test('lineKey reads CRLF as LF', () => {
+    expect(lineKey('a\r\n')).toBe('a\n');
+    expect(lineKey('a\n')).toBe('a\n');
+    expect(lineKey('a')).toBe('a');
+  });
+  test('sameIgnoringEol ignores CRLF vs LF but not a missing final newline', () => {
+    expect(sameIgnoringEol('a\nb\n', 'a\r\nb\r\n')).toBe(true);
+    expect(sameIgnoringEol('a\nb\n', 'a\nb')).toBe(false);
+  });
+  test('dominantEol picks the most common ending, LF on a tie or none', () => {
+    expect(dominantEol('a\r\nb\r\nc\n')).toBe('\r\n');
+    expect(dominantEol('a\nb\nc\r\n')).toBe('\n');
+    expect(dominantEol('a\r\nb\n')).toBe('\n');
+    expect(dominantEol('abc')).toBe('\n');
+  });
+  test('withEol swaps the ending, leaves an unterminated last line alone', () => {
+    expect(withEol('a\n', '\r\n')).toBe('a\r\n');
+    expect(withEol('a\r\n', '\n')).toBe('a\n');
+    expect(withEol('a', '\r\n')).toBe('a');
   });
 });

@@ -130,18 +130,23 @@ function keyOf(h) {
   const b = h && h.querySelector('[data-hunk]');
   return b ? JSON.stringify([b.dataset.folder, b.dataset.path, b.dataset.hunk.split(':').pop()]) : '';
 }
+/** A stop: each change, and each file with no changes (binary, deleted...), in page order. */
+const stops = () => [...document.querySelectorAll('.hunk, .file')].filter((e) => e.classList.contains('hunk') || !e.querySelector('.hunk'));
+function stopKey(e) {
+  return e.classList.contains('hunk') ? keyOf(e) : JSON.stringify(['file', e.dataset.folder, e.dataset.path]);
+}
 /**
- * Set when this page sent an action: the keys of the changes below the button that was pressed, in page order.
- * The next update makes the first of them that is still pending current and scrolls to it (top to bottom).
+ * Set when this page sent an action: the keys of the stops below the button that was pressed, in page order.
+ * The next update goes to the first of them that is still on the page and scrolls there (top to bottom).
  */
 let after = null;
-/** Keys of the changes after el's change (or after el's file, for a file button), in page order. */
+/** Keys of the stops after el's change (or after el's file, for a file button), in page order. */
 function keysAfter(el) {
   const scope = el.closest('.hunk') || el.closest('.file');
   if (!scope) return [];
-  return hunks()
-    .filter((h) => !scope.contains(h) && (scope.compareDocumentPosition(h) & Node.DOCUMENT_POSITION_FOLLOWING))
-    .map(keyOf);
+  return stops()
+    .filter((s) => !scope.contains(s) && (scope.compareDocumentPosition(s) & Node.DOCUMENT_POSITION_FOLLOWING))
+    .map(stopKey);
 }
 /** Scroll a change into view with its Undo / Keep buttons visible: centered if it fits, else its buttons centered. */
 function reveal(h) {
@@ -161,14 +166,30 @@ function setCurrent(i, scroll) {
   vscode.setState(state);
   updatePos();
 }
-/** Index of the first change in after that is still on the page; the first change when none is left below. */
-function nextIndex(keys) {
-  const now = hunks().map(keyOf);
+/** The first stop in keys that is still on the page; the first stop on the page when none is left below. */
+function nextStop(keys) {
+  const all = stops();
+  const now = all.map(stopKey);
   for (const k of keys) {
     const i = now.indexOf(k);
-    if (i >= 0) return i;
+    if (i >= 0) return all[i];
   }
-  return 0;
+  return all[0];
+}
+/** Go to a stop. A change becomes current and is revealed; a file stop is centered, and the first change below it is current. */
+function goTo(stop) {
+  if (!stop) return setCurrent(0, false);
+  const isHunk = stop.classList.contains('hunk');
+  if (isHunk) setCurrent(hunks().indexOf(stop), true);
+  else {
+    const i = hunks().findIndex((h) => stop.compareDocumentPosition(h) & Node.DOCUMENT_POSITION_FOLLOWING);
+    setCurrent(i < 0 ? 0 : i, false);
+    // The section, not its sticky header: a stuck header reports where it sticks, not where the file is.
+    const r = stop.getBoundingClientRect();
+    window.scrollTo({ top: Math.max(0, r.top + window.scrollY - (window.innerHeight - Math.min(r.height, window.innerHeight)) / 2), behavior: 'smooth' });
+  }
+  const d = (isHunk ? stop.querySelector('[data-hunk]') : stop).dataset;
+  vscode.postMessage({ type: 'stop', kind: isHunk ? 'change' : 'file', relPath: d.path || '', current: state.current });
 }
 function updatePos() {
   const pos = document.querySelector('.bar .pos');
@@ -208,6 +229,11 @@ document.addEventListener('keydown', (e) => {
 });
 window.addEventListener('message', (e) => {
   const m = e.data;
+  if (m && m.type === 'press') { // test hook: press a file button as a click would
+    const b = [...document.querySelectorAll('[data-action]')].find((x) => x.dataset.action === m.action && x.dataset.path === m.relPath);
+    if (b && !b.disabled) send(b);
+    return;
+  }
   if (!m || m.type !== 'render') return;
   // Swap the highlight colors through the CSSOM: rule edits on the nonce'd sheet are not subject to the CSP.
   const sheet = document.getElementById('hl').sheet;
@@ -220,9 +246,9 @@ window.addEventListener('message', (e) => {
   document.getElementById('bar').innerHTML = m.bar;
   document.getElementById('bar').hidden = !m.bar;
   measureTop();
-  // After an action from this page, go to the next pending change below it and scroll there. On Claude's or
-  // other updates, keep the same change current and never scroll.
-  if (after) setCurrent(nextIndex(after), true);
+  // After an action from this page, go to the next stop below it (a change, or a file with no changes) and scroll
+  // there. On Claude's or other updates, keep the same change current and never scroll.
+  if (after) goTo(nextStop(after));
   else setCurrent(currentIndex(), false);
   after = null;
   probe();
@@ -308,7 +334,7 @@ function renderFile(r: OverviewRow, disabled: boolean, keys: OverviewKeys): stri
     }
     body += chunk;
   }
-  return `<section class="file">${head}<div class="code">${body}</div></section>`;
+  return `<section class="file" ${data}>${head}<div class="code">${body}</div></section>`;
 }
 
 /** The parts of the page that change on every store update. */

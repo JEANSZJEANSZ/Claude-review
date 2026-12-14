@@ -61,6 +61,14 @@ export class OverviewPanel implements vscode.Disposable {
   /** What the page last reported painting for its first highlighted token (test hook). */
   lastProbe: { cls: string; color: string; rules: number } | undefined;
 
+  /** Where the page last went after one of its own actions (test hook). */
+  lastStop: { kind: string; relPath: string; current: number } | undefined;
+
+  /** Press a button on the page as a click would (test hook). */
+  press(action: string, relPath: string): void {
+    void this.panel?.webview.postMessage({ type: 'press', action, relPath });
+  }
+
   get isOpen(): boolean {
     return this.panel !== undefined;
   }
@@ -85,6 +93,7 @@ export class OverviewPanel implements vscode.Disposable {
       this.lastParts = undefined;
       this.fullHtml = undefined;
       this.lastProbe = undefined;
+      this.lastStop = undefined;
       this.hadFiles = false;
       panel.webview.onDidReceiveMessage((m) => this.handle(m));
       panel.onDidDispose(() => {
@@ -105,6 +114,11 @@ export class OverviewPanel implements vscode.Disposable {
       const changed = JSON.stringify(probe) !== JSON.stringify(this.lastProbe);
       this.lastProbe = probe;
       if (changed) this.log(`review tab: first token class "${probe.cls}" painted ${probe.color || '(none)'}; ${probe.rules} color rules`);
+      return;
+    }
+    if (m.type === 'stop') {
+      const s = m as { kind?: unknown; relPath?: unknown; current?: unknown };
+      this.lastStop = { kind: String(s.kind), relPath: String(s.relPath ?? ''), current: Number(s.current) };
       return;
     }
     if (m.type === 'ready') {

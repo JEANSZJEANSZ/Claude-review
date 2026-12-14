@@ -1,6 +1,6 @@
 import { promises as fsp } from 'node:fs';
 import path from 'node:path';
-import { baselinePath, storageDirFor, toRelPath } from '../shared/paths';
+import { baselinePath, ownerRoot, storageDirFor, toRelPath } from '../shared/paths';
 import { isTextBuffer } from '../core/text';
 import type { BaselineRecord } from '../shared/types';
 
@@ -18,14 +18,35 @@ function errCode(e: unknown): string | undefined {
   return (e as NodeJS.ErrnoException | undefined)?.code;
 }
 
+export interface Route {
+  /** Folder whose review owns the file (the session folder unless a marked root is nearer or the file is outside). */
+  root: string;
+  relPath: string;
+}
+
+/** Owning root for a file: nearest marked root, else the session folder when it contains the file. */
+export function routeFor(projectDir: string, filePath: string, env: NodeJS.ProcessEnv = process.env): Route | undefined {
+  const abs = path.resolve(projectDir, filePath);
+  const owner = ownerRoot(abs, env);
+  // A marked root above projectDir never steals a file projectDir contains.
+  if (owner !== undefined && (toRelPath(projectDir, abs) === undefined || toRelPath(projectDir, owner) !== undefined)) {
+    const relPath = toRelPath(owner, abs);
+    if (relPath !== undefined) return { root: owner, relPath };
+  }
+  const relPath = toRelPath(projectDir, abs);
+  return relPath === undefined ? undefined : { root: projectDir, relPath };
+}
+
 export async function captureBaseline(
   projectDir: string,
   filePath: string,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<'created' | 'exists' | 'outside'> {
   const abs = path.resolve(projectDir, filePath);
-  const relPath = toRelPath(projectDir, abs);
-  if (relPath === undefined) return 'outside';
+  const route = routeFor(projectDir, abs, env);
+  if (!route) return 'outside';
+  const { root, relPath } = route;
+  projectDir = root;
 
   const storageDir = storageDirFor(projectDir, env);
   let buf: Buffer | undefined;

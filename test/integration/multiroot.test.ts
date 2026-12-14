@@ -8,7 +8,7 @@ import { storageDirFor } from '../../src/shared/paths';
 import { retryTransient } from '../../src/shared/retry';
 
 async function testApi(): Promise<any> {
-  const ext = vscode.extensions.getExtension('local.claude-review')!;
+  const ext = vscode.extensions.getExtension('MarqoChocolate.claude-review')!;
   return (await ext.activate())._test;
 }
 
@@ -71,5 +71,116 @@ suite('multi-root', () => {
         fs.rmSync(path.join(dir, 'a.txt'), { force: true });
       }
     }
+  });
+  suite('install across folders', () => {
+    const w = vscode.window as any;
+    const files = () => vscode.workspace.workspaceFolders!.map((f) => path.join(f.uri.fsPath, '.claude', 'settings.local.json'));
+    const orig = { info: w.showInformationMessage, pick: w.showQuickPick, err: w.showErrorMessage };
+    let infos: string[] = [];
+    let errors: string[] = [];
+    let pickItems: any[] = [];
+    let pickAnswer: (items: any[]) => any[] | undefined = (items) => items.filter((i) => i.picked);
+    let offerAnswer: string | undefined;
+    setup(async () => {
+      // Windows keeps a just-deleted .claude folder "delete pending" for a moment (EPERM on open): wait it out.
+      await waitFor(() =>
+        files().every((f) => {
+          try {
+            fs.mkdirSync(path.dirname(f), { recursive: true });
+            fs.writeFileSync(f, '');
+            fs.rmSync(path.dirname(f), { recursive: true, force: true });
+            return !fs.existsSync(path.dirname(f));
+          } catch {
+            return false;
+          }
+        }),
+      );
+      infos = [];
+      errors = [];
+      pickItems = [];
+      offerAnswer = undefined;
+      pickAnswer = (items) => items.filter((i) => i.picked);
+      w.showQuickPick = async (items: any[]) => { pickItems = items; return pickAnswer(items); };
+      w.showErrorMessage = async (m: string) => { errors.push(m); return undefined; };
+      w.showInformationMessage = async (m: string, ...rest: any[]) => {
+        infos.push(m);
+        if (rest[0] && rest[0].modal) return 'Write';
+        return m.startsWith('Claude Review is on in') ? offerAnswer : undefined;
+      };
+    });
+    teardown(async () => {
+      Object.assign(w, { showInformationMessage: orig.info, showQuickPick: orig.pick, showErrorMessage: orig.err });
+      for (const f of files()) {
+        await rmDir(path.dirname(f));
+        await waitFor(() => !fs.existsSync(path.dirname(f))); // a delete-pending folder can linger on Windows
+      }
+    });
+    const rmDir = (dir: string) => retryTransient(async () => fs.rmSync(dir, { recursive: true, force: true }), 10, 50);
+    const hooked = (f: string) => fs.existsSync(f) && fs.readFileSync(f, 'utf8').includes('--claude-review');
+
+    test('one Enable covers both folders; Disable lists only enabled ones', async () => {
+      await testApi();
+      await vscode.commands.executeCommand('claudeReview.enable');
+      assert.strictEqual(pickItems.length, 2);
+      assert.ok(pickItems.every((i) => i.picked), 'folders not yet enabled are pre-checked');
+      assert.ok(files().every(hooked), 'both settings files written');
+      assert.ok(infos.includes('Write hook entries to 2 folders?'));
+      assert.ok(infos.some((m) => m.startsWith('Claude Review enabled in alpha, beta')));
+
+      // Enable again: both labelled, none pre-checked.
+      await vscode.commands.executeCommand('claudeReview.enable');
+      assert.ok(pickItems.every((i) => !i.picked && i.description.includes('(already enabled)')));
+
+      // Disable only alpha.
+      pickAnswer = (items) => items.filter((i) => i.folder.name === 'alpha');
+      await vscode.commands.executeCommand('claudeReview.disable');
+      assert.strictEqual(pickItems.length, 2);
+      assert.ok(!fs.existsSync(files()[0]) && hooked(files()[1]));
+      await vscode.commands.executeCommand('claudeReview.disable');
+      assert.strictEqual(pickItems.length, 1, 'only enabled folders listed');
+    });
+
+    test('a malformed folder is named; the other is still written', async () => {
+      await retryTransient(async () => fs.mkdirSync(path.dirname(files()[1]), { recursive: true }), 20, 100);
+      await retryTransient(async () => fs.writeFileSync(files()[1], '{ // x'));
+      await vscode.commands.executeCommand('claudeReview.enable');
+      assert.ok(hooked(files()[0]));
+      assert.strictEqual(fs.readFileSync(files()[1], 'utf8'), '{ // x');
+      assert.strictEqual(errors.length, 1);
+      assert.ok(errors[0].includes('beta'));
+    });
+
+    test('offer when a folder is added; Enable writes it; Don\'t Ask is remembered', async () => {
+      const folders = vscode.workspace.workspaceFolders!;
+      const beta = folders[1];
+      const readd = async () => {
+        const uri = beta.uri;
+        await waitFor(() => vscode.workspace.updateWorkspaceFolders(1, 1));
+        await waitFor(() => vscode.workspace.workspaceFolders!.length === 1);
+        await waitFor(() => vscode.workspace.updateWorkspaceFolders(1, 0, { uri, name: beta.name }));
+        await waitFor(() => vscode.workspace.workspaceFolders!.length === 2);
+      };
+      pickAnswer = (items) => items.filter((i) => i.folder.name === 'alpha');
+      await vscode.commands.executeCommand('claudeReview.enable');
+      assert.ok(hooked(files()[0]) && !hooked(files()[1]));
+
+      offerAnswer = 'Enable';
+      await readd();
+      await waitFor(() => hooked(files()[1]));
+      assert.ok(infos.includes('Claude Review is on in alpha but not in beta. Enable there too?'));
+
+      await vscode.commands.executeCommand('claudeReview.disable');
+      await rmDir(path.dirname(files()[1]));
+      pickAnswer = (items) => items.filter((i) => i.folder.name === 'alpha');
+      await vscode.commands.executeCommand('claudeReview.enable');
+      infos = [];
+      offerAnswer = "Don't Ask for beta";
+      await readd();
+      await waitFor(() => infos.some((m) => m.startsWith('Claude Review is on in')));
+      infos = [];
+      await readd();
+      await new Promise((r) => setTimeout(r, 500));
+      assert.ok(!infos.some((m) => m.startsWith('Claude Review is on in')), 'no second offer after Don\'t Ask');
+    });
   });
 });

@@ -1,8 +1,11 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, test } from 'vitest';
 import {
   baselinePath,
   fileId,
+  ownerRoot,
   projectId,
   statePath,
   storageDirFor,
@@ -64,5 +67,55 @@ describe('paths', () => {
       path.join(storage, 'baselines', `${fileId('src/a.ts')}.json`),
     );
     expect(statePath(storage)).toBe(path.join(storage, 'state.json'));
+  });
+});
+
+describe('ownerRoot', () => {
+  const mark = (env: NodeJS.ProcessEnv, dir: string) => {
+    const sd = storageDirFor(dir, env);
+    mkdirSync(sd, { recursive: true });
+    writeFileSync(path.join(sd, 'root.json'), JSON.stringify({ projectDir: dir, owners: { [String(process.pid)]: { siblings: [dir] } } }));
+  };
+  const setup = () => {
+    const home = mkdtempSync(path.join(os.tmpdir(), 'cr-own-home-'));
+    const base = mkdtempSync(path.join(os.tmpdir(), 'cr-own-base-'));
+    return { env: { CLAUDE_REVIEW_HOME: home } as NodeJS.ProcessEnv, base, done: () => [home, base].forEach((d) => rmSync(d, { recursive: true, force: true })) };
+  };
+
+  test('undefined when no ancestor is marked', () => {
+    const { env, base, done } = setup();
+    expect(ownerRoot(path.join(base, 'a', 'x.ts'), env)).toBeUndefined();
+    done();
+  });
+  test('finds the marked ancestor', () => {
+    const { env, base, done } = setup();
+    mark(env, path.join(base, 'backend'));
+    expect(ownerRoot(path.join(base, 'backend', 'src', 'x.ts'), env)).toBe(path.join(base, 'backend'));
+    expect(ownerRoot(path.join(base, 'frontend', 'x.ts'), env)).toBeUndefined();
+    done();
+  });
+  test('old-format and dead-pid markers are not live', () => {
+    const { env, base, done } = setup();
+    const a = path.join(base, 'old');
+    const b = path.join(base, 'dead');
+    for (const [dir, body] of [
+      [a, { projectDir: a, siblings: [a] }],
+      [b, { projectDir: b, owners: { '2147483646': { siblings: [b] } } }],
+    ] as const) {
+      const sd = storageDirFor(dir, env);
+      mkdirSync(sd, { recursive: true });
+      writeFileSync(path.join(sd, 'root.json'), JSON.stringify(body));
+    }
+    expect(ownerRoot(path.join(a, 'x.ts'), env)).toBeUndefined();
+    expect(ownerRoot(path.join(b, 'x.ts'), env)).toBeUndefined();
+    done();
+  });
+  test('nearest marked ancestor wins', () => {
+    const { env, base, done } = setup();
+    mark(env, path.join(base, 'app'));
+    mark(env, path.join(base, 'app', 'packages', 'ui'));
+    expect(ownerRoot(path.join(base, 'app', 'packages', 'ui', 'b.ts'), env)).toBe(path.join(base, 'app', 'packages', 'ui'));
+    expect(ownerRoot(path.join(base, 'app', 'packages', 'other.ts'), env)).toBe(path.join(base, 'app'));
+    done();
   });
 });

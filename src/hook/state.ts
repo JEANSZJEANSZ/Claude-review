@@ -3,12 +3,14 @@ import { statePath } from '../shared/paths';
 import { retryTransient } from '../shared/retry';
 import type { ReviewState } from '../shared/types';
 
-export async function writeState(storageDir: string, running: boolean, snapshot?: string): Promise<void> {
+export async function writeState(storageDir: string, running: boolean, snapshot?: string, linked?: string[], lockedBy?: string): Promise<void> {
   await fsp.mkdir(storageDir, { recursive: true });
   const file = statePath(storageDir);
   const tmp = `${file}.tmp`;
   const state: ReviewState = { running, updatedAt: new Date().toISOString() };
   if (snapshot) state.snapshot = snapshot;
+  if (linked && linked.length > 0) state.linked = linked;
+  if (lockedBy) state.lockedBy = lockedBy;
   await retryTransient(() => fsp.writeFile(tmp, JSON.stringify(state)));
   // The extension may be reading state.json; Windows then fails the rename with EPERM.
   await retryTransient(() => fsp.rename(tmp, file));
@@ -23,6 +25,11 @@ export async function readState(storageDir: string): Promise<ReviewState> {
         updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : '',
       };
       if (typeof parsed.snapshot === 'string' && parsed.snapshot) state.snapshot = parsed.snapshot;
+      if (typeof parsed.lockedBy === 'string' && parsed.lockedBy) state.lockedBy = parsed.lockedBy;
+      if (Array.isArray(parsed.linked)) {
+        const linked = parsed.linked.filter((d: unknown): d is string => typeof d === 'string' && d.length > 0);
+        if (linked.length > 0) state.linked = linked;
+      }
       return state;
     }
   } catch {

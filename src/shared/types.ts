@@ -13,6 +13,10 @@ export interface ReviewState {
   updatedAt: string;
   /** Shadow-git commit taken at UserPromptSubmit (Bash tracking). */
   snapshot?: string;
+  /** Storage dirs of other folders this session edited or snapshotted; locked while running, unlocked at Stop. */
+  linked?: string[];
+  /** Set on a folder locked by another session's routed edit or Bash snapshot: that session's storage dir. */
+  lockedBy?: string;
 }
 
 export interface Hunk {

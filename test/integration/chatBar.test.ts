@@ -10,7 +10,7 @@ import { CLAUDE_CODE_EXTENSION, claudeCodeInstalled } from '../../src/ui/chatBar
 
 const wsDir = () => vscode.workspace.workspaceFolders![0].uri.fsPath;
 const storage = () => storageDirFor(wsDir(), process.env);
-const testApi = async (): Promise<any> => (await vscode.extensions.getExtension('local.claude-review')!.activate())._test;
+const testApi = async (): Promise<any> => (await vscode.extensions.getExtension('MarqoChocolate.claude-review')!.activate())._test;
 const folderKey = () => vscode.workspace.workspaceFolders![0].uri.toString();
 
 async function waitFor(p: () => boolean | Promise<boolean>, ms = 8000): Promise<void> {
@@ -51,7 +51,7 @@ suite('chat bar (Claude sidebar view)', () => {
   });
 
   test('is contributed into the Claude Code sidebar that holds the chat, only with pending changes', () => {
-    const views = vscode.extensions.getExtension('local.claude-review')!.packageJSON.contributes.views;
+    const views = vscode.extensions.getExtension('MarqoChocolate.claude-review')!.packageJSON.contributes.views;
     assert.deepStrictEqual(
       [views['claude-sidebar-secondary'][0].id, views['claude-sidebar'][0].id],
       ['claudeReview.chatBar', 'claudeReview.chatBarPrimary'],

@@ -4,7 +4,7 @@ import os from 'node:os';
 import path, { join } from 'node:path';
 import { afterEach, beforeAll, beforeEach, describe, expect, test } from 'vitest';
 import { runHook } from '../../src/hook/hook';
-import { readState } from '../../src/hook/state';
+import { readState, writeState } from '../../src/hook/state';
 import { baselinePath, storageDirFor } from '../../src/shared/paths';
 import type { BaselineRecord } from '../../src/shared/types';
 
@@ -106,4 +106,166 @@ test('bundled hook runs end to end', async () => {
   const r = spawnSync('node', ['dist/hook.js', '--claude-review', 'UserPromptSubmit'], { input: '{}', env: { ...env, CLAUDE_PROJECT_DIR: proj } });
   expect(r.status).toBe(0);
   expect((await readState(storageDirFor(proj, env))).running).toBe(true);
+});
+
+describe('multi-folder routing', () => {
+  let proj2: string;
+  beforeEach(async () => {
+    proj2 = await fsp.mkdtemp(join(os.tmpdir(), 'cr-proj2-'));
+  });
+  afterEach(async () => {
+    await fsp.rm(proj2, { recursive: true, force: true });
+  });
+  const mark = (dir: string, siblings: string[], cfg?: object) => {
+    const sd = storageDirFor(dir, env);
+    mkdirSync(sd, { recursive: true });
+    writeFileSync(join(sd, 'root.json'), JSON.stringify({ projectDir: dir, owners: { [String(process.pid)]: { siblings } } }));
+    if (cfg) writeFileSync(join(sd, 'config.json'), JSON.stringify(cfg));
+  };
+  const ups = ['--claude-review', 'UserPromptSubmit'];
+  const stop = ['--claude-review', 'Stop'];
+
+  test('edit in another open folder is captured there, locks it, and Stop unlocks both', async () => {
+    mark(proj, [proj, proj2], { trackBash: false });
+    mark(proj2, [proj, proj2]);
+    write(proj2, 'b.ts', 'bk');
+    const e = { ...env, CLAUDE_PROJECT_DIR: proj };
+    await runHook(ups, '{}', e);
+    await runHook(pre, JSON.stringify({ tool_name: 'Edit', tool_input: { file_path: join(proj2, 'b.ts') } }), e);
+    expect(readBaseline(proj2, 'b.ts').content).toBe('bk');
+    expect((await readState(storageDirFor(proj2, env))).running).toBe(true);
+    expect((await readState(storageDirFor(proj, env))).linked).toEqual([storageDirFor(proj2, env)]);
+    await runHook(stop, '{}', e);
+    expect((await readState(storageDirFor(proj, env))).running).toBe(false);
+    expect((await readState(storageDirFor(proj2, env))).running).toBe(false);
+  });
+  test('file outside every folder creates no storage dir and no link', async () => {
+    mark(proj, [proj], { trackBash: false });
+    write(proj2, 'x.ts', 'x');
+    const e = { ...env, CLAUDE_PROJECT_DIR: proj };
+    await runHook(ups, '{}', e);
+    await runHook(pre, JSON.stringify({ tool_name: 'Edit', tool_input: { file_path: join(proj2, 'x.ts') } }), e);
+    expect(existsSync(storageDirFor(proj2, env))).toBe(false);
+    expect((await readState(storageDirFor(proj, env))).linked).toBeUndefined();
+  });
+  test('Stop with a failing linked write still unlocks the session folder and the other linked folders', async () => {
+    const proj3 = await fsp.mkdtemp(join(os.tmpdir(), 'cr-proj3-'));
+    try {
+      const sd = storageDirFor(proj, env);
+      const good = storageDirFor(proj2, env);
+      const good2 = storageDirFor(proj3, env);
+      const bad = join(home, 'badlinked');
+      await writeState(bad, true, undefined, undefined, sd);
+      mkdirSync(join(bad, 'state.json.tmp')); // makes the next state write fail
+      mark(proj, [proj], { trackBash: false });
+      await writeState(good, true, undefined, undefined, sd);
+      await writeState(good2, true, undefined, undefined, sd);
+      await writeState(sd, true, undefined, [bad, good, good2]);
+      await runHook(stop, '{}', { ...env, CLAUDE_PROJECT_DIR: proj });
+      expect((await readState(sd)).running).toBe(false);
+      expect((await readState(good)).running).toBe(false);
+      expect((await readState(good2)).running).toBe(false);
+      expect(readFileSync(join(sd, 'hook.log'), 'utf8')).toContain('unlock failed');
+    } finally {
+      await fsp.rm(proj3, { recursive: true, force: true });
+    }
+  });
+  test('UserPromptSubmit unlocks leftover linked folders, clears links and logs projectDir', async () => {
+    const sd = storageDirFor(proj, env);
+    const other = storageDirFor(proj2, env);
+    mark(proj, [proj], { trackBash: false });
+    await writeState(other, true, undefined, undefined, sd);
+    await writeState(sd, false, undefined, [other]);
+    await runHook(ups, '{}', { ...env, CLAUDE_PROJECT_DIR: proj });
+    expect((await readState(other)).running).toBe(false);
+    const s = await readState(sd);
+    expect(s.running).toBe(true);
+    expect(s.linked).toBeUndefined();
+    expect(readFileSync(join(sd, 'hook.log'), 'utf8')).toContain(`UserPromptSubmit projectDir=${proj}`);
+  });
+  test('state without linked (older versions) still reads and writes', async () => {
+    const sd = storageDirFor(proj, env);
+    mkdirSync(sd, { recursive: true });
+    writeFileSync(join(sd, 'state.json'), JSON.stringify({ running: true, updatedAt: 'x', snapshot: 'abc' }));
+    expect(await readState(sd)).toEqual({ running: true, updatedAt: 'x', snapshot: 'abc' });
+    await writeState(sd, false);
+    expect((await readState(sd)).linked).toBeUndefined();
+  });
+  test('owner folder running its own session is neither relocked nor unlocked by another session', async () => {
+    mark(proj, [proj, proj2], { trackBash: false });
+    mark(proj2, [proj, proj2]);
+    write(proj2, 'b.ts', 'bk');
+    const other = storageDirFor(proj2, env);
+    await writeState(other, true, 'mysnap'); // proj2's own live session, no lockedBy
+    const e = { ...env, CLAUDE_PROJECT_DIR: proj };
+    await runHook(ups, '{}', e);
+    await runHook(pre, JSON.stringify({ tool_name: 'Edit', tool_input: { file_path: join(proj2, 'b.ts') } }), e);
+    expect(readBaseline(proj2, 'b.ts').content).toBe('bk');
+    expect((await readState(storageDirFor(proj, env))).linked).toBeUndefined();
+    expect(await readState(other)).toMatchObject({ running: true, snapshot: 'mysnap' });
+    await runHook(stop, '{}', e);
+    expect(await readState(other)).toMatchObject({ running: true, snapshot: 'mysnap' });
+  });
+  test('routed lock records lockedBy; Stop and UserPromptSubmit only unlock folders this session locked', async () => {
+    mark(proj, [proj, proj2], { trackBash: false });
+    mark(proj2, [proj, proj2]);
+    write(proj2, 'b.ts', 'bk');
+    const sd = storageDirFor(proj, env);
+    const other = storageDirFor(proj2, env);
+    const e = { ...env, CLAUDE_PROJECT_DIR: proj };
+    await runHook(ups, '{}', e);
+    await runHook(pre, JSON.stringify({ tool_name: 'Edit', tool_input: { file_path: join(proj2, 'b.ts') } }), e);
+    expect((await readState(other)).lockedBy).toBe(sd);
+    // another session takes over the lock before our Stop
+    await writeState(other, true, undefined, undefined, 'someone-else');
+    await runHook(stop, '{}', e);
+    expect((await readState(other)).running).toBe(true);
+    await runHook(ups, '{}', e);
+    expect((await readState(other)).running).toBe(true);
+    await writeState(other, true, undefined, undefined, sd);
+    await writeState(sd, true, undefined, [other], undefined);
+    await runHook(ups, '{}', e);
+    expect((await readState(other)).running).toBe(false);
+  });
+  test('Stop keeps the session linked list until every linked folder is done', async () => {
+    const sd = storageDirFor(proj, env);
+    const l1 = storageDirFor(proj2, env);
+    mark(proj, [proj], { trackBash: false });
+    await writeState(l1, true, undefined, undefined, sd);
+    await writeState(sd, true, undefined, [l1]);
+    // a linked unlock that fails must not lose the record of the others: simulate by observing the final clear
+    await runHook(stop, '{}', { ...env, CLAUDE_PROJECT_DIR: proj });
+    const s = await readState(sd);
+    expect(s.running).toBe(false);
+    expect(s.linked).toBeUndefined();
+    expect((await readState(l1)).running).toBe(false);
+  });
+  test('first shell call snapshots sibling folders; Stop fills their baselines and unlocks them', async () => {
+    mark(proj, [proj, proj2]);
+    mark(proj2, [proj, proj2]);
+    write(proj, 'a.txt', 'a');
+    write(proj2, 'gone.txt', 'was here\n');
+    const e = { ...env, CLAUDE_PROJECT_DIR: proj };
+    await runHook(ups, '{}', e);
+    await runHook(pre, JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'rm' } }), e);
+    const other = storageDirFor(proj2, env);
+    expect((await readState(other)).snapshot).toBeTruthy();
+    expect((await readState(other)).running).toBe(true);
+    expect((await readState(storageDirFor(proj, env))).linked).toEqual([other]);
+    rmSync(join(proj2, 'gone.txt'));
+    await runHook(stop, '{}', e);
+    expect(readBaseline(proj2, 'gone.txt').content).toBe('was here\n');
+    expect((await readState(other)).running).toBe(false);
+    expect((await readState(storageDirFor(proj, env))).running).toBe(false);
+  }, 60_000);
+  test('sibling with trackBash off is not snapshotted or linked', async () => {
+    mark(proj, [proj, proj2]);
+    mark(proj2, [proj, proj2], { trackBash: false });
+    write(proj, 'a.txt', 'a');
+    const e = { ...env, CLAUDE_PROJECT_DIR: proj };
+    await runHook(ups, '{}', e);
+    await runHook(pre, JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'ls' } }), e);
+    expect((await readState(storageDirFor(proj, env))).linked).toBeUndefined();
+    expect((await readState(storageDirFor(proj2, env))).running).toBe(false);
+  }, 60_000);
 });

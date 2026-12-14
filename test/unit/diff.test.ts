@@ -3,6 +3,15 @@ import { computeHunks } from '../../src/core/diff';
 import { splitLinesKeepEnds } from '../../src/core/text';
 
 describe('computeHunks', () => {
+  test('line-ending-only differences are not changes (CRLF vs LF)', () => {
+    expect(computeHunks('a\nb\nc\n', 'a\r\nb\r\nc\r\n')).toEqual([]);
+    const [h, ...rest] = computeHunks('a\nb\nc\n', 'a\r\nB\r\nc\r\n');
+    expect(rest).toEqual([]);
+    expect(h).toMatchObject({ baseStart: 1, baseLines: ['b\n'], curStart: 1, curLines: ['B\r\n'] });
+  });
+  test('a missing final newline is still a change', () => {
+    expect(computeHunks('a\nb\n', 'a\nb')).toHaveLength(1);
+  });
   test('identical → no hunks', () => expect(computeHunks('a\nb\n', 'a\nb\n')).toEqual([]));
   test('one modified line', () => {
     const [h, ...rest] = computeHunks('a\nb\nc\n', 'a\nB\nc\n');
@@ -40,7 +49,8 @@ describe('computeHunks', () => {
       const lines = splitLinesKeepEnds(base);
       const hunks = computeHunks(base, cur);
       for (const h of [...hunks].reverse()) lines.splice(h.baseStart, h.baseLines.length, ...h.curLines);
-      expect(lines.join('')).toBe(cur);
+      // Line-ending-only differences are not hunks, so the rebuild matches current up to CRLF vs LF.
+      expect(lines.join('').replace(/\r\n/g, '\n')).toBe(cur.replace(/\r\n/g, '\n'));
       // curStart must point at curLines inside current
       const curLines = splitLinesKeepEnds(cur);
       for (const h of hunks) expect(curLines.slice(h.curStart, h.curStart + h.curLines.length)).toEqual(h.curLines);

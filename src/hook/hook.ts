@@ -6,8 +6,8 @@
 // confirmed from the fetched part of the page; handled defensively.
 import { promises as fsp } from 'node:fs';
 import path from 'node:path';
-import { storageDirFor } from '../shared/paths';
-import { captureBaseline } from './capture';
+import { liveRoot, normalizeProjectDir, readRootMarker, storageDirFor } from '../shared/paths';
+import { captureBaseline, routeFor } from './capture';
 import { fillBaselinesFromSnapshot, maybeGc, snapshot, withSnapshotLock } from './shadow';
 import { readState, writeState } from './state';
 
@@ -35,6 +35,68 @@ async function trackBash(storageDir: string): Promise<boolean> {
   } catch {
     return true;
   }
+}
+
+/** Record `linkedDir` in the session folder's state. Caller holds the session folder's snapshot lock. */
+async function addLinked(sessionDir: string, linkedDir: string): Promise<void> {
+  const state = await readState(sessionDir);
+  const linked = state.linked ?? [];
+  if (linked.includes(linkedDir)) return;
+  await writeState(sessionDir, state.running, state.snapshot, [...linked, linkedDir], state.lockedBy);
+}
+
+/** Snapshot every other open folder (from root.json) so Stop can fill their baselines too. Caller holds the lock. */
+async function snapshotSiblings(
+  projectDir: string,
+  sessionDir: string,
+  env: NodeJS.ProcessEnv,
+  shadowLog: (m: string) => void,
+): Promise<void> {
+  const self = normalizeProjectDir(projectDir);
+  for (const sib of (liveRoot(sessionDir)?.siblings ?? [])) {
+    if (normalizeProjectDir(sib) === self) continue;
+    const sdir = storageDirFor(sib, env);
+    try {
+      if (!liveRoot(sdir) || !(await trackBash(sdir))) continue;
+      const st = await readState(sdir);
+      if (st.running && st.lockedBy !== sessionDir) continue; // busy with its own (or another) session
+      await addLinked(sessionDir, sdir); // before locking it, so Stop always finds it
+      const sha = await snapshot(sib, sdir, { log: shadowLog });
+      if (sha) await writeState(sdir, true, sha, st.linked, sessionDir);
+    } catch (e) {
+      shadowLog(`sibling snapshot error (${sib}): ${(e as Error)?.message ?? String(e)}`);
+    }
+  }
+}
+
+/**
+ * Stop-time work for one folder: fill baselines from its snapshot, then always unlock it.
+ * `ownedBy`: only act when the folder was locked by that session. `keepLinked`: stays recorded in the unlocked state.
+ */
+async function finishFolder(
+  dir: string,
+  projectDir: string | undefined,
+  fill: boolean,
+  shadowLog: (m: string) => void,
+  ownedBy?: string,
+  keepLinked?: string[],
+): Promise<string | undefined> {
+  let sha: string | undefined;
+  try {
+    const st = await readState(dir);
+    if (ownedBy !== undefined && st.lockedBy !== ownedBy) return undefined; // someone else's lock or session
+    sha = st.snapshot;
+    if (fill && sha && projectDir) await fillBaselinesFromSnapshot(projectDir, dir, sha, { log: shadowLog });
+  } catch (e) {
+    shadowLog(`stop fill error (${dir}): ${(e as Error)?.message ?? String(e)}`);
+  } finally {
+    try {
+      if (ownedBy === undefined || (await readState(dir)).lockedBy === ownedBy) await writeState(dir, false, undefined, keepLinked); // must always unlock, before any optional work
+    } catch (e) {
+      shadowLog(`unlock failed (${dir}): ${(e as Error)?.message ?? String(e)}`);
+    }
+  }
+  return sha;
 }
 
 export async function runHook(argv: string[], stdinText: string, env: NodeJS.ProcessEnv): Promise<void> {
@@ -67,16 +129,31 @@ export async function runHook(argv: string[], stdinText: string, env: NodeJS.Pro
     const shadowLog = (m: string) => void pending.push(log(storageDir, event, m));
     const flush = () => Promise.all(pending);
 
-    if (event === 'UserPromptSubmit') return await writeState(storageDir, true); // also clears any old snapshot
+    if (event === 'UserPromptSubmit') {
+      shadowLog(`projectDir=${projectDir}`);
+      for (const dir of (await readState(storageDir)).linked ?? []) {
+        try {
+          if ((await readState(dir)).lockedBy === storageDir) await writeState(dir, false); // left over from a turn whose Stop never ran
+        } catch (e) {
+          shadowLog(`unlock failed (${dir}): ${(e as Error)?.message ?? String(e)}`);
+        }
+      }
+      await writeState(storageDir, true); // also clears any old snapshot and links
+      await flush();
+      return;
+    }
     if (event === 'Stop') {
-      let sha: string | undefined;
-      try {
-        sha = (await readState(storageDir)).snapshot;
-        if (sha) await fillBaselinesFromSnapshot(projectDir, storageDir, sha, { log: shadowLog });
-      } catch (e) {
-        shadowLog(`stop fill error: ${(e as Error)?.message ?? String(e)}`);
-      } finally {
-        await writeState(storageDir, false); // must always unlock, before any optional work
+      const linked = (await readState(storageDir)).linked ?? [];
+      // The session's linked list stays recorded until every linked folder is done, so a hook killed mid-way
+      // leaves it for the next UserPromptSubmit to clean up.
+      const sha = await finishFolder(storageDir, projectDir, true, shadowLog, undefined, linked);
+      for (const dir of linked) await finishFolder(dir, readRootMarker(dir).projectDir, true, shadowLog, storageDir);
+      if (linked.length > 0) {
+        try {
+          await writeState(storageDir, false);
+        } catch (e) {
+          shadowLog(`clearing links failed: ${(e as Error)?.message ?? String(e)}`);
+        }
       }
       if (sha) await maybeGc(projectDir, storageDir, { log: shadowLog }).catch(() => {});
       await flush();
@@ -96,7 +173,10 @@ export async function runHook(argv: string[], stdinText: string, env: NodeJS.Pro
           const sha = await snapshot(projectDir, sd, { log: shadowLog });
           if (!sha) return true;
           const now = await readState(sd); // never overwrite a snapshot taken meanwhile
-          if (now.running && !now.snapshot) await writeState(sd, true, sha);
+          if (now.running && !now.snapshot) {
+            await writeState(sd, true, sha, now.linked);
+            await snapshotSiblings(projectDir, sd, env, shadowLog);
+          }
           return true;
         });
         if (locked === undefined && (await readState(storageDir)).running) {
@@ -110,7 +190,22 @@ export async function runHook(argv: string[], stdinText: string, env: NodeJS.Pro
     const input = (json.tool_input ?? {}) as Record<string, unknown>;
     const file = str(input.file_path) ?? str(input.notebook_path);
     if (!file) return await log(storageDir, event, `${tool}: no file path`);
+    const route = routeFor(projectDir, file, env);
+    if (route && normalizeProjectDir(route.root) !== normalizeProjectDir(projectDir)) {
+      // Edit lands in another open folder: lock that folder's review for the turn and remember to unlock it at Stop.
+      const sd: string = storageDir;
+      const ownerDir = storageDirFor(route.root, env);
+      const locked = await withSnapshotLock(sd, async () => {
+        const o = await readState(ownerDir);
+        if (o.running && o.lockedBy !== sd) return false; // its own live session (or another's): leave its state alone
+        await addLinked(sd, ownerDir);
+        await writeState(ownerDir, true, o.snapshot, o.linked, sd);
+        return true;
+      });
+      if (locked === undefined) shadowLog('snapshot lock busy; routed edit not linked');
+    }
     await captureBaseline(projectDir, file, env);
+    await flush();
   } catch (e) {
     await log(storageDir, event, `error: ${(e as Error)?.message ?? String(e)}`);
   }

@@ -6,7 +6,7 @@ const LENS = 'diffEditor.codeLens';
 const G = vscode.ConfigurationTarget.Global;
 
 async function api(): Promise<any> {
-  const ext = vscode.extensions.getExtension('local.claude-review')!;
+  const ext = vscode.extensions.getExtension('MarqoChocolate.claude-review')!;
   return (await ext.activate())._test;
 }
 
