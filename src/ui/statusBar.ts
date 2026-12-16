@@ -9,6 +9,7 @@ export class ReviewStatusBar implements vscode.Disposable {
   /** Whether the item is currently shown (StatusBarItem exposes no getter). */
   visible = false;
   private stale = false;
+  private notices: string[] = [];
 
   constructor(private readonly set: StoreSet) {
     this.item.name = 'Claude Review';
@@ -31,8 +32,14 @@ export class ReviewStatusBar implements vscode.Disposable {
     this.update();
   }
 
+  /** This turn's notices about possibly missed shell changes, listed at the end of the tooltip. */
+  setNotices(lines: string[]): void {
+    this.notices = lines;
+    this.update();
+  }
+
   update(): void {
-    const pending = this.set.pending();
+    const pending = this.set.shown();
     this.item.command = this.stale && this.set.running ? 'claudeReview.unlock' : 'claudeReview.openOverview';
     if (this.stale && this.set.running) {
       this.item.text = 'Claude Review: locked (stale)';
@@ -42,8 +49,13 @@ export class ReviewStatusBar implements vscode.Disposable {
       this.item.tooltip = 'Claude is editing files; review is locked until it finishes.';
     } else if (pending.length > 0) {
       // A file without line hunks (binary, empty added file) still counts as one change.
-      const hunks = pending.reduce((n, p) => n + (p.file.hunks.length || 1), 0);
-      this.item.text = `$(diff) Claude Review: ${plural(pending.length, 'file')}, ${plural(hunks, 'change')}`;
+      // Binary files are grouped away in the views and not counted; they only show when nothing else is pending.
+      const counted = pending.filter((p) => p.file.kind !== 'binary');
+      const hunks = counted.reduce((n, p) => n + (p.file.hunks.length || 1), 0);
+      this.item.text =
+        counted.length > 0
+          ? `$(diff) Claude Review: ${plural(counted.length, 'file')}, ${plural(hunks, 'change')}`
+          : `$(diff) Claude Review: ${plural(pending.length, 'binary file')}`;
       this.item.tooltip = 'Show Claude changes';
     } else {
       this.item.text = '';
@@ -51,6 +63,7 @@ export class ReviewStatusBar implements vscode.Disposable {
       this.visible = false;
       return;
     }
+    if (this.notices.length > 0) this.item.tooltip = `${String(this.item.tooltip)}\n\nMay have missed shell changes this turn:\n${this.notices.map((n) => `- ${n}`).join('\n')}`;
     this.item.show();
     this.visible = true;
   }

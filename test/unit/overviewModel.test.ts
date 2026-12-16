@@ -8,6 +8,7 @@ const file = (relPath: string, over: Partial<PendingFile> = {}): PendingFile => 
   absPath: `/ws/${relPath}`,
   status: 'modified',
   isBinary: false,
+  kind: over.isBinary ? 'binary' : 'text',
   hunks: [],
   ...over,
 });

@@ -15,6 +15,7 @@ import { OverviewPanel, watchStop } from './ui/overview';
 import { Lifecycle } from './ui/lifecycle';
 import { PositionStatus } from './ui/position';
 import { keyFor } from './ui/keyLabel';
+import { NoticeWatcher } from './ui/notices';
 import { ReviewStatusBar } from './ui/statusBar';
 import { StoreSet } from './ui/stores';
 import { ReviewTreeProvider } from './ui/tree';
@@ -49,15 +50,17 @@ function trackEnabled(ctx: vscode.ExtensionContext): void {
   update();
 }
 
-/** Mirrors `claudeReview.trackBash` into <storageDir>/config.json, where the hook reads it. */
+/** Mirrors `claudeReview.trackBash` and `claudeReview.snapshotBudgetSeconds` into <storageDir>/config.json, where the hook reads it. */
 function syncHookConfig(ctx: vscode.ExtensionContext): void {
   const write = () => {
-    const trackBash = vscode.workspace.getConfiguration('claudeReview').get<boolean>('trackBash', true);
+    const cfg = vscode.workspace.getConfiguration('claudeReview');
+    const trackBash = cfg.get<boolean>('trackBash', true);
+    const snapshotBudgetSeconds = cfg.get<number>('snapshotBudgetSeconds', 20);
     for (const folder of vscode.workspace.workspaceFolders ?? []) {
       try {
         const dir = storageDirFor(folder.uri.fsPath);
         fs.mkdirSync(dir, { recursive: true });
-        fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ trackBash }));
+        fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ trackBash, snapshotBudgetSeconds }));
       } catch {
         // best effort: the hook defaults to on when config.json is missing
       }
@@ -65,7 +68,7 @@ function syncHookConfig(ctx: vscode.ExtensionContext): void {
   };
   ctx.subscriptions.push(
     vscode.workspace.onDidChangeConfiguration((e) => {
-      if (e.affectsConfiguration('claudeReview.trackBash')) write();
+      if (e.affectsConfiguration('claudeReview.trackBash') || e.affectsConfiguration('claudeReview.snapshotBudgetSeconds')) write();
     }),
     vscode.workspace.onDidChangeWorkspaceFolders(write),
   );
@@ -108,6 +111,7 @@ export function activate(ctx: vscode.ExtensionContext) {
       prev: keyFor(bindings, 'claudeReview.prevHunk', mac),
     }, (line) => out.appendLine(line));
     const lifecycle = new Lifecycle(stores, statusBar);
+    const notices = new NoticeWatcher(stores, statusBar, ctx.globalState, out);
     const chatBar = new ChatBarProvider(stores);
     ctx.subscriptions.push(
       stores,
@@ -120,6 +124,7 @@ export function activate(ctx: vscode.ExtensionContext) {
       hunkView,
       overview,
       lifecycle,
+      notices,
       watchStop(stores, overview),
       vscode.window.registerTreeDataProvider('claudeReview.files', tree),
       chatBar,

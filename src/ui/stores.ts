@@ -4,6 +4,7 @@ import * as vscode from 'vscode';
 import { pidAlive, projectId, readRootMarker, storageDirFor, toRelPath } from '../shared/paths';
 import type { PendingFile } from '../shared/types';
 import type { CurrentFileIO } from '../store/io';
+import { recordUserSave } from '../hook/userSaves';
 import { ReviewStore } from '../store/store';
 import { BASELINE_SCHEME } from './baselineProvider';
 
@@ -51,8 +52,15 @@ export class StoreSet implements vscode.Disposable {
         this.emitter.fire();
       }),
       // The user editing or saving a pending file changes its hunks.
-      vscode.workspace.onDidSaveTextDocument((d) => this.onDocEvent(d.uri)),
+      vscode.workspace.onDidSaveTextDocument((d) => {
+        this.onDocEvent(d.uri);
+        this.recordSave(d.uri);
+      }),
       vscode.workspace.onDidChangeTextDocument((e) => this.onDocEvent(e.document.uri)),
+      // Showing / hiding binary files only changes the views, not what is captured.
+      vscode.workspace.onDidChangeConfiguration((e) => {
+        if (e.affectsConfiguration('claudeReview.showBinaryFiles')) this.emitter.fire();
+      }),
     );
   }
 
@@ -71,6 +79,22 @@ export class StoreSet implements vscode.Disposable {
       for (const file of e.store.files) out.push({ folder: e.folder, store: e.store, file });
     }
     return out;
+  }
+
+  /** `claudeReview.showBinaryFiles`: false hides binary files from every view (they are still captured and acted on). */
+  get showBinaryFiles(): boolean {
+    return vscode.workspace.getConfiguration('claudeReview').get<boolean>('showBinaryFiles', true);
+  }
+
+  /** What the views list: all pending files, minus binaries when they are hidden. */
+  shown(): PendingRef[] {
+    const all = this.pending();
+    return this.showBinaryFiles ? all : all.filter((p) => p.file.kind !== 'binary');
+  }
+
+  /** Pending binary files the views currently hide. */
+  hiddenBinaryCount(): number {
+    return this.showBinaryFiles ? 0 : this.pending().filter((p) => p.file.kind === 'binary').length;
   }
 
   get running(): boolean {
@@ -110,6 +134,20 @@ export class StoreSet implements vscode.Disposable {
   private lookup(store: ReviewStore, rel: string): PendingFile | undefined {
     const norm = (s: string) => (process.platform === 'win32' ? s.toLowerCase() : s);
     return store.files.find((f) => norm(f.relPath) === norm(rel));
+  }
+
+  /** A save in an open folder may be the user's, not Claude's: note it in user-saves.json; the hook decides by window time. */
+  private recordSave(uri: vscode.Uri): void {
+    if (uri.scheme !== 'file') return;
+    const folder = vscode.workspace.getWorkspaceFolder(uri);
+    const e = folder && this.entries.get(folder.uri.toString());
+    if (!e) return;
+    try {
+      const relPath = toRelPath(e.folder.uri.fsPath, uri.fsPath);
+      if (relPath) recordUserSave(storageDirFor(e.folder.uri.fsPath, process.env), relPath, Date.now());
+    } catch (err) {
+      this.out.appendLine(`cannot record editor save ${uri.fsPath}: ${err instanceof Error ? err.message : String(err)}`);
+    }
   }
 
   private onDocEvent(uri: vscode.Uri): void {

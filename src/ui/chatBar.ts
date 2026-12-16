@@ -50,7 +50,7 @@ export class ChatBarProvider implements vscode.WebviewViewProvider, vscode.Dispo
   model(): ChatBarModel {
     return buildChatBarModel(
       this.set.running,
-      this.set.pending().map((p) => ({ folderKey: p.folder.uri.toString(), file: p.file })),
+      this.set.shown().map((p) => ({ folderKey: p.folder.uri.toString(), file: p.file })),
     );
   }
 

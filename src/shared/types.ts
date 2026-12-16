@@ -8,15 +8,36 @@ export interface BaselineRecord {
   capturedAt: string;
 }
 
+/** One open shell/MCP call: the work-tree snapshots taken just before it (PreToolUse), closed at PostToolUse or Stop. */
+export interface CallWindow {
+  /** Pre-call tree of the opened folder (nested repos excluded). */
+  tree?: string;
+  /** Nested repo path -> pre-call tree sha. */
+  nested: Record<string, string>;
+  /** Every nested repo path found by the pre-call scan. */
+  repos: string[];
+  /** The pre-call scan: how complete it was and when it ran. */
+  scan: { truncated: boolean; at: number };
+  startedAt: number;
+  /** run_in_background call: PostToolUse leaves the window open; Stop closes it. */
+  background: boolean;
+}
+
 export interface ReviewState {
   running: boolean;
   updatedAt: string;
+  /** Epoch ms of the UserPromptSubmit that started this turn; kept by every later write of the turn (and Stop), unlike `updatedAt`. */
+  turnStartedAt?: number;
   /** Shadow-git commit taken at UserPromptSubmit (Bash tracking). */
   snapshot?: string;
   /** Nested git repos under the folder, snapshotted as their own work trees: relative path (forward slashes) -> tree sha. */
   nestedSnapshots?: Record<string, string>;
   /** Every nested repo path found when the snapshot was taken (also those that failed); Stop reuses it instead of scanning again. */
   nestedRepos?: string[];
+  /** How complete that scan was and when it ran; absent in a 0.3.1 state. */
+  nestedScan?: { truncated: boolean; at: number };
+  /** Open call windows by tool_use_id (per-call snapshots; replaces the turn snapshot above for new turns). */
+  calls?: Record<string, CallWindow>;
   /** Storage dirs of other folders this session edited or snapshotted; locked while running, unlocked at Stop. */
   linked?: string[];
   /** Set on a folder locked by another session's routed edit or Bash snapshot: that session's storage dir. */
@@ -33,10 +54,31 @@ export interface Hunk {
 
 export type FileStatus = 'added' | 'modified' | 'deleted';
 
+/** `binary`: real binary content (grouped away in the views); `undecodable`: no text diff, but not binary (e.g. an encoding switch). */
+export type FileKind = 'text' | 'binary' | 'undecodable';
+
 export interface PendingFile {
   relPath: string;
   absPath: string;
   status: FileStatus;
   isBinary: boolean;
+  kind: FileKind;
   hunks: Hunk[];
+}
+
+/** A file the user saved in the editor while Claude's shell call was running (relPath: forward slashes, relative to the folder). */
+export interface UserSave {
+  relPath: string;
+  at: number;
+}
+
+/** Why the hook may have missed shell changes; shown to the user by the extension. */
+export type NoticeKind = 'fill-incomplete' | 'snapshot-timeout' | 'too-many-files' | 'git-missing' | 'scan-truncated' | 'fill-budget' | 'ignored-cap';
+
+/** One entry of <storageDir>/notices.json. `folder` is the opened folder's path, `at` epoch ms. */
+export interface Notice {
+  at: number;
+  kind: NoticeKind;
+  folder: string;
+  message: string;
 }

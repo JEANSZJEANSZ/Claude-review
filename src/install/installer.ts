@@ -2,7 +2,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { retryTransient } from '../shared/retry';
-import { allCommands, hasCurrentMatcher, isEnabled, mergeHooks, parseSettings, removeHooks, SettingsParseError } from './settings';
+import { allCommands, writeErrorHint, hasCurrentMatcher, isEnabled, mergeHooks, parseSettings, removeHooks, SettingsParseError } from './settings';
 
 const SCHEME = 'claude-review-settings';
 /** globalState key: settings files Enable created (and whether it created their `.claude` folder too). */
@@ -103,6 +103,18 @@ async function pickFolders(mode: Mode): Promise<vscode.WorkspaceFolder[] | undef
   return picked.map((i) => i.folder);
 }
 
+/** Close the preview diff tabs Enable opened (right side uses our scheme); never touches other tabs. They hold the real settings file open. */
+async function closePreviewTabs(): Promise<void> {
+  try {
+    const tabs = vscode.window.tabGroups.all
+      .flatMap((g) => g.tabs)
+      .filter((t) => t.input instanceof vscode.TabInputTextDiff && t.input.modified.scheme === SCHEME);
+    if (tabs.length > 0) await vscode.window.tabGroups.close(tabs);
+  } catch {
+    // best effort
+  }
+}
+
 const names = (folders: vscode.WorkspaceFolder[]): string => folders.map((f) => f.name).join(', ');
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
@@ -162,6 +174,7 @@ export function registerInstaller(ctx: vscode.ExtensionContext, out: vscode.Outp
     }
     const n = plans.length;
     const answer = await vscode.window.showInformationMessage(`Write hook entries to ${n} folder${n === 1 ? '' : 's'}?`, { modal: true }, 'Write');
+    await closePreviewTabs(); // release the real settings file the preview held open, whatever the answer
     if (answer !== 'Write') return reportFailures();
 
     const done: vscode.WorkspaceFolder[] = [];
@@ -177,7 +190,7 @@ export function registerInstaller(ctx: vscode.ExtensionContext, out: vscode.Outp
         await setCreated(file, oldText === undefined ? { dir: !dirExisted } : undefined);
         done.push(folder);
       } catch (e) {
-        failures.push(`${folder.name}: ${errText(e)}`);
+        failures.push(`${folder.name}: ${writeErrorHint(e)}`);
       }
     }
     if (done.length > 0) void vscode.window.showInformationMessage(`Claude Review enabled in ${names(done)}.`);

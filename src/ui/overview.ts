@@ -13,6 +13,8 @@ const COMMANDS = new Map<string, string>([
   ['reject', 'claudeReview.rejectFile'],
   ['acceptAll', 'claudeReview.acceptAll'],
   ['rejectAll', 'claudeReview.rejectAll'],
+  ['acceptBinaries', 'claudeReview.acceptBinaries'],
+  ['rejectBinaries', 'claudeReview.rejectBinaries'],
 ]);
 
 const HUNK_COMMANDS = new Map<string, string>([
@@ -138,6 +140,10 @@ export class OverviewPanel implements vscode.Disposable {
       void vscode.commands.executeCommand(command);
       return;
     }
+    if (m.type === 'acceptBinaries' || m.type === 'rejectBinaries') {
+      if (typeof m.folderKey === 'string') void vscode.commands.executeCommand(command, { folderKey: m.folderKey });
+      return;
+    }
     if (typeof m.folderKey !== 'string' || typeof m.relPath !== 'string') return;
     const arg = { relPath: m.relPath, folderKey: m.folderKey };
     if (m.type === 'open') void vscode.commands.executeCommand(command, { ...arg, viewColumn: this.diffColumn() });
@@ -171,6 +177,7 @@ export class OverviewPanel implements vscode.Disposable {
         }
         return { folderKey, folderName: p.folder.name, file: p.file, baseText };
       }),
+      this.set.showBinaryFiles,
     );
     const missing = this.attachHighlights(model, sources);
     this.publish(model, panel);
@@ -189,7 +196,7 @@ export class OverviewPanel implements vscode.Disposable {
         this.publish(model, panel);
       });
     } else this.generation++;
-    if (model.fileCount > 0) {
+    if (model.fileCount > 0 || model.hiddenBinaryCount > 0) {
       this.hadFiles = true;
       this.clearTimer();
     } else if (this.hadFiles && !this.closeTimer) {
@@ -224,7 +231,7 @@ export class OverviewPanel implements vscode.Disposable {
     const hl = this.highlighter;
     if (!hl) return missing;
     for (const g of model.groups) {
-      for (const r of g.rows) {
+      for (const r of [...g.rows, ...g.binaries]) {
         const src = sources.get(`${r.folderKey}\u0000${r.relPath}`);
         if (!src || r.diff.length === 0) continue;
         for (const text of [src.base, src.cur]) if (!hl.has(text, src.relPath)) missing.push([text, src.relPath]);
@@ -277,7 +284,7 @@ export function watchStop(set: StoreSet, panel: OverviewPanel): vscode.Disposabl
     const running = set.running;
     const stopped = wasRunning && !running;
     wasRunning = running;
-    if (!stopped || set.pending().length === 0) return;
+    if (!stopped || set.shown().length === 0) return;
     if (!vscode.workspace.getConfiguration('claudeReview').get<boolean>('openOverviewOnStop', true)) return;
     panel.show(true); // pop up visibly, but never take keyboard focus from what the user is doing
   });

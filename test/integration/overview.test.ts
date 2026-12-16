@@ -329,7 +329,7 @@ suite('review overview tab', () => {
     assert.strictEqual(vscode.window.tabGroups.activeTabGroup.activeTab?.label, 'Claude Review');
   });
 
-  test('Keep File on a binary file lands on the next binary file, then on the next change', async () => {
+  test('Keep File on a binary file stays put: binaries are grouped away and are not stops', async () => {
     const ws = wsDir();
     const bins = ['bin1.bin', 'bin2.bin'];
     const api = await testApi();
@@ -349,15 +349,16 @@ suite('review overview tab', () => {
       await waitFor(() => (api.overview.html() ?? '').includes('bin2.bin') && (api.overview.html() ?? '').includes('brand new'));
       await new Promise((r) => setTimeout(r, 500)); // the page has rendered the final content
       const panel = api.overview.panel;
+      assert.match(api.overview.html() ?? '', /Binary files \(2\)/);
       panel.lastStop = undefined;
       panel.press('accept', 'bin1.bin');
-      await waitFor(() => panel.lastStop?.relPath === 'bin2.bin');
-      assert.strictEqual(panel.lastStop.kind, 'file');
-      assert.strictEqual(panel.lastStop.current, 0, 'the first change below the file is current');
-      panel.lastStop = undefined;
+      await waitFor(async () => (await pendingCount()) === 2);
+      await waitFor(() => /Binary files \(1\)/.test(api.overview.html() ?? ''));
+      await new Promise((r) => setTimeout(r, 300));
+      assert.strictEqual(panel.lastStop, undefined, 'a binary row is not a stop: the page does not jump');
       panel.press('accept', 'bin2.bin');
-      await waitFor(() => panel.lastStop?.kind === 'change');
-      assert.strictEqual(panel.lastStop.relPath, 'zz.txt');
+      await waitFor(async () => (await pendingCount()) === 1);
+      assert.strictEqual(panel.lastStop, undefined);
     } finally {
       for (const b of [...bins, 'zz.txt']) await retryTransient(async () => fs.rmSync(path.join(ws, b), { force: true }));
     }

@@ -2,6 +2,7 @@ import * as vscode from 'vscode';
 import { StaleHunkError } from '../core/apply';
 import { plural } from '../shared/plural';
 import { BaselineUnavailableError, BatchError, ReviewLockedError } from '../store/store';
+import { rejectAllMessage, rejectBinariesMessage } from './confirmText';
 import type { HunkView } from './hunkView';
 import type { PendingRef, StoreSet } from './stores';
 import { parseElement } from './tree';
@@ -130,11 +131,12 @@ export function registerCommands(ctx: vscode.ExtensionContext, set: StoreSet, ou
   };
 
   /** Run one batch op per store; merge failures into one BatchError. */
-  const forAllStores = async (op: (ref: PendingRef) => Promise<void>): Promise<void> => {
+  const forAllStores = async (op: (ref: PendingRef) => Promise<void>, only?: (ref: PendingRef) => boolean): Promise<void> => {
     const seen = new Set<unknown>();
     const errors: unknown[] = [];
     const relPaths: string[] = [];
     for (const ref of set.pending()) {
+      if (only && !only(ref)) continue;
       if (seen.has(ref.store)) continue;
       seen.add(ref.store);
       try {
@@ -153,6 +155,12 @@ export function registerCommands(ctx: vscode.ExtensionContext, set: StoreSet, ou
     if (errors.length > 0) throw new BatchError(errors, relPaths, `${plural(errors.length, 'file')} failed`);
   };
 
+  /** The folder a Binary files button belongs to (`{folderKey}`); every folder when there is none. */
+  const binaryScope = (arg: unknown): ((ref: PendingRef) => boolean) | undefined => {
+    const folderKey = (arg as { folderKey?: unknown } | undefined)?.folderKey;
+    return typeof folderKey === 'string' ? (ref) => ref.folder.uri.toString() === folderKey : undefined;
+  };
+
   ctx.subscriptions.push(
     vscode.commands.registerCommand(
       'claudeReview.acceptAll',
@@ -166,12 +174,26 @@ export function registerCommands(ctx: vscode.ExtensionContext, set: StoreSet, ou
         const n = set.pending().length;
         if (n === 0) return;
         const ok = await vscode.window.showWarningMessage(
-          `Reject all changes in ${plural(n, 'file')}? Added files will be deleted.`,
+          rejectAllMessage(n, set.hiddenBinaryCount()),
           { modal: true },
           'Reject All',
         );
         if (ok !== 'Reject All') return;
         await forAllStores((ref) => ref.store.rejectAll());
+      }),
+    ),
+    vscode.commands.registerCommand(
+      'claudeReview.acceptBinaries',
+      guard((arg) => forAllStores((ref) => ref.store.acceptBinaries(), binaryScope(arg))),
+    ),
+    vscode.commands.registerCommand(
+      'claudeReview.rejectBinaries',
+      guard(async (arg) => {
+        const n = set.pending().filter((p) => p.file.kind === 'binary' && (binaryScope(arg) ?? (() => true))(p)).length;
+        if (n === 0) return;
+        const ok = await vscode.window.showWarningMessage(rejectBinariesMessage(n), { modal: true }, 'Reject All');
+        if (ok !== 'Reject All') return;
+        await forAllStores((ref) => ref.store.rejectBinaries(), binaryScope(arg));
       }),
     ),
     vscode.commands.registerCommand(

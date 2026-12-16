@@ -3,7 +3,7 @@
   "displayName": "Claude Review",
   "description": "Cursor-style batch review of Claude Code edits: review, accept or reject every change Claude makes, per hunk, per file or all at once.",
   "icon": "media/icon.png",
-  "version": "0.3.2",
+  "version": "0.4.0",
   "publisher": "MarqoChocolate",
   "private": true,
   "license": "UNLICENSED",
@@ -126,6 +126,16 @@
         "title": "Keep All",
         "category": "Claude Review",
         "icon": "$(check-all)"
+      },
+      {
+        "command": "claudeReview.acceptBinaries",
+        "title": "Keep All Binaries",
+        "category": "Claude Review"
+      },
+      {
+        "command": "claudeReview.rejectBinaries",
+        "title": "Undo All Binaries",
+        "category": "Claude Review"
       },
       {
         "command": "claudeReview.unlock",
@@ -254,6 +264,14 @@
           "when": "claudeReview.fileHasHunks && !claudeReview.running"
         },
         {
+          "command": "claudeReview.acceptBinaries",
+          "when": "false"
+        },
+        {
+          "command": "claudeReview.rejectBinaries",
+          "when": "false"
+        },
+        {
           "command": "claudeReview.undoAll",
           "when": "false"
         },
@@ -333,7 +351,19 @@
         "claudeReview.trackBash": {
           "type": "boolean",
           "default": true,
-          "description": "Also track files changed by Claude's Bash and PowerShell tools (sed, rm, Remove-Item, mv, codegen) using a snapshot of the project taken just before the first shell call of each turn. Changes you make yourself during a turn are captured too."
+          "description": "Also track files changed by Claude's Bash and PowerShell tools (sed, rm, Remove-Item, mv, codegen) and by file-writing MCP tools, using a snapshot of the project taken just before each call. Only changes made while the call runs count; a background call, or one with no reported end, stays open until the turn ends and counts every change since it started. Files you save in the editor during a call are skipped."
+        },
+        "claudeReview.snapshotBudgetSeconds": {
+          "type": "number",
+          "default": 20,
+          "minimum": 5,
+          "maximum": 50,
+          "description": "Longest time, in seconds, the snapshot taken before each shell call may take on a big project. Claude waits for the hook on every shell call, so values above 50 are not allowed and the whole hook run is held to about 45 seconds regardless, to keep each call responsive. When a snapshot runs out of time, shell changes may be missed and Claude Review warns you."
+        },
+        "claudeReview.showBinaryFiles": {
+          "type": "boolean",
+          "default": true,
+          "description": "List binary files (images, databases, archives) in the Claude Review tab and tree, in a collapsed Binary files group. When off, they are hidden from every view but still captured, and Keep All / Undo All still act on them."
         },
         "claudeReview.openOverviewOnStop": {
           "type": "boolean",

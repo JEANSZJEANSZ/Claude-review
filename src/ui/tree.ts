@@ -19,13 +19,14 @@ export function parseElement(el: string): ElementRef | undefined {
   return undefined;
 }
 
+const binariesId = (folderKey: string) => ['B', folderKey].join(SEP);
 const rootId = (folderKey: string) => ['R', folderKey].join(SEP);
 const dirId = (folderKey: string, dirPath: string) => ['D', folderKey, dirPath].join(SEP);
 export const fileId = (folderKey: string, relPath: string) => ['F', folderKey, relPath].join(SEP);
 
 interface Node {
   label: string;
-  kind: 'root' | 'dir' | 'file';
+  kind: 'root' | 'dir' | 'file' | 'binaries';
   uri: vscode.Uri;
   parent: string | undefined;
   children: string[];
@@ -72,6 +73,13 @@ export class ReviewTreeProvider implements vscode.TreeDataProvider<string>, vsco
   getTreeItem(el: string): vscode.TreeItem {
     const n = this.nodes.get(el);
     if (!n) return new vscode.TreeItem('');
+    if (n.kind === 'binaries') {
+      const item = new vscode.TreeItem(n.label, vscode.TreeItemCollapsibleState.Collapsed);
+      item.id = el;
+      item.iconPath = vscode.ThemeIcon.Folder;
+      item.contextValue = 'binaryGroup';
+      return item;
+    }
     if (n.kind !== 'file' || !n.file) {
       const item = new vscode.TreeItem(n.label, vscode.TreeItemCollapsibleState.Expanded);
       item.id = el;
@@ -103,7 +111,12 @@ export class ReviewTreeProvider implements vscode.TreeDataProvider<string>, vsco
       if (!store || store.files.length === 0) continue;
       const folderKey = folder.uri.toString();
       const trie: Trie = { dirs: new Map(), files: [] };
+      const binaries: PendingFile[] = [];
       for (const f of store.files) {
+        if (f.kind === 'binary') {
+          binaries.push(f);
+          continue;
+        }
         const parts = f.relPath.split('/');
         let t = trie;
         for (const seg of parts.slice(0, -1)) {
@@ -120,6 +133,16 @@ export class ReviewTreeProvider implements vscode.TreeDataProvider<string>, vsco
         roots.push(parent);
       }
       const top = this.emit(nodes, folder, folderKey, trie, '', parent);
+      if (binaries.length > 0 && this.set.showBinaryFiles) {
+        const gid = binariesId(folderKey);
+        nodes.set(gid, { label: `Binary files (${binaries.length})`, kind: 'binaries', uri: folder.uri, parent, children: [] });
+        for (const f of binaries) {
+          const id = fileId(folderKey, f.relPath);
+          nodes.set(id, { label: f.relPath, kind: 'file', uri: vscode.Uri.file(f.absPath), parent: gid, children: [], file: f });
+          nodes.get(gid)!.children.push(id);
+        }
+        top.push(gid);
+      }
       if (!parent) roots.push(...top);
       else nodes.get(parent)!.children = top;
     }

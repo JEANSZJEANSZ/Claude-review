@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.4.0
+
+- Shell changes are now captured per call: only files that change while one of Claude's shell commands runs are counted. Files you save yourself in the editor during that time are skipped. While a background shell call (or a call Claude Code reports no end for) is still open, every change since it started is counted, until it ends or the turn ends.
+- File-writing MCP tools (names containing write, edit, create, move, rename, delete, file or patch) are captured like shell commands. Tool calls made by subagents are captured too.
+- Git repos nested inside other inner repos, and repos created during a turn, are now tracked. When Claude runs `git init` in a folder that already had files, those files are never shown as added, so Undo never deletes them: a file in the folder's snapshot keeps its old content, and one the snapshot did not hold (for example one the outer .gitignore ignores) is not tracked.
+- A file a shell command adds shows as added only when it was created during that command (by file creation time). Older files that merely appear, for example after a .gitignore edit stops ignoring them, are not shown as added. A renamed file (`mv a b`) shows only as a deletion of the old path. Where the file system reports no creation time (some Linux setups), or a tool backdates it (macOS `tar`/`unzip`/`cp -p`/`rsync -a`, Windows `robocopy /COPY:T`), new files from shell commands may not show as added.
+- Small gitignored files (up to 1 MB, for example .env) changed by a shell command are now captured, at most 2,000 per snapshot. Ignored folders such as node_modules are still skipped. An ignored file that grows past 1 MB stops being tracked.
+- A warning appears when shell changes may have been missed (snapshot timed out, too many files, still indexing). It has Show Log, Don't Show Again (for that folder) and Dismiss.
+- After a snapshot times out, indexing continues in the background, so the next turn is faster.
+- New setting `claudeReview.snapshotBudgetSeconds` (default 20): the longest time a snapshot may take.
+- Binary files are grouped in a collapsed "Binary files (N)" section at the bottom. They are still tracked and can be undone. New setting `claudeReview.showBinaryFiles` (default on); turn it off to hide them. When hidden, the Review tab says how many hidden binary files are pending.
+- Enable closes its own preview tabs after you confirm. If an open editor blocks the write, it says "Close any editor showing .claude/settings.local.json and run Enable again".
+- Enabled workspaces get two more hook entries (`PostToolUse` and `PostToolUseFailure`, so a failed shell call is closed at once too). They are refreshed on activation; if shell changes still don't show, run Enable again.
+
 ## 0.3.2
 
 - Files Claude creates or changes with Bash are now detected when the opened folder holds other git repos (for example a folder with a frontend and a backend repo). Each inner repo is snapshotted on its own and uses its own .gitignore.

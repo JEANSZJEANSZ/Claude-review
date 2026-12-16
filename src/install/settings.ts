@@ -1,8 +1,10 @@
-export type HookEvent = 'UserPromptSubmit' | 'PreToolUse' | 'Stop';
+export type HookEvent = 'UserPromptSubmit' | 'PreToolUse' | 'PostToolUse' | 'PostToolUseFailure' | 'Stop';
 
 const MARKER = '--claude-review';
-const EVENTS: HookEvent[] = ['UserPromptSubmit', 'PreToolUse', 'Stop'];
-const PRE_TOOL_MATCHER = 'Write|Edit|MultiEdit|NotebookEdit|Bash|PowerShell';
+const EVENTS: HookEvent[] = ['UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'PostToolUseFailure', 'Stop'];
+/** Events whose entry carries the tool matcher. */
+const TOOL_EVENTS: HookEvent[] = ['PreToolUse', 'PostToolUse', 'PostToolUseFailure'];
+const PRE_TOOL_MATCHER = 'Write|Edit|MultiEdit|NotebookEdit|Bash|PowerShell|mcp__.*';
 
 export class SettingsParseError extends Error {
   constructor(message: string) {
@@ -72,7 +74,7 @@ export function mergeHooks(settings: object, hookJsPath: string): object {
   if (out.hooks === undefined) out.hooks = {};
   for (const ev of EVENTS) {
     const group: Json = {};
-    if (ev === 'PreToolUse') group.matcher = PRE_TOOL_MATCHER;
+    if (TOOL_EVENTS.includes(ev)) group.matcher = PRE_TOOL_MATCHER;
     group.hooks = [{ type: 'command', command: hookCommand(hookJsPath, ev) }];
     if (out.hooks[ev] === undefined) out.hooks[ev] = [];
     out.hooks[ev].push(group);
@@ -111,9 +113,18 @@ export function parseSettings(text: string): object {
   return v as object;
 }
 
-/** True when our PreToolUse hook carries the current matcher (older installs lack `Bash` / `PowerShell`). */
+/** True when our PreToolUse, PostToolUse and PostToolUseFailure hooks all carry the current matcher (older installs lack Bash / PowerShell / mcp__, PostToolUse or PostToolUseFailure). */
 export function hasCurrentMatcher(settings: object): boolean {
-  const groups = (settings as Json).hooks?.PreToolUse;
-  if (!Array.isArray(groups)) return false;
-  return groups.some((g) => g && g.matcher === PRE_TOOL_MATCHER && Array.isArray(g.hooks) && g.hooks.some(isOurs));
+  return TOOL_EVENTS.every((ev) => {
+    const groups = (settings as Json).hooks?.[ev];
+    return Array.isArray(groups) && groups.some((g) => g && g.matcher === PRE_TOOL_MATCHER && Array.isArray(g.hooks) && g.hooks.some(isOurs));
+  });
+}
+
+/** A write failure from a file/folder something still holds open (Windows delete-pending) gets a next step. */
+export function writeErrorHint(e: unknown): string {
+  const msg = e instanceof Error ? e.message : String(e);
+  const code = (e as NodeJS.ErrnoException | undefined)?.code;
+  const denied = code === 'EPERM' || code === 'EACCES' || /\b(EPERM|EACCES)\b/.test(msg);
+  return denied ? `${msg}. Close any editor showing .claude/settings.local.json and run Enable again` : msg;
 }

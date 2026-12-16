@@ -1,5 +1,5 @@
 import { plural } from '../shared/plural';
-import type { PendingFile } from '../shared/types';
+import type { FileKind, PendingFile } from '../shared/types';
 import { buildDiffRows, deletedFileRows, type DiffRow } from './diffRows';
 
 export interface OverviewRow {
@@ -10,6 +10,7 @@ export interface OverviewRow {
   added: number;
   removed: number;
   isBinary: boolean;
+  kind: FileKind;
   /** Displayed diff (empty for binary files or when the baseline text is unavailable). */
   diff: DiffRow[];
   /** Syntax-highlighted HTML per line (0-based) of the baseline and current text, when available. */
@@ -20,7 +21,11 @@ export interface OverviewModel {
   running: boolean;
   fileCount: number;
   changeCount: number;
-  groups: { folderName: string; rows: OverviewRow[] }[];
+  /** Visible binary files (listed in each folder's `binaries`, not in `rows`). */
+  binaryCount: number;
+  /** Binary files the `showBinaryFiles` setting keeps out of the page. */
+  hiddenBinaryCount: number;
+  groups: { folderKey: string; folderName: string; rows: OverviewRow[]; binaries: OverviewRow[] }[];
 }
 
 /** Shortcut texts shown on the controls ('' hides the hint). */
@@ -36,18 +41,29 @@ const NO_KEYS: OverviewKeys = { keep: '', undo: '', next: '', prev: '' };
 export function buildOverviewModel(
   running: boolean,
   files: { folderKey: string; folderName: string; file: PendingFile; baseText?: string }[],
+  showBinary = true,
 ): OverviewModel {
-  const byFolder = new Map<string, { folderName: string; rows: OverviewRow[] }>();
+  const byFolder = new Map<string, OverviewModel['groups'][number]>();
   let changeCount = 0;
+  let binaryCount = 0;
+  let hiddenBinaryCount = 0;
+  let fileCount = 0;
   for (const { folderKey, folderName, file, baseText } of files) {
+    const binary = file.kind === 'binary';
+    if (binary && !showBinary) {
+      hiddenBinaryCount++;
+      continue;
+    }
+    fileCount++;
+    if (binary) binaryCount++;
     changeCount += file.hunks.length;
     let group = byFolder.get(folderKey);
-    if (!group) byFolder.set(folderKey, (group = { folderName, rows: [] }));
+    if (!group) byFolder.set(folderKey, (group = { folderKey, folderName, rows: [], binaries: [] }));
     let diff: DiffRow[] = [];
     if (!file.isBinary && baseText !== undefined) {
       diff = file.status === 'deleted' && file.hunks.length === 0 ? deletedFileRows(baseText) : buildDiffRows(baseText, file.hunks);
     }
-    group.rows.push({
+    (binary ? group.binaries : group.rows).push({
       folderKey,
       folderName,
       relPath: file.relPath,
@@ -55,12 +71,17 @@ export function buildOverviewModel(
       added: file.hunks.reduce((n, h) => n + h.curLines.length, 0),
       removed: file.hunks.reduce((n, h) => n + h.baseLines.length, 0),
       isBinary: file.isBinary,
+      kind: file.kind,
       diff,
     });
   }
   const groups = [...byFolder.values()];
-  for (const g of groups) g.rows.sort((a, b) => (a.relPath < b.relPath ? -1 : a.relPath > b.relPath ? 1 : 0));
-  return { running, fileCount: files.length, changeCount, groups };
+  const byPath = (a: OverviewRow, b: OverviewRow) => (a.relPath < b.relPath ? -1 : a.relPath > b.relPath ? 1 : 0);
+  for (const g of groups) {
+    g.rows.sort(byPath);
+    g.binaries.sort(byPath);
+  }
+  return { running, fileCount, changeCount, binaryCount, hiddenBinaryCount, groups };
 }
 
 const esc = (s: string): string =>
@@ -112,6 +133,10 @@ body.vscode-light .pill.keep { color: #fff; background: #2e7d32; }
 body.vscode-light .pill.keep:hover:not([disabled]) { background: #388e3c; }
 .ghost { color: var(--vscode-foreground); background: transparent; border-radius: var(--pill-radius); padding: 2px 8px; }
 .ghost:hover:not([disabled]) { background: var(--vscode-toolbar-hoverBackground); }
+.binaries { margin: 16px 16px 0; }
+.binaries > summary { cursor: pointer; display: flex; align-items: center; gap: 8px; padding: 4px 0; font-weight: 600; opacity: .8; }
+.binaries > summary .sp { flex: 1; }
+.binaries .file { margin: 8px 0; }
 .note { padding: 10px 14px; color: var(--vscode-descriptionForeground); }
 .empty { padding: 48px 16px; text-align: center; opacity: .8; font-size: 1.1em; }
 .bar { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); z-index: 5; display: flex; align-items: center; gap: 6px; padding: 5px 8px; border-radius: 9px; background: var(--vscode-editorWidget-background, #1f2933); border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border)); box-shadow: 0 4px 16px rgba(0,0,0,.35); }
@@ -124,6 +149,18 @@ body.vscode-light .pill.keep:hover:not([disabled]) { background: #388e3c; }
 const SCRIPT = `
 const vscode = acquireVsCodeApi();
 const state = vscode.getState() || { current: 0 };
+state.openBinaries = state.openBinaries || [];
+/** Binary groups the user opened (by folder), kept across re-renders. */
+function restoreOpen() {
+  document.querySelectorAll('details.binaries').forEach((d) => { d.open = state.openBinaries.includes(d.dataset.folder); });
+}
+document.addEventListener('toggle', (e) => {
+  const d = e.target;
+  if (!d.matches || !d.matches('details.binaries')) return;
+  const f = d.dataset.folder;
+  state.openBinaries = state.openBinaries.filter((x) => x !== f).concat(d.open ? [f] : []);
+  vscode.setState(state);
+}, true);
 const hunks = () => [...document.querySelectorAll('.hunk')];
 /** A change's identity across updates: file and content (hunk ids also carry line numbers, which shift). */
 function keyOf(h) {
@@ -131,7 +168,7 @@ function keyOf(h) {
   return b ? JSON.stringify([b.dataset.folder, b.dataset.path, b.dataset.hunk.split(':').pop()]) : '';
 }
 /** A stop: each change, and each file with no changes (binary, deleted...), in page order. */
-const stops = () => [...document.querySelectorAll('.hunk, .file')].filter((e) => e.classList.contains('hunk') || !e.querySelector('.hunk'));
+const stops = () => [...document.querySelectorAll('.hunk, .file')].filter((e) => !e.closest('.binaries') && (e.classList.contains('hunk') || !e.querySelector('.hunk')));
 function stopKey(e) {
   return e.classList.contains('hunk') ? keyOf(e) : JSON.stringify(['file', e.dataset.folder, e.dataset.path]);
 }
@@ -203,7 +240,7 @@ function currentIndex() {
 }
 function send(el) {
   const d = el.dataset;
-  if (d.action !== 'open') after = keysAfter(el);
+  if (d.action !== 'open' && !el.closest('.binaries')) after = keysAfter(el);
   vscode.postMessage({ type: d.action, folderKey: d.folder, relPath: d.path, hunkId: d.hunk });
 }
 function act(type) {
@@ -216,6 +253,7 @@ document.addEventListener('click', (e) => {
   if (hunk) setCurrent(hunks().indexOf(hunk), false);
   const el = e.target.closest('[data-action]');
   if (!el || el.disabled) return;
+  if (el.closest('summary')) e.preventDefault(); // a button in the group header must not fold the group
   const a = el.dataset.action;
   if (a === 'next') return step(1);
   if (a === 'prev') return step(-1);
@@ -245,6 +283,7 @@ window.addEventListener('message', (e) => {
   document.getElementById('files').innerHTML = m.files;
   document.getElementById('bar').innerHTML = m.bar;
   document.getElementById('bar').hidden = !m.bar;
+  restoreOpen();
   measureTop();
   // After an action from this page, go to the next stop below it (a change, or a file with no changes) and scroll
   // there. On Claude's or other updates, keep the same change current and never scroll.
@@ -264,6 +303,7 @@ function measureTop() {
 }
 window.addEventListener('resize', measureTop);
 measureTop();
+restoreOpen();
 setCurrent(currentIndex(), false);
 probe();
 // After a reload (the page is rebuilt from its first HTML) the host answers with the current content.
@@ -337,6 +377,20 @@ function renderFile(r: OverviewRow, disabled: boolean, keys: OverviewKeys): stri
   return `<section class="file" ${data}>${head}<div class="code">${body}</div></section>`;
 }
 
+/** One folder's collapsed `Binary files (N)` group: header buttons for the whole group, each row keeps its own. */
+function renderBinaries(g: OverviewModel['groups'][number], disabled: boolean, keys: OverviewKeys): string {
+  if (g.binaries.length === 0) return '';
+  const dis = disabled ? ' disabled' : '';
+  const data = `data-folder="${esc(g.folderKey)}"`;
+  return (
+    `<details class="binaries" ${data}><summary><span>Binary files (${g.binaries.length})</span><span class="sp"></span>` +
+    `<button class="ghost" data-action="rejectBinaries" ${data}${dis}>Undo All Binaries</button>` +
+    `<button class="pill keep" data-action="acceptBinaries" ${data}${dis}>Keep All Binaries</button></summary>` +
+    g.binaries.map((r) => renderFile(r, disabled, keys)).join('') +
+    '</details>'
+  );
+}
+
 /** The parts of the page that change on every store update. */
 export function renderOverviewParts(
   model: OverviewModel,
@@ -348,21 +402,28 @@ export function renderOverviewParts(
     ? 'Claude editing…'
     : model.fileCount === 0
       ? 'Claude Review'
-      : `Claude Review — ${plural(model.fileCount, 'file')}, ${plural(model.changeCount, 'change')}`;
+      : model.fileCount === model.binaryCount
+        ? `Claude Review — ${plural(model.binaryCount, 'binary file')}`
+        : `Claude Review — ${plural(model.fileCount - model.binaryCount, 'file')}, ${plural(model.changeCount, 'change')}`;
   const actions =
-    model.fileCount > 0
+    model.fileCount > 0 || model.hiddenBinaryCount > 0
       ? `<button class="ghost" data-action="rejectAll"${dis}>Undo All</button><button class="pill keep" data-action="acceptAll"${dis}>Keep All</button>`
       : '';
   const top = `<h1>${esc(title)}</h1>${actions}`;
   const showFolders = model.groups.length > 1;
   const files =
     model.fileCount === 0
-      ? '<div class="empty">All changes reviewed.</div>'
+      ? `<div class="empty">All changes reviewed.${
+          model.hiddenBinaryCount > 0
+            ? `<br>${plural(model.hiddenBinaryCount, 'hidden binary file')} still pending. Keep All / Undo All act on ${model.hiddenBinaryCount === 1 ? 'it' : 'them'}.`
+            : ''
+        }</div>`
       : model.groups
           .map(
             (g) =>
               (showFolders ? `<div class="folder">${esc(g.folderName)}</div>` : '') +
-              g.rows.map((r) => renderFile(r, model.running, keys)).join(''),
+              g.rows.map((r) => renderFile(r, model.running, keys)).join('') +
+              renderBinaries(g, model.running, keys),
           )
           .join('');
   const k = (s: string) => (s ? ` title="${esc(s)}"` : '');

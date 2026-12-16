@@ -1,8 +1,8 @@
 import { execSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, promises as fsp, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, promises as fsp, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path, { join } from 'node:path';
-import { afterEach, beforeAll, beforeEach, describe, expect, test } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest';
 import { runHook } from '../../src/hook/hook';
 import { readState, writeState } from '../../src/hook/state';
 import { baselinePath, storageDirFor } from '../../src/shared/paths';
@@ -15,7 +15,13 @@ let env: NodeJS.ProcessEnv;
 // Bundled-hook test needs dist/hook.js: rebuild if missing or older than the source.
 beforeAll(() => {
   const dist = 'dist/hook.js';
-  if (!existsSync(dist) || statSync(dist).mtimeMs < statSync('src/hook/hook.ts').mtimeMs) {
+  const newest = (dir: string): number =>
+    readdirSync(dir, { withFileTypes: true }).reduce(
+      (m, d) => Math.max(m, d.isDirectory() ? newest(join(dir, d.name)) : statSync(join(dir, d.name)).mtimeMs),
+      0,
+    );
+  const src = Math.max(newest('src/hook'), newest('src/shared'));
+  if (!existsSync(dist) || statSync(dist).mtimeMs < src) {
     execSync('node esbuild.mjs', { stdio: 'ignore' });
   }
 }, 60000);
@@ -66,7 +72,7 @@ describe('runHook', () => {
     write(proj, 'triangle.py', 'print(1)\n');
     await runHook(['--claude-review', 'UserPromptSubmit'], '{}', e);
     await runHook(pre, JSON.stringify({ tool_name: 'PowerShell', tool_input: { command: 'Remove-Item triangle.py' } }), e);
-    expect((await readState(storageDirFor(proj, env))).snapshot).toBeTruthy();
+    expect((await readState(storageDirFor(proj, env))).calls).toBeTruthy();
     rmSync(join(proj, 'triangle.py'));
     await runHook(['--claude-review', 'Stop'], '{}', e);
     expect(readBaseline(proj, 'triangle.py').content).toBe('print(1)\n');
@@ -156,7 +162,11 @@ describe('multi-folder routing', () => {
       const good2 = storageDirFor(proj3, env);
       const bad = join(home, 'badlinked');
       await writeState(bad, true, undefined, undefined, sd);
-      mkdirSync(join(bad, 'state.json.tmp')); // makes the next state write fail
+      const realRename = fsp.rename;
+      vi.spyOn(fsp, 'rename').mockImplementation(async (a, b) => {
+        if (String(b).includes('badlinked')) throw new Error('EACCES: simulated');
+        return realRename(a, b);
+      }); // makes the bad folder's next state write fail
       mark(proj, [proj], { trackBash: false });
       await writeState(good, true, undefined, undefined, sd);
       await writeState(good2, true, undefined, undefined, sd);
@@ -167,6 +177,7 @@ describe('multi-folder routing', () => {
       expect((await readState(good2)).running).toBe(false);
       expect(readFileSync(join(sd, 'hook.log'), 'utf8')).toContain('unlock failed');
     } finally {
+      vi.restoreAllMocks();
       await fsp.rm(proj3, { recursive: true, force: true });
     }
   });
@@ -249,7 +260,7 @@ describe('multi-folder routing', () => {
     await runHook(ups, '{}', e);
     await runHook(pre, JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'rm' } }), e);
     const other = storageDirFor(proj2, env);
-    expect((await readState(other)).snapshot).toBeTruthy();
+    expect((await readState(other)).calls).toBeTruthy();
     expect((await readState(other)).running).toBe(true);
     expect((await readState(storageDirFor(proj, env))).linked).toEqual([other]);
     rmSync(join(proj2, 'gone.txt'));
@@ -257,6 +268,25 @@ describe('multi-folder routing', () => {
     expect(readBaseline(proj2, 'gone.txt').content).toBe('was here\n');
     expect((await readState(other)).running).toBe(false);
     expect((await readState(storageDirFor(proj, env))).running).toBe(false);
+  }, 60_000);
+  test('PostToolUse closes the call window in sibling folders too and keeps them locked until Stop', async () => {
+    mark(proj, [proj, proj2]);
+    mark(proj2, [proj, proj2]);
+    write(proj2, 'gone.txt', 'was here\n');
+    const e = { ...env, CLAUDE_PROJECT_DIR: proj };
+    const input = JSON.stringify({ tool_name: 'Bash', tool_use_id: 'T1', tool_input: { command: 'rm' } });
+    await runHook(ups, '{}', e);
+    await runHook(pre, input, e);
+    const other = storageDirFor(proj2, env);
+    expect(Object.keys((await readState(other)).calls ?? {})).toEqual(['T1']);
+    rmSync(join(proj2, 'gone.txt'));
+    await runHook(['--claude-review', 'PostToolUse'], input, e);
+    expect(readBaseline(proj2, 'gone.txt').content).toBe('was here\n');
+    const st = await readState(other);
+    expect(st.calls).toBeUndefined();
+    expect(st.running).toBe(true);
+    await runHook(stop, '{}', e);
+    expect((await readState(other)).running).toBe(false);
   }, 60_000);
   test('sibling with trackBash off is not snapshotted or linked', async () => {
     mark(proj, [proj, proj2]);
@@ -268,4 +298,70 @@ describe('multi-folder routing', () => {
     expect((await readState(storageDirFor(proj, env))).linked).toBeUndefined();
     expect((await readState(storageDirFor(proj2, env))).running).toBe(false);
   }, 60_000);
+});
+
+describe('subagent and MCP hook payloads (built dist/hook.js)', () => {
+  const hook = (event: string, payload: object, e: NodeJS.ProcessEnv) => {
+    const r = spawnSync('node', ['dist/hook.js', '--claude-review', event], { input: JSON.stringify(payload), env: e, timeout: 60_000 });
+    expect(r.status).toBe(0);
+    expect(r.stdout.toString()).toBe(''); // the hook never prints to Claude
+  };
+
+  test('a subagent Bash call (agent_id/agent_type present) opens and closes a window, and the changed file gets a baseline', async () => {
+    const e = { ...env, CLAUDE_PROJECT_DIR: proj };
+    write(proj, 'sub.txt', 'before\n');
+    hook('UserPromptSubmit', {}, e);
+    const call = {
+      session_id: 's1',
+      cwd: proj,
+      agent_id: 'agent-abc123',
+      agent_type: 'general-purpose',
+      tool_name: 'Bash',
+      tool_use_id: 'toolu_sub1',
+      tool_input: { command: 'echo after > sub.txt' },
+    };
+    hook('PreToolUse', call, e);
+    expect(Object.keys((await readState(storageDirFor(proj, env))).calls ?? {})).toEqual(['toolu_sub1']);
+    write(proj, 'sub.txt', 'after\n');
+    hook('PostToolUse', { ...call, tool_response: { stdout: '' } }, e);
+    expect(readBaseline(proj, 'sub.txt').content).toBe('before\n');
+    const st = await readState(storageDirFor(proj, env));
+    expect(st.calls).toBeUndefined();
+    expect(st.running).toBe(true);
+    hook('Stop', { agent_id: 'agent-abc123', agent_type: 'general-purpose' }, e);
+    expect((await readState(storageDirFor(proj, env))).running).toBe(false);
+  }, 120_000);
+
+  test('mcp__fs__write_file with { path, content } is windowed and the overwritten file gets a baseline', async () => {
+    const e = { ...env, CLAUDE_PROJECT_DIR: proj };
+    write(proj, 'mcp.txt', 'old\n');
+    hook('UserPromptSubmit', {}, e);
+    const call = {
+      session_id: 's1',
+      cwd: proj,
+      agent_id: 'agent-abc123',
+      agent_type: 'general-purpose',
+      tool_name: 'mcp__fs__write_file',
+      tool_use_id: 'toolu_mcp1',
+      tool_input: { path: join(proj, 'mcp.txt'), content: 'new\n' },
+    };
+    hook('PreToolUse', call, e);
+    expect(Object.keys((await readState(storageDirFor(proj, env))).calls ?? {})).toEqual(['toolu_mcp1']);
+    write(proj, 'mcp.txt', 'new\n');
+    write(proj, 'created.txt', 'fresh\n');
+    hook('PostToolUse', call, e);
+    expect(readBaseline(proj, 'mcp.txt').content).toBe('old\n');
+    expect(readBaseline(proj, 'created.txt').existed).toBe(false);
+    expect((await readState(storageDirFor(proj, env))).calls).toBeUndefined();
+    hook('Stop', {}, e);
+    expect((await readState(storageDirFor(proj, env))).running).toBe(false);
+  }, 120_000);
+
+  test('an MCP tool whose name is not file-writing is not windowed', async () => {
+    const e = { ...env, CLAUDE_PROJECT_DIR: proj };
+    hook('UserPromptSubmit', {}, e);
+    hook('PreToolUse', { tool_name: 'mcp__search__query', tool_use_id: 'toolu_q', tool_input: { q: 'x' } }, e);
+    expect((await readState(storageDirFor(proj, env))).calls).toBeUndefined();
+    hook('Stop', {}, e);
+  }, 120_000);
 });

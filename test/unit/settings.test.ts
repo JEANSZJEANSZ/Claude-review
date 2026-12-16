@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { hasCurrentMatcher, hookCommand, isEnabled, mergeHooks, parseSettings, removeHooks, SettingsParseError } from '../../src/install/settings';
+import { hasCurrentMatcher, hookCommand, isEnabled, mergeHooks, parseSettings, removeHooks, SettingsParseError, writeErrorHint } from '../../src/install/settings';
 
 const P = 'C:/ext/dist/hook.js';
 
@@ -15,10 +15,10 @@ describe('settings', () => {
   test('hookCommand uses forward slashes', () => {
     expect(hookCommand('C:\\ext\\dist\\hook.js', 'Stop')).toBe('node "C:/ext/dist/hook.js" --claude-review Stop');
   });
-  test('merge into empty settings adds 3 events', () => {
+  test('merge into empty settings adds 5 events', () => {
     const s = mergeHooks({}, P) as any;
-    expect(Object.keys(s.hooks).sort()).toEqual(['PreToolUse', 'Stop', 'UserPromptSubmit']);
-    expect(s.hooks.PreToolUse[0].matcher).toBe('Write|Edit|MultiEdit|NotebookEdit|Bash|PowerShell');
+    expect(Object.keys(s.hooks).sort()).toEqual(['PostToolUse', 'PostToolUseFailure', 'PreToolUse', 'Stop', 'UserPromptSubmit']);
+    expect(s.hooks.PreToolUse[0].matcher).toBe('Write|Edit|MultiEdit|NotebookEdit|Bash|PowerShell|mcp__.*');
     expect(s.hooks.UserPromptSubmit[0].matcher).toBeUndefined();
     expect(s.hooks.Stop[0].hooks[0].command).toBe('node "C:/ext/dist/hook.js" --claude-review Stop');
   });
@@ -27,6 +27,29 @@ describe('settings', () => {
     expect(hasCurrentMatcher(old)).toBe(false);
     expect(hasCurrentMatcher(mergeHooks(old, P))).toBe(true);
     expect(hasCurrentMatcher({})).toBe(false);
+  });
+  test('install without PostToolUse is stale; merge adds it; removeHooks drops it', () => {
+    const m = mergeHooks({}, P) as any;
+    expect(m.hooks.PostToolUse[0].matcher).toBe('Write|Edit|MultiEdit|NotebookEdit|Bash|PowerShell|mcp__.*');
+    const noPost = JSON.parse(JSON.stringify(m));
+    delete noPost.hooks.PostToolUse;
+    expect(hasCurrentMatcher(noPost)).toBe(false);
+    expect(hasCurrentMatcher(mergeHooks(noPost, P))).toBe(true);
+    expect(removeHooks(m)).toEqual({});
+  });
+  test('install without PostToolUseFailure is stale; merge adds it with the tool matcher; removeHooks drops it', () => {
+    const m = mergeHooks({}, P) as any;
+    expect(m.hooks.PostToolUseFailure[0].matcher).toBe('Write|Edit|MultiEdit|NotebookEdit|Bash|PowerShell|mcp__.*');
+    expect(m.hooks.PostToolUseFailure[0].hooks[0].command).toBe('node "C:/ext/dist/hook.js" --claude-review PostToolUseFailure');
+    const noFail = JSON.parse(JSON.stringify(m));
+    delete noFail.hooks.PostToolUseFailure;
+    expect(hasCurrentMatcher(noFail)).toBe(false);
+    const refreshed = mergeHooks(noFail, P) as any;
+    expect(hasCurrentMatcher(refreshed)).toBe(true);
+    expect(refreshed.hooks.PostToolUseFailure).toHaveLength(1);
+    expect(removeHooks(m)).toEqual({});
+    const user = { hooks: { PostToolUseFailure: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'notify.sh' }] }] } };
+    expect(removeHooks(mergeHooks(user, P))).toEqual(user);
   });
   test('merge keeps unrelated hooks and other keys', () => {
     const user = { model: 'opus', hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'lint.sh' }] }] } };
@@ -102,5 +125,17 @@ describe('settings', () => {
     mixed.hooks.Stop[0].hooks.splice(1, 0, { type: 'command', command: hookCommand(P, 'Stop') });
     expect(removeHooks(mixed)).toEqual(user);
     expect(removeHooks(mergeHooks(mixed, P))).toEqual(user);
+  });
+});
+
+describe('writeErrorHint', () => {
+  test('EPERM/EACCES gets a next step', () => {
+    const e = Object.assign(new Error("EPERM: operation not permitted, open 'x'"), { code: 'EPERM' });
+    expect(writeErrorHint(e)).toBe("EPERM: operation not permitted, open 'x'. Close any editor showing .claude/settings.local.json and run Enable again");
+    expect(writeErrorHint(new Error('EACCES: denied'))).toContain('run Enable again');
+  });
+  test('other errors pass through unchanged', () => {
+    expect(writeErrorHint(new Error('ENOSPC: full'))).toBe('ENOSPC: full');
+    expect(writeErrorHint('boom')).toBe('boom');
   });
 });

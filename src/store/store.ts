@@ -7,7 +7,7 @@ import { readState } from '../hook/state';
 import { plural } from '../shared/plural';
 import { retryTransient } from '../shared/retry';
 import { baselinePath, fileId, toRelPath } from '../shared/paths';
-import type { BaselineRecord, FileStatus, Hunk, PendingFile } from '../shared/types';
+import type { BaselineRecord, FileKind, FileStatus, Hunk, PendingFile } from '../shared/types';
 import type { CurrentFileIO } from './io';
 
 /** Thrown by every mutating operation while Claude is running (state.json running=true). */
@@ -50,6 +50,7 @@ interface Analysis {
   baseText: string | undefined;
   curText: string | undefined;
   isBinary: boolean;
+  kind: FileKind;
   /** How the text sides are stored on disk (UTF-16 keeps its BOM); utf8 when neither side has a BOM. */
   enc: TextEncoding;
   hunks: Hunk[];
@@ -117,7 +118,16 @@ function analyze(rec: BaselineRecord, cur: Buffer | undefined): Analysis {
   // A file whose only difference is its line endings has nothing to review (the diff ignores them too).
   const resolved = sameBytes || (rec.existed && present && !isBinary && sameIgnoringEol(baseText, curText));
   const hunks = isBinary || resolved ? [] : computeHunks(baseText, curText);
-  return { resolved, status, baseText, curText, isBinary, enc, hunks };
+  // `binary`: real binary content (a binary baseline, or NUL bytes in the first 8 KB, that is not UTF-16 text).
+  // `undecodable`: no hunks for another reason (an encoding switch, odd UTF-16) and it stays in the main list.
+  let kind: FileKind = 'text';
+  if (isBinary) {
+    // Real binary content has a NUL byte in its first 8 KB; legacy-encoded text (Shift-JIS, CP1252...) has none.
+    const baseBinary = rec.existed && baseDec === undefined && baseBytes.subarray(0, 8192).includes(0);
+    const curBinary = cur !== undefined && curDec === undefined && cur.subarray(0, 8192).includes(0);
+    kind = baseBinary || curBinary ? 'binary' : 'undecodable';
+  }
+  return { resolved, status, baseText, curText, isBinary, kind, enc, hunks };
 }
 
 /**
@@ -139,6 +149,7 @@ export class ReviewStore {
   private _files: readonly PendingFile[] = [];
   private _running = false;
   private _stateUpdatedAt = '';
+  private _turnStartedAt: number | undefined;
   private baseTexts = new Map<string, string>();
   private readonly listeners = new Set<() => void>();
   private opChain: Promise<unknown> = Promise.resolve();
@@ -162,6 +173,11 @@ export class ReviewStore {
   /** `updatedAt` of the last read state.json; changes whenever a turn starts or stops. */
   get stateUpdatedAt(): string {
     return this._stateUpdatedAt;
+  }
+
+  /** Epoch ms of the UserPromptSubmit that began the current (or last) turn; undefined for a state from an older hook. */
+  get turnStartedAt(): number | undefined {
+    return this._turnStartedAt;
   }
 
   onDidChange(listener: () => void): { dispose(): void } {
@@ -229,6 +245,15 @@ export class ReviewStore {
     return this.mutate(() => this.forEachFile('reject', (rel) => this.rejectFileUnlocked(rel)));
   }
 
+  /** Keep / Undo every binary file of this folder (also those the Review tab hides). */
+  acceptBinaries(): Promise<void> {
+    return this.mutate(() => this.forEachFile('accept', (rel) => this.acceptFileUnlocked(rel), true));
+  }
+
+  rejectBinaries(): Promise<void> {
+    return this.mutate(() => this.forEachFile('reject', (rel) => this.rejectFileUnlocked(rel), true));
+  }
+
   // ---- internals ----
 
   private mutate(fn: () => Promise<void>): Promise<void> {
@@ -248,8 +273,8 @@ export class ReviewStore {
     return run;
   }
 
-  private async forEachFile(verb: string, op: (relPath: string) => Promise<void>): Promise<void> {
-    const snapshot = this._files.map((f) => f.relPath);
+  private async forEachFile(verb: string, op: (relPath: string) => Promise<void>, binariesOnly = false): Promise<void> {
+    const snapshot = this._files.filter((f) => !binariesOnly || f.kind === 'binary').map((f) => f.relPath);
     const errors: unknown[] = [];
     const relPaths: string[] = [];
     for (const rel of snapshot) {
@@ -377,7 +402,7 @@ export class ReviewStore {
         }
         continue;
       }
-      files.push({ relPath: rec.relPath, absPath: abs, status: a.status, isBinary: a.isBinary, hunks: a.hunks });
+      files.push({ relPath: rec.relPath, absPath: abs, status: a.status, isBinary: a.isBinary, kind: a.kind, hunks: a.hunks });
       if (!a.isBinary && a.baseText !== undefined) baseTexts.set(rec.relPath, a.baseText);
     }
     files.sort((x, y) => (x.relPath < y.relPath ? -1 : x.relPath > y.relPath ? 1 : 0));
@@ -385,6 +410,7 @@ export class ReviewStore {
     this._files = files;
     this._running = running;
     this._stateUpdatedAt = state.updatedAt;
+    this._turnStartedAt = state.turnStartedAt;
     this.baseTexts = baseTexts;
     for (const l of [...this.listeners]) {
       try {

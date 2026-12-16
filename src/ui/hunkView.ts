@@ -2,6 +2,7 @@ import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { projectId } from '../shared/paths';
 import type { Hunk } from '../shared/types';
+import { reviewable } from '../shared/reviewable';
 import { BASELINE_SCHEME, baselineUri, emptyUri } from './baselineProvider';
 import { hunkLensLine, hunkStartLine } from './codeLens';
 import { DiffSettings } from './diffSettings';
@@ -18,7 +19,6 @@ export interface AdvanceToken {
 }
 
 const sameFile = (a: PendingRef, b: PendingRef) => a.store === b.store && a.file.relPath === b.file.relPath;
-const reviewable = (p: PendingRef) => p.file.status === 'deleted' || p.file.isBinary || p.file.hunks.length > 0;
 
 /** Inline diff editor review of one pending file, hunk navigation, and the settings that go with it. */
 export class HunkView implements vscode.Disposable {
@@ -195,7 +195,7 @@ export class HunkView implements vscode.Disposable {
         return true;
       }
     }
-    const all = this.set.pending().filter((p) => p.file.status === 'deleted' || p.file.hunks.length > 0);
+    const all = this.set.pending().filter((p) => p.file.kind !== 'binary' && (p.file.status === 'deleted' || p.file.hunks.length > 0));
     const i = all.findIndex((p) => p.store === here.store && p.file.relPath === here.file.relPath);
     const order = dir > 0 ? [...all.slice(i + 1), ...all.slice(0, i + 1)] : [...all.slice(0, i).reverse(), ...all.slice(i).reverse()];
     const target = order.find((p) => !p.file.isBinary);
