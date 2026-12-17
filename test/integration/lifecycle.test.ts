@@ -3,8 +3,9 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { captureBaseline } from '../../src/hook/capture';
+import { runHook } from '../../src/hook/hook';
 import { writeState } from '../../src/hook/state';
-import { storageDirFor } from '../../src/shared/paths';
+import { baselinePath, storageDirFor } from '../../src/shared/paths';
 import { retryTransient } from '../../src/shared/retry';
 
 async function testApi(): Promise<any> {
@@ -218,5 +219,26 @@ suite('turn lifecycle', () => {
     await vscode.commands.executeCommand('claudeReview.unlock');
     assert.ok([...api.stores.values()].every((s: any) => s.running));
     assert.ok(api.statusBar.text.includes('editing'), api.statusBar.text);
+  });
+
+  test('a new prompt auto-keeps pending changes: store, Review tab and status bar drop them', async () => {
+    const api = await testApi();
+    const file = path.join(wsDir(), 'a.txt');
+    await captureBaseline(wsDir(), 'a.txt', process.env);
+    fs.writeFileSync(file, 'changed by claude\n');
+    for (const s of api.stores.values()) await s.refresh();
+    await waitFor(() => api.statusBar.text.includes('1 file'));
+    await vscode.commands.executeCommand('claudeReview.openOverview');
+    await waitFor(() => (api.overview.html() ?? '').includes('changed by claude'));
+    await runHook(['--claude-review', 'UserPromptSubmit'], '{}', { ...process.env, CLAUDE_PROJECT_DIR: wsDir() });
+    assert.ok(!fs.existsSync(baselinePath(storage(), 'a.txt')));
+    assert.strictEqual(fs.readFileSync(file, 'utf8'), 'changed by claude\n');
+    // No manual refresh: the storage-dir watcher picks up the vanished baseline and the new turn.
+    await waitFor(() => [...api.stores.values()].every((s: any) => s.running && s.files.length === 0));
+    assert.ok(api.statusBar.text.includes('editing'), api.statusBar.text);
+    await writeState(storage(), false); // the turn ends with no new changes
+    await allRunning(false);
+    await waitFor(() => api.statusBar.text === '');
+    await waitFor(() => !api.overview.panel.isOpen || !(api.overview.html() ?? '').includes('changed by claude'));
   });
 });

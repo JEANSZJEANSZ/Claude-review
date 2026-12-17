@@ -15,7 +15,8 @@ everything at once. Nothing needs git, and the review works in folders that are 
 - **Tracks Claude's file edits.** Changes made with Claude's `Write`, `Edit`, `MultiEdit` and `NotebookEdit`
   tools are recorded before they are applied. Changes made by shell commands (`Bash`, `PowerShell`) and by
   file-writing MCP tools are captured too (see "Shell (Bash / PowerShell) tracking"). Tool calls made by subagents
-  count the same way. Pending changes accumulate across prompts until you review them.
+  count the same way. Like Cursor, the review shows the latest prompt's changes: when you send Claude a new
+  prompt, every change still pending from earlier prompts is kept automatically (see "How it works").
 - **Review tab.** When Claude finishes a turn with pending changes, a `Claude Review` tab opens showing every
   changed file (added, modified or deleted) as a diff: removed lines in red, added lines in green, line numbers
   and a few lines of context, with long unchanged stretches folded. Code is syntax-colored with your active
@@ -137,6 +138,20 @@ Stale Review. Rebind keys in
   Ctrl+Z undoes the reject.
 - A file is pending while its baseline and current content differ. When everything is resolved, the baseline is
   deleted.
+- **Pending changes are kept automatically when you send the next prompt**, like Cursor's review. On
+  `UserPromptSubmit` the hook keeps every change still pending in the session's folder (it deletes their baselines
+  exactly as Keep does; your files on disk are not touched), so the Review tab normally shows only the latest
+  prompt's changes. In the session's folder this includes changes another, already finished session made there.
+  Changes the previous turn made in other open folders (routed edits, shell changes in sibling folders) are kept
+  too; other pending changes in those folders, and folders another Claude session is using right now, are left
+  alone. This always happens; there is no setting to turn it off. Review (or Undo) what you want before sending the
+  next prompt. `hook.log` records `auto-kept N pending file(s) from the previous prompt`.
+- **After Esc.** Claude Code does not report the end of an interrupted turn, so the review stays locked (see
+  "Stale review and Unlock"). The interrupted turn's changes are not auto-kept by the next prompt: they stay
+  pending and show together with that prompt's changes, so you can still Undo them. This holds in other open
+  folders the interrupted turn changed too; they are kept by the first prompt after a turn that ends normally.
+  The same applies while another Claude session is mid-turn in the same folder: its changes are left pending.
+  Changes are also left pending when a folder's lock stays busy or the hook runs out of time (both logged).
 
 ### Where data is stored
 
@@ -146,7 +161,9 @@ Each workspace has its own folder, named by a 16-character hash of the project d
 ```
 ~/.claude-review/<project-hash>/
   baselines/<file-hash>.json   one per pending file: original content and encoding
-  state.json                   { running, updatedAt }
+  state.json                   { running, updatedAt, turnStartedAt, ... }; prevTurn: the other folders the last
+                               turn changed, and when, so the next prompt can auto-keep those changes;
+                               carry: the same for a turn interrupted with Esc, moved into prevTurn at the next Stop
   config.json                  { trackBash, snapshotBudgetSeconds }, written by the extension
   shadow.git/                  private snapshot repo for shell tracking
   shadow-nested/               one snapshot repo per git repo inside the folder

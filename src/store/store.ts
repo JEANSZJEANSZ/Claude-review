@@ -6,6 +6,7 @@ import { decodeBaseline, decodeTextBuffer, dominantEol, encodeText, sameIgnoring
 import { readState } from '../hook/state';
 import { plural } from '../shared/plural';
 import { retryTransient } from '../shared/retry';
+import { deleteBaselineFile } from '../shared/keep';
 import { baselinePath, fileId, toRelPath } from '../shared/paths';
 import type { BaselineRecord, FileKind, FileStatus, Hunk, PendingFile } from '../shared/types';
 import type { CurrentFileIO } from './io';
@@ -357,7 +358,7 @@ export class ReviewStore {
   }
 
   private async deleteBaseline(relPath: string): Promise<void> {
-    await retryTransient(() => fsp.rm(baselinePath(this.storageDir, relPath), { force: true }));
+    await deleteBaselineFile(baselinePath(this.storageDir, relPath));
   }
 
   private async doRefresh(): Promise<void> {

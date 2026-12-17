@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.1
+
+- Pending changes are now kept automatically when you send Claude a new prompt, like Cursor's review: the Review tab, the `Changes` view and the status bar normally show only the latest prompt's changes. Undo what you don't want before sending the next prompt. This is always on; there is no setting.
+- Changes the previous turn made in other open folders (routed edits, shell changes in sibling folders) are kept the same way. Other pending changes in those folders, and folders another Claude session is using right now, are left alone. In the session's own folder every pending change is kept.
+- After Esc (Claude Code reports no end for an interrupted turn), the interrupted turn's changes are not auto-kept: they stay pending and show with the next prompt's changes, so you can still Undo them. This includes changes it made in other open folders; those are kept by the first prompt after a turn that ends normally. The same holds while another Claude session is mid-turn in the same folder.
+- Files on disk are never changed by the automatic keep; only the saved "before" copies are deleted. `hook.log` records `auto-kept N pending file(s) from the previous prompt`, and any copy that could not be deleted (it stays pending).
+
 ## 0.4.0
 
 - Shell changes are now captured per call: only files that change while one of Claude's shell commands runs are counted. Files you save yourself in the editor during that time are skipped. While a background shell call (or a call Claude Code reports no end for) is still open, every change since it started is counted, until it ends or the turn ends.

@@ -8,7 +8,9 @@ import { promises as fsp } from 'node:fs';
 import path from 'node:path';
 import { liveRoot, normalizeProjectDir, readRootMarker, storageDirFor } from '../shared/paths';
 import { captureBaseline, routeFor } from './capture';
-import type { CallWindow } from '../shared/types';
+import type { CallWindow, ReviewState } from '../shared/types';
+import { keepPendingBaselines } from '../shared/keep';
+import { plural } from '../shared/plural';
 import { appendNotice } from './notices';
 import type { ShadowOptions } from './shadow';
 import { SNAPSHOT_BUDGET_MS, diffSinceSnapshot, fillBaselinesFromSnapshot, maybeGc, noteAddSkips, scanNestedRepos, snapshotAll, withSnapshotLock } from './shadow';
@@ -28,6 +30,8 @@ const UNLOCK_RESERVE_MS = 3000;
 const CALL_LOCK_WAIT_MS = 15000;
 /** UserPromptSubmit / routed-edit lock wait. */
 const LOCK_WAIT_MS = 5000;
+/** UserPromptSubmit auto-keep: the longest it may spend deleting old baselines (all folders together). */
+const AUTO_KEEP_BUDGET_MS = 10000;
 
 function isWindowed(tool: string | undefined): boolean {
   return tool === 'Bash' || tool === 'PowerShell' || (!!tool && tool.startsWith('mcp__') && MCP_FILE_RE.test(tool));
@@ -346,6 +350,96 @@ async function lockedOrAnyway(dir: string, what: string, shadowLog: (m: string) 
   }
 }
 
+/** Capture-time span (epoch ms, inclusive) of this session's changes in one other folder. */
+interface KeepWindow {
+  from: number;
+  to: number;
+  /** This session's own turn start (`prevTurn.startedAt`): a folder whose `turnStartedAt` equals it was last locked by that turn. */
+  own: number;
+}
+
+/**
+ * Other folders whose pending changes this session made in its previous, finished turn, with when: only `prevTurn`
+ * (recorded at Stop; `starts` widens a folder carried over from an interrupted turn). `linked` left over at
+ * UserPromptSubmit means that turn never reached Stop (Esc): those folders get no window here (unlock only, see `carry`).
+ */
+export function linkedKeepWindows(st: ReviewState): Map<string, KeepWindow> {
+  const out = new Map<string, KeepWindow>();
+  const pt = st.prevTurn;
+  for (const dir of pt?.linked ?? []) out.set(dir, { from: Math.min(pt!.starts?.[dir] ?? pt!.startedAt, pt!.startedAt), to: pt!.endedAt, own: pt!.startedAt });
+  return out;
+}
+
+/**
+ * At UserPromptSubmit: the interrupted turn's leftover links (and any older carry) to remember until the next Stop.
+ * Undefined when nothing is left over, or when the interrupted turn has no recorded start (then unlock only).
+ */
+export function nextCarry(st: ReviewState): ReviewState['carry'] {
+  const stale = st.turnStartedAt ? st.linked ?? [] : [];
+  const dirs = [...new Set([...(st.carry?.linked ?? []), ...stale])];
+  if (dirs.length === 0) return undefined;
+  const starts = [st.carry?.startedAt, stale.length > 0 ? st.turnStartedAt : undefined].filter((t): t is number => typeof t === 'number');
+  return { linked: dirs, startedAt: Math.min(...starts) };
+}
+
+function autoKeptLine(n: number): string {
+  return `auto-kept ${n} pending file(s) from the previous prompt`;
+}
+
+/**
+ * UserPromptSubmit, under the session folder's lock: keep every pending change of the session folder. If a turn is
+ * still marked running there, only baselines captured before that turn began.
+ */
+async function autoKeepSession(sd: string, deadline: number, shadowLog: (m: string) => void): Promise<void> {
+  try {
+    const st = await readState(sd);
+    let capturedIn: ((t: number | undefined) => boolean) | undefined;
+    if (st.running) {
+      // A turn is still marked running: an interrupted turn (Esc fires no Stop), another session mid-turn in this same
+      // folder, or another session's routed edits/snapshot here (lockedBy). Its changes stay pending (they roll into the
+      // new review); only what was captured before it began is kept.
+      const before = st.turnStartedAt;
+      if (!before) {
+        shadowLog(`a turn is still running here${st.lockedBy ? ` (session ${st.lockedBy})` : ''} with no recorded start; pending changes were not auto-kept`);
+        return;
+      }
+      shadowLog(`a turn is still running here${st.lockedBy ? ` (session ${st.lockedBy})` : ''}; its changes stay pending`);
+      capturedIn = (t) => t !== undefined && t < before;
+    }
+    const r = await keepPendingBaselines(sd, { capturedIn, deadline, log: shadowLog });
+    if (r.kept > 0 || r.failed > 0) shadowLog(autoKeptLine(r.kept) + (r.failed > 0 ? `; ${r.failed} could not be kept` : ''));
+  } catch (e) {
+    shadowLog(`auto-keep failed (${sd}): ${(e as Error)?.message ?? String(e)}`);
+  }
+}
+
+/**
+ * UserPromptSubmit, under `dir`'s lock: keep the baselines this session captured in another folder during `win`. A
+ * folder now running a session other than this one is left alone; a turn of the folder's own that began inside the
+ * window ends it (its changes are its own).
+ */
+async function autoKeepLinked(dir: string, sd: string, win: KeepWindow, deadline: number, shadowLog: (m: string) => void): Promise<void> {
+  try {
+    const st = await readState(dir);
+    if (st.running && st.lockedBy !== sd) {
+      shadowLog(`auto-keep skipped for ${dir}: in use by another session`);
+      return;
+    }
+    let to = win.to;
+    // A later turn start here ends the window, unless it is this session's own turn (a carried folder edited again).
+    if (st.lockedBy !== sd && st.turnStartedAt && st.turnStartedAt > win.from && st.turnStartedAt !== win.own) to = Math.min(to, st.turnStartedAt - 1);
+    if (to < win.from) return;
+    const r = await keepPendingBaselines(dir, { capturedIn: (t) => t !== undefined && t >= win.from && t <= to, deadline, log: shadowLog });
+    if (r.kept > 0 || r.failed > 0) {
+      const tail = r.failed > 0 ? `; ${r.failed} could not be kept` : '';
+      shadowLog(`${autoKeptLine(r.kept)} in ${readRootMarker(dir).projectDir ?? dir}${tail}`);
+      await log(dir, 'UserPromptSubmit', `${autoKeptLine(r.kept)} (session ${sd})${tail}`); // also in that folder's own log
+    }
+  } catch (e) {
+    shadowLog(`auto-keep failed (${dir}): ${(e as Error)?.message ?? String(e)}`);
+  }
+}
+
 export async function runHook(argv: string[], stdinText: string, env: NodeJS.ProcessEnv): Promise<void> {
   const runDeadline = Date.now() + RUN_BUDGET_MS;
   let storageDir: string | undefined;
@@ -386,22 +480,50 @@ export async function runHook(argv: string[], stdinText: string, env: NodeJS.Pro
       } catch (e) {
         shadowLog(`clearing user saves failed: ${(e as Error)?.message ?? String(e)}`);
       }
-      for (const dir of (await readState(sd)).linked ?? []) {
+      const st0 = await readState(sd);
+      const keepBy = Math.min(runDeadline - UNLOCK_RESERVE_MS, Date.now() + AUTO_KEEP_BUDGET_MS);
+      // Auto-keep (always on, like Cursor): every change still pending from earlier prompts is kept, so the review shows
+      // only this prompt's changes. Other folders: only what this session captured there in its previous turn.
+      const windows = linkedKeepWindows(st0);
+      const carry = nextCarry(st0);
+      if (carry && (st0.linked?.length ?? 0) > 0) shadowLog(`the previous turn did not reach Stop; changes it made in ${plural(st0.linked!.length, 'other folder')} stay pending until the next prompt after a normal Stop`);
+      for (const dir of new Set([...windows.keys(), ...(st0.linked ?? [])])) {
+        const win = windows.get(dir);
         try {
-          await lockedOrAnyway(dir, `unlock of ${dir}`, shadowLog, async () => {
+          const unlock = async () => {
             if ((await readState(dir)).lockedBy === sd) await writeState(dir, { running: false }); // left over from a turn whose Stop never ran
-          });
+          };
+          const done = await withSnapshotLock(dir, async () => {
+            if (win) await autoKeepLinked(dir, sd, win, keepBy, shadowLog);
+            await unlock();
+            return true;
+          }, Math.max(0, Math.min(LOCK_WAIT_MS, keepBy - Date.now()))); // all folders' waits stay inside the keep budget
+          if (done === undefined) {
+            if (win) shadowLog(`snapshot lock busy or keep budget spent (${dir}); its pending changes were not auto-kept`);
+            await unlock();
+          }
         } catch (e) {
           shadowLog(`unlock failed (${dir}): ${(e as Error)?.message ?? String(e)}`);
         }
       }
       // Under its own lock: a linked session's read-modify-write must not restore old lock fields over the reset.
-      await lockedOrAnyway(sd, 'reset', shadowLog, () => writeState(sd, { running: true, turnStartedAt: Date.now() })); // also clears any old snapshot, windows and links
+      const reset = () => writeState(sd, { running: true, turnStartedAt: Date.now(), carry }); // also clears any old snapshot, windows, links and prevTurn
+      const resetDone = await withSnapshotLock(sd, async () => {
+        await autoKeepSession(sd, keepBy, shadowLog); // before the reset: the extension never sees this turn lock up with old changes
+        await reset();
+        return true;
+      }, LOCK_WAIT_MS);
+      if (resetDone === undefined) {
+        // Never delete baselines without the folder's lock: the fallback only resets.
+        shadowLog('snapshot lock busy; reset without it; pending changes were not auto-kept');
+        await reset();
+      }
       await flush();
       return;
     }
     if (event === 'Stop') {
-      const linked = (await readState(sd)).linked ?? [];
+      const stopState = await readState(sd);
+      const linked = stopState.linked ?? [];
       const stopBy = runDeadline - UNLOCK_RESERVE_MS;
       // The session's linked list stays recorded until every linked folder is done, so a hook killed mid-way
       // leaves it for the next UserPromptSubmit to clean up.
@@ -410,9 +532,24 @@ export async function runHook(argv: string[], stdinText: string, env: NodeJS.Pro
         const dir = linked[i];
         await finishFolder(dir, readRootMarker(dir).projectDir, true, shadowLog, share(stopBy, linked.length - i), sd);
       }
-      if (linked.length > 0) {
+      const carried = stopState.carry;
+      if (linked.length > 0 || carried) {
         try {
-          await writeState(sd, { running: false });
+          // The links (plus folders carried over from an interrupted turn) become prevTurn: the next UserPromptSubmit
+          // auto-keeps what was captured in those folders.
+          const startedAt = stopState.turnStartedAt ?? carried?.startedAt;
+          let prevTurn: ReviewState['prevTurn'];
+          if (startedAt) {
+            prevTurn = { linked: [...new Set([...linked, ...(carried?.linked ?? [])])], startedAt, endedAt: Date.now() };
+            if (carried) prevTurn.starts = Object.fromEntries(carried.linked.map((d) => [d, carried.startedAt]));
+          } else shadowLog('no turn start recorded; changes in linked folders will not be auto-kept');
+          await lockedOrAnyway(sd, 'clearing links', shadowLog, () =>
+            updateState(sd, (cur) =>
+              cur.lockedBy && cur.running
+                ? { ...cur, linked: undefined, carry: undefined, prevTurn } // another session locked this folder meanwhile: keep its lock
+                : { running: false, updatedAt: '', turnStartedAt: cur.turnStartedAt, prevTurn },
+            ),
+          );
         } catch (e) {
           shadowLog(`clearing links failed: ${(e as Error)?.message ?? String(e)}`);
         }

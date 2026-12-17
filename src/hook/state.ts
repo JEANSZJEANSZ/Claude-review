@@ -18,6 +18,8 @@ async function persist(storageDir: string, input: Partial<ReviewState> & { runni
   if (input.calls && Object.keys(input.calls).length > 0) state.calls = input.calls;
   if (input.linked && input.linked.length > 0) state.linked = input.linked;
   if (input.lockedBy) state.lockedBy = input.lockedBy;
+  if (input.prevTurn && input.prevTurn.linked.length > 0) state.prevTurn = input.prevTurn;
+  if (input.carry && input.carry.linked.length > 0) state.carry = input.carry;
   try {
     await retryTransient(() => fsp.writeFile(tmp, JSON.stringify(state)));
     // The extension may be reading state.json; Windows then fails the rename with EPERM.
@@ -36,8 +38,11 @@ export async function writeState(storageDir: string, state: Partial<ReviewState>
 export async function writeState(storageDir: string, running: boolean, snapshot?: string, linked?: string[], lockedBy?: string, nestedSnapshots?: Record<string, string>, nestedRepos?: string[], nestedScan?: { truncated: boolean; at: number }, calls?: Record<string, CallWindow>): Promise<void>;
 export async function writeState(storageDir: string, a: boolean | (Partial<ReviewState> & { running: boolean }), snapshot?: string, linked?: string[], lockedBy?: string, nestedSnapshots?: Record<string, string>, nestedRepos?: string[], nestedScan?: { truncated: boolean; at: number }, calls?: Record<string, CallWindow>): Promise<void> {
   if (typeof a === 'boolean') return persist(storageDir, { running: a, snapshot, linked, lockedBy, nestedSnapshots, nestedRepos, nestedScan, calls });
-  // Unlocking keeps the turn's start; only a new turn (running: true) sets its own.
-  if (!a.running && a.turnStartedAt === undefined) return persist(storageDir, { ...a, turnStartedAt: (await readState(storageDir)).turnStartedAt });
+  // Unlocking keeps the turn's start and the last turn's auto-keep record; only a new turn (running: true) drops them.
+  if (!a.running && (a.turnStartedAt === undefined || a.prevTurn === undefined || a.carry === undefined)) {
+    const cur = await readState(storageDir);
+    return persist(storageDir, { ...a, turnStartedAt: a.turnStartedAt ?? cur.turnStartedAt, prevTurn: a.prevTurn ?? cur.prevTurn, carry: a.carry ?? cur.carry });
+  }
   return persist(storageDir, a);
 }
 
@@ -95,6 +100,23 @@ export async function readState(storageDir: string): Promise<ReviewState> {
       if (Array.isArray(parsed.linked)) {
         const linked = parsed.linked.filter((d: unknown): d is string => typeof d === 'string' && d.length > 0);
         if (linked.length > 0) state.linked = linked;
+      }
+      const pt = parsed.prevTurn;
+      if (pt && Array.isArray(pt.linked) && typeof pt.startedAt === 'number' && typeof pt.endedAt === 'number' && Number.isFinite(pt.startedAt) && Number.isFinite(pt.endedAt)) {
+        const linked = pt.linked.filter((d: unknown): d is string => typeof d === 'string' && d.length > 0);
+        if (linked.length > 0) {
+          state.prevTurn = { linked, startedAt: pt.startedAt, endedAt: pt.endedAt };
+          if (pt.starts && typeof pt.starts === 'object' && !Array.isArray(pt.starts)) {
+            const starts: Record<string, number> = {};
+            for (const [k, v] of Object.entries(pt.starts)) if (k && typeof v === 'number' && Number.isFinite(v)) starts[k] = v;
+            if (Object.keys(starts).length > 0) state.prevTurn.starts = starts;
+          }
+        }
+      }
+      const ca = parsed.carry;
+      if (ca && Array.isArray(ca.linked) && typeof ca.startedAt === 'number' && Number.isFinite(ca.startedAt)) {
+        const linked = ca.linked.filter((d: unknown): d is string => typeof d === 'string' && d.length > 0);
+        if (linked.length > 0) state.carry = { linked, startedAt: ca.startedAt };
       }
       return state;
     }

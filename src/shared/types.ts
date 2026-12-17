@@ -40,6 +40,17 @@ export interface ReviewState {
   calls?: Record<string, CallWindow>;
   /** Storage dirs of other folders this session edited or snapshotted; locked while running, unlocked at Stop. */
   linked?: string[];
+  /**
+   * Set at Stop on the session folder: the other folders' storage dirs that turn linked, and the turn's span (epoch ms).
+   * The next UserPromptSubmit auto-keeps the baselines captured there in that span, then drops this. Kept by unlocks.
+   */
+  prevTurn?: { linked: string[]; startedAt: number; endedAt: number; starts?: Record<string, number> };
+  /**
+   * Set at UserPromptSubmit when the previous turn never reached Stop (Esc): the other folders it linked and when it
+   * began. Those folders are only unlocked then; the next Stop moves them into `prevTurn` (`starts`) so the prompt after
+   * a normal Stop keeps their changes. Kept by unlocks.
+   */
+  carry?: { linked: string[]; startedAt: number };
   /** Set on a folder locked by another session's routed edit or Bash snapshot: that session's storage dir. */
   lockedBy?: string;
 }
