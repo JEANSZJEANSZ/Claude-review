@@ -1,0 +1,29 @@
+diff --git a/package.json b/package.json
+index 0c1d2e3..4f5a6b7 100644
+--- a/package.json
++++ b/package.json
+@@ -5,10 +5,11 @@
+   "scripts": {
+-    "build": "tsc -p tsconfig.json",
++    "build": "node esbuild.mjs",
+     "test": "vitest run"
+   },
+   "devDependencies": {
++    "esbuild": "^0.24.0",
+     "typescript": "^5.6.0",
+     "vitest": "^2.1.0"
+   }
+diff --git a/esbuild.mjs b/esbuild.mjs
+new file mode 100644
+index 0000000..1a2b3c4
+--- /dev/null
++++ b/esbuild.mjs
+@@ -0,0 +1,8 @@
++import * as esbuild from 'esbuild';
++
++await esbuild.build({
++  entryPoints: ['src/index.ts'],
++  bundle: true,
++  platform: 'node',
++  outfile: 'dist/index.js',
++});

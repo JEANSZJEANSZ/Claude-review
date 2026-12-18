@@ -1,0 +1,205 @@
+import * as assert from 'assert';
+import { execFileSync } from 'child_process';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import * as vscode from 'vscode';
+
+const COMMAND = 'claudeReview.generateCommitMessage';
+
+async function testApi(): Promise<any> {
+  const ext = vscode.extensions.getExtension('MarqoChocolate.claude-review')!;
+  return (await ext.activate())._test;
+}
+
+async function gitApi(): Promise<any> {
+  const ext = vscode.extensions.getExtension<any>('vscode.git')!;
+  const exports = ext.isActive ? ext.exports : await ext.activate();
+  return exports.getAPI(1);
+}
+
+async function waitFor(predicate: () => boolean | Promise<boolean>, timeoutMs = 10000): Promise<void> {
+  const end = Date.now() + timeoutMs;
+  for (;;) {
+    if (await predicate()) return;
+    if (Date.now() > end) throw new Error('waitFor: timed out');
+    await new Promise((r) => setTimeout(r, 50));
+  }
+}
+
+const same = (a: string, b: string) => {
+  const n = (p: string) => fs.realpathSync.native(p).toLowerCase();
+  return n(a) === n(b);
+};
+
+suite('generate commit message', () => {
+  let dir: string;
+  let repo: any;
+  let calls: { root: string; opts: any }[];
+
+  const stub = (result: object) => async (root: string, opts: any) => {
+    calls.push({ root, opts });
+    return result;
+  };
+  const ok = (message: string) => ({ message, retried: false, autoFixed: false, costUsd: 0.0008 });
+
+  suiteSetup(async function () {
+    this.timeout(60000);
+    dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'claude-review-commit-')));
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, stdio: 'pipe' });
+    git('init', '-q');
+    git('config', 'user.email', 'test@example.com');
+    git('config', 'user.name', 'Test');
+    fs.writeFileSync(path.join(dir, 'greet.ts'), 'export const hi = 1;\n');
+    git('add', 'greet.ts');
+    const api = await gitApi();
+    repo = await api.openRepository(vscode.Uri.file(dir));
+    assert.ok(repo, 'git opened the temp repository');
+    await waitFor(() => api.repositories.some((r: any) => same(r.rootUri.fsPath, dir)));
+  });
+
+  setup(async () => {
+    calls = [];
+    repo.inputBox.value = '';
+  });
+
+  teardown(async () => {
+    (await testApi()).commitMessage.setGenerate();
+    repo.inputBox.value = '';
+    await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+  });
+
+  test('fills the Source Control input box of the repo it was invoked from', async () => {
+    const t = await testApi();
+    t.commitMessage.setGenerate(stub(ok('feat(greet): add greeting constant')));
+    await vscode.commands.executeCommand(COMMAND, { rootUri: repo.rootUri });
+    assert.strictEqual(repo.inputBox.value, 'feat(greet): add greeting constant');
+    assert.strictEqual(calls.length, 1);
+    assert.ok(same(calls[0].root, dir), `generate ran for ${calls[0].root}`);
+    // Defaults, and a cwd outside every workspace folder: <storageRoot>/commit-msg, created on demand.
+    assert.strictEqual(calls[0].opts.model, 'haiku');
+    assert.strictEqual(calls[0].opts.withBody, true);
+    assert.strictEqual(calls[0].opts.cwd, path.join(process.env.CLAUDE_REVIEW_HOME!, 'commit-msg'));
+    assert.ok(fs.statSync(calls[0].opts.cwd).isDirectory());
+    assert.ok(calls[0].opts.signal instanceof AbortSignal);
+  });
+
+  test('a non-empty box is kept when the user answers Keep mine', async () => {
+    const t = await testApi();
+    repo.inputBox.value = 'my own message';
+    t.commitMessage.setGenerate(stub(ok('fix: something else')), 'Keep mine');
+    await vscode.commands.executeCommand(COMMAND, { rootUri: repo.rootUri });
+    assert.strictEqual(calls.length, 1);
+    assert.strictEqual(repo.inputBox.value, 'my own message');
+  });
+
+  test('a non-empty box is replaced when the user answers Replace', async () => {
+    const t = await testApi();
+    repo.inputBox.value = 'my own message';
+    t.commitMessage.setGenerate(stub(ok('fix: replace it')), 'Replace');
+    await vscode.commands.executeCommand(COMMAND, { rootUri: repo.rootUri });
+    assert.strictEqual(repo.inputBox.value, 'fix: replace it');
+  });
+
+  test('an error leaves the box untouched', async () => {
+    const t = await testApi();
+    repo.inputBox.value = 'draft';
+    t.commitMessage.setGenerate(stub({ error: 'Not logged in · Please run /login' }), 'Replace');
+    await vscode.commands.executeCommand(COMMAND, { rootUri: repo.rootUri });
+    assert.strictEqual(calls.length, 1);
+    assert.strictEqual(repo.inputBox.value, 'draft');
+  });
+
+  test('cancelling aborts the run, leaves the box untouched and frees the next click', async () => {
+    const t = await testApi();
+    repo.inputBox.value = 'draft';
+    let seen: AbortSignal | undefined;
+    t.commitMessage.setGenerate((root: string, opts: any) => {
+      calls.push({ root, opts });
+      seen = opts.signal;
+      // Like runClaude: settles only when the signal aborts.
+      return new Promise((resolve) => opts.signal.addEventListener('abort', () => resolve({ error: 'Cancelled.' })));
+    }, 'Replace');
+    const run = vscode.commands.executeCommand(COMMAND, { rootUri: repo.rootUri });
+    await waitFor(() => calls.length === 1);
+    assert.strictEqual(t.commitMessage.cancel(), true);
+    await run;
+    assert.strictEqual(seen!.aborted, true);
+    assert.strictEqual(repo.inputBox.value, 'draft');
+    assert.strictEqual(t.commitMessage.cancel(), false, 'nothing left running');
+    // Not stuck busy: the next click runs.
+    t.commitMessage.setGenerate(stub(ok('fix: after cancel')), 'Replace');
+    await vscode.commands.executeCommand(COMMAND, { rootUri: repo.rootUri });
+    assert.strictEqual(repo.inputBox.value, 'fix: after cancel');
+  });
+
+  test('commit message settings reach the pipeline', async () => {
+    const t = await testApi();
+    const cfg = () => vscode.workspace.getConfiguration('claudeReview.commitMessage');
+    await cfg().update('model', 'sonnet', vscode.ConfigurationTarget.Global);
+    await cfg().update('body', false, vscode.ConfigurationTarget.Global);
+    try {
+      t.commitMessage.setGenerate(stub(ok('chore: x')));
+      await vscode.commands.executeCommand(COMMAND, { rootUri: repo.rootUri });
+      assert.strictEqual(calls[0].opts.model, 'sonnet');
+      assert.strictEqual(calls[0].opts.withBody, false);
+    } finally {
+      await cfg().update('model', undefined, vscode.ConfigurationTarget.Global);
+      await cfg().update('body', undefined, vscode.ConfigurationTarget.Global);
+    }
+  });
+
+  test('an unknown model setting falls back to haiku', async () => {
+    const t = await testApi();
+    const cfg = () => vscode.workspace.getConfiguration('claudeReview.commitMessage');
+    await cfg().update('model', 'gpt-9', vscode.ConfigurationTarget.Global);
+    try {
+      t.commitMessage.setGenerate(stub(ok('chore: x')));
+      await vscode.commands.executeCommand(COMMAND, { rootUri: repo.rootUri });
+      assert.strictEqual(calls[0].opts.model, 'haiku');
+    } finally {
+      await cfg().update('model', undefined, vscode.ConfigurationTarget.Global);
+    }
+  });
+
+  test('a click while a run is in flight shows an information message', async () => {
+    const t = await testApi();
+    const shown: string[] = [];
+    const orig = vscode.window.showInformationMessage;
+    (vscode.window as any).showInformationMessage = (m: string) => { shown.push(m); return Promise.resolve(undefined); };
+    try {
+      t.commitMessage.setGenerate((root: string, opts: any) => {
+        calls.push({ root, opts });
+        return new Promise((resolve) => opts.signal.addEventListener('abort', () => resolve({ error: 'Cancelled.' })));
+      }, 'Replace');
+      const run = vscode.commands.executeCommand(COMMAND, { rootUri: repo.rootUri });
+      await waitFor(() => calls.length === 1);
+      await vscode.commands.executeCommand(COMMAND, { rootUri: repo.rootUri });
+      assert.deepStrictEqual(shown, ['Already writing a commit message.']);
+      assert.strictEqual(calls.length, 1);
+      t.commitMessage.cancel();
+      await run;
+    } finally {
+      (vscode.window as any).showInformationMessage = orig;
+    }
+  });
+
+  test('claudePath is declared machine-scoped so workspace settings cannot set it', () => {
+    const pkg = vscode.extensions.getExtension('MarqoChocolate.claude-review')!.packageJSON;
+    const props = pkg.contributes.configuration.properties;
+    assert.strictEqual(props['claudeReview.commitMessage.claudePath'].scope, 'machine');
+    const menu = pkg.contributes.menus['scm/title'].find((m: any) => m.command === COMMAND);
+    assert.deepStrictEqual(menu, { command: COMMAND, when: 'scmProvider == git', group: 'navigation@9' });
+  });
+
+  test('the Review tab shows the Commit message button and its message runs the command', async () => {
+    const t = await testApi();
+    await vscode.commands.executeCommand('claudeReview.openOverview');
+    await waitFor(() => (t.overview.html() ?? '').includes('data-action="generateCommitMessage"'));
+    t.commitMessage.setGenerate(stub(ok('test: from the review tab')));
+    t.overview.post({ type: 'generateCommitMessage' });
+    // No arguments: no pending files here, so the only repository is used.
+    await waitFor(() => repo.inputBox.value === 'test: from the review tab');
+    assert.strictEqual(calls.length, 1);
+  });
+});

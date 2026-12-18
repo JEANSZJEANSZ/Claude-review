@@ -1,0 +1,25 @@
+diff --git a/README.md b/README.md
+index 3b4c5d6..7e8f9a0 100644
+--- a/README.md
++++ b/README.md
+@@ -1,7 +1,18 @@
+ # Taskly
+ 
+ A small task tracker.
+ 
+-## Install
+-
+-Run the installer.
++## Installation
++
++Requires Node.js 18 or newer.
++
++```sh
++npm install -g taskly
++taskly init
++```
++
++## Getting started
++
++Run `taskly add "write docs"` to create a task, then `taskly list` to see it.
++Tasks are stored in `~/.taskly/tasks.json`.

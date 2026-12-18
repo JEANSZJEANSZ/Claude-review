@@ -1,0 +1,22 @@
+diff --git a/test/unit/parser.test.ts b/test/unit/parser.test.ts
+index 5d6e7f8..9a0b1c2 100644
+--- a/test/unit/parser.test.ts
++++ b/test/unit/parser.test.ts
+@@ -12,3 +12,16 @@
+ describe('readHeader', () => {
+   it('reads the title', () => {
+     expect(readHeader('title: Hello').title).toBe('Hello');
+   });
++
++  it('trims whitespace around the title', () => {
++    expect(readHeader('title:   Hello  ').title).toBe('Hello');
++  });
++
++  it('returns an empty title when there is no header', () => {
++    expect(readHeader('no header here').title).toBe('');
++  });
++
++  it('uses the first title line only', () => {
++    expect(readHeader('title: A\ntitle: B').title).toBe('A');
++  });
+ });

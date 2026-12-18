@@ -1,0 +1,12 @@
+diff --git a/src/date/format.ts b/src/date/format.ts
+index 6f7a8b9..0c1d2e3 100644
+--- a/src/date/format.ts
++++ b/src/date/format.ts
+@@ -1,6 +1,6 @@
+ export function formatDay(iso: string): string {
+   const d = new Date(iso);
+-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
++  return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`;
+ }
+ 
+ function pad(n: number): string {

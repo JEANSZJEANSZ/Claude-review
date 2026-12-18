@@ -1,0 +1,38 @@
+diff --git a/src/api/client.ts b/src/api/client.ts
+index 7c8d9e0..1f2a3b4 100644
+--- a/src/api/client.ts
++++ b/src/api/client.ts
+@@ -1,18 +1,20 @@
+ export interface ClientOptions {
+   baseUrl: string;
+-  username: string;
+-  password: string;
++  /** Required. API token; replaces the removed username/password options. */
++  token: string;
+ }
+ 
+ export function createClient(opts: ClientOptions) {
+-  const basic = Buffer.from(`${opts.username}:${opts.password}`).toString('base64');
++  if (!opts.token) throw new Error('createClient: "token" is required');
+   return {
+     async get(path: string): Promise<unknown> {
+       const res = await fetch(opts.baseUrl + path, {
+-        headers: { Authorization: `Basic ${basic}` },
++        headers: { Authorization: `Bearer ${opts.token}` },
+       });
+       if (!res.ok) throw new Error(`HTTP ${res.status}`);
+       return res.json();
+     },
+   };
+ }
+diff --git a/README.md b/README.md
+index 5e6f7a8..9b0c1d2 100644
+--- a/README.md
++++ b/README.md
+@@ -12,5 +12,5 @@
+ ## Usage
+ 
+ ```ts
+-const client = createClient({ baseUrl, username, password });
++const client = createClient({ baseUrl, token });
+ ```

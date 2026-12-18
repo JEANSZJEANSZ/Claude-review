@@ -1,0 +1,18 @@
+diff --git a/src/search/dedupe.ts b/src/search/dedupe.ts
+index 9b0c1d2..3e4f5a6 100644
+--- a/src/search/dedupe.ts
++++ b/src/search/dedupe.ts
+@@ -1,9 +1,10 @@
+ export function dedupe(ids: string[]): string[] {
+-  const out: string[] = [];
++  const seen = new Set<string>();
++  const out: string[] = [];
+   for (const id of ids) {
+-    if (!out.includes(id)) {
++    if (!seen.has(id)) {
++      seen.add(id);
+       out.push(id);
+     }
+   }
+   return out;
+ }

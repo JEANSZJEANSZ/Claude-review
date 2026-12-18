@@ -3,7 +3,7 @@
   "displayName": "Claude Review",
   "description": "Cursor-style batch review of Claude Code edits: review, accept or reject every change Claude makes, per hunk, per file or all at once.",
   "icon": "media/icon.png",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "publisher": "MarqoChocolate",
   "private": true,
   "license": "UNLICENSED",
@@ -23,7 +23,8 @@
     "test:int": "npm run build && npm run compile:int && vscode-test",
     "package": "vsce package --no-dependencies --allow-missing-repository --skip-license",
     "release": "node scripts/release.mjs",
-    "release:dry": "node scripts/release.mjs --dry-run"
+    "release:dry": "node scripts/release.mjs --dry-run",
+    "eval:commit": "node scripts/eval-commit.mjs"
   },
   "dependencies": {
     "diff": "^9.0.0"
@@ -145,6 +146,12 @@
       {
         "command": "claudeReview.checkForUpdates",
         "title": "Claude Review: Check for Updates"
+      },
+      {
+        "command": "claudeReview.generateCommitMessage",
+        "title": "Generate Commit Message with Claude",
+        "category": "Claude Review",
+        "icon": "$(sparkle)"
       }
     ],
     "viewsContainers": {
@@ -311,6 +318,13 @@
           "when": "claudeReview.fileHasHunks && !claudeReview.running",
           "group": "navigation@6"
         }
+      ],
+      "scm/title": [
+        {
+          "command": "claudeReview.generateCommitMessage",
+          "when": "scmProvider == git",
+          "group": "navigation@9"
+        }
       ]
     },
     "keybindings": [
@@ -395,6 +409,27 @@
           "default": 30,
           "minimum": 5,
           "description": "Minutes between background update checks."
+        },
+        "claudeReview.commitMessage.model": {
+          "type": "string",
+          "enum": [
+            "haiku",
+            "sonnet",
+            "opus"
+          ],
+          "default": "haiku",
+          "description": "Claude model that writes commit messages (Generate Commit Message with Claude). Haiku is fast and cheap."
+        },
+        "claudeReview.commitMessage.body": {
+          "type": "boolean",
+          "default": true,
+          "description": "Add a body under the commit message header: a blank line, then bullets on what changed and why, wrapped at 72 characters. When off, only the header is written."
+        },
+        "claudeReview.commitMessage.claudePath": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "description": "Full path to the Claude Code CLI used for commit messages. Leave empty to use the Claude Code extension's own binary, else `claude` on PATH. Machine scope: workspace settings cannot set it."
         }
       }
     }

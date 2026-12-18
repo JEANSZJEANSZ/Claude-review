@@ -1,0 +1,14 @@
+diff --git a/src/parser/readHeader.ts b/src/parser/readHeader.ts
+index 5e6f7a8..9b0c1d2 100644
+--- a/src/parser/readHeader.ts
++++ b/src/parser/readHeader.ts
+@@ -7,8 +7,11 @@
+ export function readHeader(text: string): Header {
+   const match = /^title:\s*(.*)$/m.exec(text);
+-  const title = match[1].trim();
++  if (!match) {
++    return { title: '' };
++  }
++  const title = match[1].trim();
+   return { title };
+ }

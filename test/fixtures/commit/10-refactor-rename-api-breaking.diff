@@ -1,0 +1,24 @@
+diff --git a/src/core/config.ts b/src/core/config.ts
+index 9c0d1e2..3f4a5b6 100644
+--- a/src/core/config.ts
++++ b/src/core/config.ts
+@@ -1,9 +1,9 @@
+ import * as fs from 'node:fs';
+ 
+-export function loadConfig(file: string): Config {
++export function readConfig(file: string): Config {
+   return JSON.parse(fs.readFileSync(file, 'utf8')) as Config;
+ }
+ 
+-/** @deprecated use loadConfig */
+-export function loadConfigSync(file: string): Config {
+-  return loadConfig(file);
+-}
+diff --git a/src/index.ts b/src/index.ts
+index 0d1e2f3..4a5b6c7 100644
+--- a/src/index.ts
++++ b/src/index.ts
+@@ -1,3 +1,2 @@
+ // Public API of the package.
+-export { loadConfig, loadConfigSync } from './core/config';
++export { readConfig } from './core/config';

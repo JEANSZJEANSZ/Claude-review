@@ -111,6 +111,78 @@ to `.claude/settings.local.json`, which is normally git-ignored, not to the shar
 - Bash changes in other open folders are tracked too, when `claudeReview.trackBash` is on.
 - Not covered: a Claude session started in a folder that is not a workspace folder, and is not inside one, gets no hooks.
 
+## Commit messages
+
+Claude Review can write a commit message for your changes and fill the commit box. It never commits: you
+review the text and commit it yourself.
+
+- **Source Control:** the ✨ button in the Source Control title bar writes the message for that repository.
+- **Review tab:** the **✨ Commit message** button in the tab header writes the message for the repository with
+  the most pending files. If only one repository is open, that one is used. If the extension cannot tell which
+  one you mean, it asks you to pick.
+
+The message comes from your own Claude Code login. The extension runs the `claude` CLI headless with the model
+in `claudeReview.commitMessage.model` (Haiku by default). Tools, MCP servers and hooks are turned off for this
+run, and the run does not start in your project folder, so your project's CLAUDE.md and hooks are not loaded. Your
+personal Claude Code settings and your user-level CLAUDE.md still apply.
+
+The CLI is found in this order:
+
+1. `claudeReview.commitMessage.claudePath`, when it is set.
+2. The binary bundled with the Claude Code extension (the newest installed version).
+3. `claude` on your `PATH`.
+
+If none is found, the error asks you to install the Claude Code extension or set `claudePath`.
+
+### Settings
+
+| Setting | Default | What it does |
+|---|---|---|
+| `claudeReview.commitMessage.model` | `haiku` | Model that writes the message: `haiku`, `sonnet` or `opus`. Any other value uses `haiku`. |
+| `claudeReview.commitMessage.body` | `true` | Adds a body under the header: a blank line, then bullets on what changed and why, wrapped at 72 characters. Off writes the header only. |
+| `claudeReview.commitMessage.claudePath` | empty | Full path to the Claude Code CLI. Machine scope: workspace settings cannot set it. |
+
+### Style
+
+The message follows the repository's own style. If at least 60% of the last 20 commit subjects use Conventional
+Commits (`type(scope): subject`), the message does too, with a header of at most 72 characters. Otherwise it is a
+plain subject in the same case as the recent subjects. A repository with no commits gets Conventional Commits.
+
+### Writing and replacing
+
+- While it writes, Source Control shows progress and a notification offers **Cancel**. Cancelling stops the
+  Claude run and leaves the commit box as it was.
+- If the commit box already has text, the extension asks **Replace** or **Keep mine** before it changes anything.
+- Each call to Claude has 60 seconds. With the one retry, a run can take up to about 2 minutes before it fails with
+  an error. If the subject breaks a rule (past tense, trailing period, too long), Claude gets one retry, then the
+  extension fixes the subject itself. If Claude's answer is unusable twice in a row, you get an error and the commit
+  box is left as it was.
+
+### Privacy
+
+What is sent to Claude:
+
+- The diff of your staged changes. When nothing is staged, the diff of unstaged changes plus untracked files.
+- The output of `git diff --stat`: the names of all changed files and how much changed in each. Very large changes
+  list at most 200 files, plus a count of the rest.
+- The subjects of the last 20 commits, so the message matches their style.
+
+The diff is trimmed: at most 200 diff lines per file (changed and context lines), 500 characters per line and
+60,000 characters in total.
+Of untracked files, only the first 50 lines of up to 20 files are sent. Files that do not fit are listed by name only.
+
+Not sent:
+
+- Lock files (`package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`, `Cargo.lock`, `poetry.lock`, `composer.lock`),
+  minified files (`*.min.js`, `*.min.css`) and binary files. Only their names appear.
+- Secret files: `.env` files (any name starting with `.env`, such as `.env.local`) and key or credential files
+  (`*.pem`, `*.key`, `*.p12`, `*.pfx`, `id_rsa*`, `id_dsa*`, `id_ecdsa*`, `id_ed25519*`, `credentials.json`,
+  `.npmrc`, `.netrc`). Only the file name is sent, never the content. This includes such a file that git detects
+  as renamed or copied, and such a file that is untracked.
+
+Known limit: a copy of one of these files can still reach Claude if it was edited so much that git no longer matches
+it to the original, or if it was copied into an untracked file under another name.
+
 ## Keybindings
 
 | Command | Keybinding | Context |

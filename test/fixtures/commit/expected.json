@@ -1,0 +1,22 @@
+[
+  { "file": "01-feat-theme-setting.diff", "type": "feat", "scope": null, "breaking": false },
+  { "file": "02-feat-export-csv.diff", "type": "feat", "scope": "report", "breaking": false },
+  { "file": "03-feat-token-auth-breaking.diff", "type": "feat", "scope": "api", "breaking": true },
+  { "file": "04-feat-cli-verbose.diff", "type": "feat", "scope": "cli", "breaking": false },
+  { "file": "05-fix-pager-offbyone.diff", "type": "fix", "scope": "ui", "breaking": false },
+  { "file": "06-fix-parser-null-crash.diff", "type": "fix", "scope": "parser", "breaking": false },
+  { "file": "07-fix-date-timezone.diff", "type": "fix", "scope": "date", "breaking": false },
+  { "file": "08-fix-queue-missing-await.diff", "type": "fix", "scope": "queue", "breaking": false },
+  { "file": "09-refactor-extract-helper.diff", "type": "refactor", "scope": "utils", "breaking": false },
+  { "file": "10-refactor-rename-api-breaking.diff", "type": "refactor", "scope": "core", "breaking": true },
+  { "file": "11-refactor-storage-async.diff", "type": "refactor", "scope": "storage", "breaking": false },
+  { "file": "12-docs-readme-install.diff", "type": "docs", "scope": null, "breaking": false },
+  { "file": "13-docs-jsdoc-api.diff", "type": "docs", "scope": "api", "breaking": false },
+  { "file": "14-test-parser-cases.diff", "type": "test", "scope": "parser", "breaking": false },
+  { "file": "15-test-cache-new.diff", "type": "test", "scope": "cache", "breaking": false },
+  { "file": "16-chore-config-timeout-default.diff", "type": "chore", "scope": "config", "breaking": false },
+  { "file": "17-chore-gitignore-coverage.diff", "type": "chore", "scope": null, "breaking": false },
+  { "file": "18-perf-search-set.diff", "type": "perf", "scope": "search", "breaking": false },
+  { "file": "19-build-esbuild-bundle.diff", "type": "build", "scope": null, "breaking": false },
+  { "file": "20-style-formatter-quotes.diff", "type": "style", "scope": "format", "breaking": false }
+]

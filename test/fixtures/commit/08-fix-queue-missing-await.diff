@@ -1,0 +1,15 @@
+diff --git a/src/queue/worker.ts b/src/queue/worker.ts
+index 7a8b9c0..1d2e3f4 100644
+--- a/src/queue/worker.ts
++++ b/src/queue/worker.ts
+@@ -10,10 +10,10 @@
+ export async function drain(queue: Job[]): Promise<void> {
+   for (const job of queue) {
+     try {
+-      handle(job);
++      await handle(job);
+     } catch (e) {
+       job.failed = true;
+     }
+   }
+ }

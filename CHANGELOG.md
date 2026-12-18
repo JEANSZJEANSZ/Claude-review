@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.0
+
+- New: **Generate Commit Message with Claude.** The ✨ button in the Source Control title bar, and the **✨ Commit message** button in the Review tab header, write a commit message and fill the commit box. The extension never commits. It uses your Claude Code login through the `claude` CLI (Haiku by default), and follows Conventional Commits when the repository's recent subjects use it. See "Commit messages" in the README.
+- New settings: `claudeReview.commitMessage.model` (`haiku`, `sonnet` or `opus`; default `haiku`), `claudeReview.commitMessage.body` (default on; adds a bulleted body) and `claudeReview.commitMessage.claudePath` (machine scope; empty by default, meaning the Claude Code extension's binary, then `claude` on PATH).
+- Asks before replacing a message already in the commit box. You can cancel while it writes.
+- Lock files, minified files and binary files are left out of the diff sent to Claude, and `.env` files and key or credential files (such as `*.pem`, `id_rsa` or `.npmrc`) send only their name. See "Privacy" in the README.
+
 ## 0.4.1
 
 - Pending changes are now kept automatically when you send Claude a new prompt, like Cursor's review: the Review tab, the `Changes` view and the status bar normally show only the latest prompt's changes. Undo what you don't want before sending the next prompt. This is always on; there is no setting.

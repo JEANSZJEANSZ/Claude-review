@@ -1,0 +1,15 @@
+diff --git a/src/format/currency.ts b/src/format/currency.ts
+index 1b2c3d4..5e6f7a8 100644
+--- a/src/format/currency.ts
++++ b/src/format/currency.ts
+@@ -1,9 +1,9 @@
+-import {round} from "./round"
++import { round } from './round';
+ 
+-export function formatCurrency(amount:number, symbol = "$"):string {
+-    const value = round(amount, 2)
+-    return symbol + value.toFixed(2)
++export function formatCurrency(amount: number, symbol = '$'): string {
++  const value = round(amount, 2);
++  return symbol + value.toFixed(2);
+ }

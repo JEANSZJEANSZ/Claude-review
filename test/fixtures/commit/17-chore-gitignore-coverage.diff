@@ -1,0 +1,11 @@
+diff --git a/.gitignore b/.gitignore
+index 8a9b0c1..2d3e4f5 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -1,4 +1,6 @@
+ node_modules/
+ dist/
+ out/
++coverage/
++*.log
+ .DS_Store

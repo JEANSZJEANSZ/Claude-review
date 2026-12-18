@@ -1,0 +1,24 @@
+diff --git a/src/utils/paths.ts b/src/utils/paths.ts
+index 8b9c0d1..2e3f4a5 100644
+--- a/src/utils/paths.ts
++++ b/src/utils/paths.ts
+@@ -1,14 +1,18 @@
++function toPosix(p: string): string {
++  return p.replace(/\\/g, '/');
++}
++
+ export function relativeTo(root: string, file: string): string {
+-  const r = root.replace(/\\/g, '/');
+-  const f = file.replace(/\\/g, '/');
++  const r = toPosix(root);
++  const f = toPosix(file);
+   return f.startsWith(r + '/') ? f.slice(r.length + 1) : f;
+ }
+ 
+ export function isInside(root: string, file: string): boolean {
+-  const r = root.replace(/\\/g, '/');
+-  const f = file.replace(/\\/g, '/');
++  const r = toPosix(root);
++  const f = toPosix(file);
+   return f === r || f.startsWith(r + '/');
+ }

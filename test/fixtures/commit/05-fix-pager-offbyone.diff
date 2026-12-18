@@ -1,0 +1,11 @@
+diff --git a/src/ui/pager.ts b/src/ui/pager.ts
+index 4d5e6f7..8a9b0c1 100644
+--- a/src/ui/pager.ts
++++ b/src/ui/pager.ts
+@@ -5,7 +5,7 @@
+ export function pageCount(total: number, pageSize: number): number {
+-  return Math.floor(total / pageSize);
++  return Math.ceil(total / pageSize);
+ }
+ 
+ export function pageItems<T>(items: T[], page: number, pageSize: number): T[] {

@@ -1,0 +1,11 @@
+diff --git a/src/config/defaults.ts b/src/config/defaults.ts
+index 7f8a9b0..1c2d3e4 100644
+--- a/src/config/defaults.ts
++++ b/src/config/defaults.ts
+@@ -2,6 +2,6 @@
+ export const DEFAULTS = {
+   retries: 3,
+-  timeoutMs: 30_000,
++  timeoutMs: 60_000,
+   logLevel: 'info',
+ } as const;

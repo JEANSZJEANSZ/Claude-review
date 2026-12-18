@@ -1,0 +1,31 @@
+diff --git a/src/cli/args.ts b/src/cli/args.ts
+index 2b3c4d5..6e7f8a9 100644
+--- a/src/cli/args.ts
++++ b/src/cli/args.ts
+@@ -3,6 +3,7 @@
+ export interface CliArgs {
+   input: string;
+   output?: string;
++  verbose: boolean;
+ }
+ 
+ export function parseArgs(argv: string[]): CliArgs {
+@@ -12,6 +13,8 @@
+     const a = argv[i];
+     if (a === '-o' || a === '--output') {
+       args.output = argv[++i];
++    } else if (a === '-v' || a === '--verbose') {
++      args.verbose = true;
+     } else {
+       args.input = a;
+     }
+diff --git a/src/cli/main.ts b/src/cli/main.ts
+index 3c4d5e6..7f8a9b0 100644
+--- a/src/cli/main.ts
++++ b/src/cli/main.ts
+@@ -8,4 +8,7 @@
+ const args = parseArgs(process.argv.slice(2));
++if (args.verbose) {
++  console.error(`Reading ${args.input}`);
++}
+ run(args);

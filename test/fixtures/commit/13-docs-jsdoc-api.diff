@@ -1,0 +1,21 @@
+diff --git a/src/api/users.ts b/src/api/users.ts
+index 4c5d6e7..8f9a0b1 100644
+--- a/src/api/users.ts
++++ b/src/api/users.ts
+@@ -1,8 +1,22 @@
++/**
++ * Looks up a user by id.
++ * @param id The user id.
++ * @returns The user, or undefined when no user has this id.
++ */
+ export function findUser(id: string): User | undefined {
+   return users.get(id);
+ }
+ 
++/**
++ * Lists all active users, sorted by name.
++ * @returns A new array; changing it does not affect the store.
++ */
+ export function listUsers(): User[] {
+   return [...users.values()].filter((u) => u.active).sort((a, b) => a.name.localeCompare(b.name));
+ }

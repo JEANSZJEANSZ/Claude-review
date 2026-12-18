@@ -1,6 +1,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
+import { __cancelForTests, __setGenerateForTests, hasGitRepository, registerCommitMessage, watchGitRepositories } from './commitMsg/command';
 import { registerInstaller } from './install/installer';
 import { isEnabled, parseSettings } from './install/settings';
 import { storageDirFor } from './shared/paths';
@@ -109,7 +110,7 @@ export function activate(ctx: vscode.ExtensionContext) {
       undo: keyFor(bindings, 'claudeReview.rejectHunk', mac),
       next: keyFor(bindings, 'claudeReview.nextHunk', mac),
       prev: keyFor(bindings, 'claudeReview.prevHunk', mac),
-    }, (line) => out.appendLine(line));
+    }, (line) => out.appendLine(line), hasGitRepository);
     const lifecycle = new Lifecycle(stores, statusBar);
     const notices = new NoticeWatcher(stores, statusBar, ctx.globalState, out);
     const chatBar = new ChatBarProvider(stores);
@@ -126,6 +127,7 @@ export function activate(ctx: vscode.ExtensionContext) {
       lifecycle,
       notices,
       watchStop(stores, overview),
+      watchGitRepositories(() => overview.refresh()),
       vscode.window.registerTreeDataProvider('claudeReview.files', tree),
       chatBar,
       trackClaudeCode(),
@@ -136,6 +138,7 @@ export function activate(ctx: vscode.ExtensionContext) {
       vscode.languages.registerHoverProvider({ scheme: 'file' }, new HunkHoverProvider(stores)),
     );
     registerCommands(ctx, stores, out, hunkView, overview);
+    registerCommitMessage(ctx, stores, out);
     trackEnabled(ctx);
     syncHookConfig(ctx);
     // Test-only API.
@@ -150,6 +153,7 @@ export function activate(ctx: vscode.ExtensionContext) {
         lifecycle,
         createDiffSettings: (windowId: string, now: () => number, state: vscode.Memento = ctx.globalState) =>
           new DiffSettings(state, windowId, now),
+        commitMessage: { setGenerate: __setGenerateForTests, cancel: __cancelForTests },
         overview: { panel: overview, html: () => overview.html, probe: () => overview.lastProbe, post: (msg: unknown) => overview.handle(msg) },
       },
     };
