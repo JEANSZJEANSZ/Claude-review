@@ -6,3 +6,4 @@
 !dist/extension.js
 !dist/hook.js
 !dist/highlight.js
+!dist/uninstall.js

@@ -15,6 +15,7 @@
     "onStartupFinished"
   ],
   "scripts": {
+    "vscode:uninstall": "node ./dist/uninstall.js",
     "vscode:prepublish": "npm run build",
     "build": "node esbuild.mjs",
     "watch": "node esbuild.mjs --watch",
@@ -51,6 +52,14 @@
       {
         "command": "claudeReview.disable",
         "title": "Claude Review: Disable for this Workspace"
+      },
+      {
+        "command": "claudeReview.cleanUpStorage",
+        "title": "Claude Review: Clean Up Storage"
+      },
+      {
+        "command": "claudeReview.removeAllHooks",
+        "title": "Claude Review: Remove Hooks From All Folders"
       },
       {
         "command": "claudeReview.acceptAll",
@@ -373,6 +382,12 @@
           "minimum": 5,
           "maximum": 50,
           "description": "Longest time, in seconds, the snapshot taken before each shell call may take on a big project. Claude waits for the hook on every shell call, so values above 50 are not allowed and the whole hook run is held to about 45 seconds regardless, to keep each call responsive. When a snapshot runs out of time, shell changes may be missed and Claude Review warns you."
+        },
+        "claudeReview.storage.pruneDays": {
+          "type": "number",
+          "default": 30,
+          "minimum": 0,
+          "description": "Delete a project's stored Undo data under ~/.claude-review once the project has not been used for this many days. 0 turns auto-prune off, including the cleanup of leftover .deleting-* folders. A folder with pending changes, a running Claude turn, or an open window is never pruned. Checked at most once a day, when the extension starts."
         },
         "claudeReview.showBinaryFiles": {
           "type": "boolean",

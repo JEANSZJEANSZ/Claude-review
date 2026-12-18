@@ -500,3 +500,15 @@ describe('ReviewStore', () => {
     expect(read(proj, 'a.txt')).toBe('one\ntwo\n');
   });
 });
+
+describe('ReviewStore keeps sessionId', () => {
+  test('acceptHunk rewrites the baseline with its sessionId intact', async () => {
+    write(proj, 'k.txt', 'a\nb\nc\nd\ne\nf\ng\nh\ni\nj\nk\n');
+    await captureBaseline(proj, join(proj, 'k.txt'), env, 's-6');
+    write(proj, 'k.txt', 'A\nb\nc\nd\ne\nf\ng\nh\ni\nj\nK\n');
+    await store.refresh();
+    expect(file('k.txt')!.hunks.length).toBeGreaterThan(1);
+    await store.acceptHunk('k.txt', file('k.txt')!.hunks[0].id);
+    expect(readRecord('k.txt').sessionId).toBe('s-6');
+  });
+});

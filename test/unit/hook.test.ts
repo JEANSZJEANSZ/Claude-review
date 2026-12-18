@@ -3,7 +3,8 @@ import { existsSync, mkdirSync, readdirSync, promises as fsp, readFileSync, rmSy
 import os from 'node:os';
 import path, { join } from 'node:path';
 import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest';
-import { runHook } from '../../src/hook/hook';
+import { runHook, touchLastUsed } from '../../src/hook/hook';
+import { snapshotAll } from '../../src/hook/shadow';
 import { readState, writeState } from '../../src/hook/state';
 import { baselinePath, storageDirFor } from '../../src/shared/paths';
 import type { BaselineRecord } from '../../src/shared/types';
@@ -269,6 +270,18 @@ describe('multi-folder routing', () => {
     expect((await readState(other)).running).toBe(false);
     expect((await readState(storageDirFor(proj, env))).running).toBe(false);
   }, 60_000);
+  test('Stop stamps the session id on the linked sibling folder baselines', async () => {
+    mark(proj, [proj, proj2]);
+    mark(proj2, [proj, proj2]);
+    write(proj, 'a.txt', 'a');
+    write(proj2, 'gone.txt', 'was here\n');
+    const e = { ...env, CLAUDE_PROJECT_DIR: proj };
+    await runHook(ups, JSON.stringify({ session_id: 's-9' }), e);
+    await runHook(pre, JSON.stringify({ session_id: 's-9', tool_name: 'Bash', tool_input: { command: 'rm' } }), e);
+    rmSync(join(proj2, 'gone.txt'));
+    await runHook(stop, JSON.stringify({ session_id: 's-9' }), e);
+    expect(readBaseline(proj2, 'gone.txt')).toMatchObject({ content: 'was here\n', sessionId: 's-9' });
+  }, 60_000);
   test('PostToolUse closes the call window in sibling folders too and keeps them locked until Stop', async () => {
     mark(proj, [proj, proj2]);
     mark(proj2, [proj, proj2]);
@@ -364,4 +377,90 @@ describe('subagent and MCP hook payloads (built dist/hook.js)', () => {
     expect((await readState(storageDirFor(proj, env))).calls).toBeUndefined();
     hook('Stop', {}, e);
   }, 120_000);
+});
+
+describe('session id on baselines', () => {
+  const ups = ['--claude-review', 'UserPromptSubmit'];
+  const post = ['--claude-review', 'PostToolUse'];
+  const stop = ['--claude-review', 'Stop'];
+  test('Edit baseline carries session_id; absent without it', async () => {
+    write(proj, 'a.txt', 'x');
+    write(proj, 'b.txt', 'y');
+    const e = { ...env, CLAUDE_PROJECT_DIR: proj };
+    await runHook(pre, JSON.stringify({ tool_name: 'Edit', tool_input: { file_path: 'a.txt' }, cwd: proj, session_id: 's-3' }), e);
+    await runHook(pre, JSON.stringify({ tool_name: 'Edit', tool_input: { file_path: 'b.txt' }, cwd: proj }), e);
+    expect(readBaseline(proj, 'a.txt').sessionId).toBe('s-3');
+    expect('sessionId' in readBaseline(proj, 'b.txt')).toBe(false);
+  });
+  test('Bash Pre/Post: shell baseline carries session_id', async () => {
+    const e = { ...env, CLAUDE_PROJECT_DIR: proj };
+    write(proj, 'sh.txt', 'before\n');
+    await runHook(ups, JSON.stringify({ session_id: 's-7' }), e);
+    const call = { session_id: 's-7', cwd: proj, tool_name: 'Bash', tool_use_id: 'T7', tool_input: { command: 'x' } };
+    await runHook(pre, JSON.stringify(call), e);
+    write(proj, 'sh.txt', 'after\n');
+    await runHook(post, JSON.stringify(call), e);
+    expect(readBaseline(proj, 'sh.txt').sessionId).toBe('s-7');
+  }, 60_000);
+  test('legacy fill at Stop (turn snapshot, no calls): baseline carries session_id', async () => {
+    const e = { ...env, CLAUDE_PROJECT_DIR: proj };
+    const sd = storageDirFor(proj, env);
+    write(proj, 'lg.txt', 'v0\n');
+    await runHook(ups, JSON.stringify({ session_id: 's-10' }), e);
+    const snap = await snapshotAll(proj, sd);
+    await writeState(sd, { running: true, snapshot: snap!.tree, nestedSnapshots: snap!.nested, nestedRepos: snap!.repos, nestedScan: snap!.scan });
+    write(proj, 'lg.txt', 'v1\n');
+    await runHook(stop, JSON.stringify({ session_id: 's-10', cwd: proj }), e);
+    expect(readBaseline(proj, 'lg.txt')).toMatchObject({ content: 'v0\n', sessionId: 's-10' });
+  }, 60_000);
+  test('Stop closing an open window: shell baseline carries session_id', async () => {
+    const e = { ...env, CLAUDE_PROJECT_DIR: proj };
+    write(proj, 'st.txt', 'before\n');
+    await runHook(ups, JSON.stringify({ session_id: 's-7' }), e);
+    const call = { session_id: 's-7', cwd: proj, tool_name: 'Bash', tool_use_id: 'T8', tool_input: { command: 'x' } };
+    await runHook(pre, JSON.stringify(call), e);
+    write(proj, 'st.txt', 'after\n');
+    await runHook(stop, JSON.stringify({ session_id: 's-7', cwd: proj }), e);
+    expect(readBaseline(proj, 'st.txt').sessionId).toBe('s-7');
+  }, 60_000);
+});
+
+describe('last-used.json', () => {
+  const ups = ['--claude-review', 'UserPromptSubmit'];
+  const lastUsedFile = () => join(storageDirFor(proj, env), 'last-used.json');
+  const readAt = (): number => JSON.parse(readFileSync(lastUsedFile(), 'utf8')).at;
+
+  test('last-used: a UserPromptSubmit run with no file creates it with a recent at', async () => {
+    await runHook(ups, '{}', { ...env, CLAUDE_PROJECT_DIR: proj });
+    expect(Math.abs(readAt() - Date.now())).toBeLessThan(5000);
+  }, 60_000);
+  test('last-used: a PreToolUse Edit run also touches it', async () => {
+    write(proj, 'lu.ts', 'x\n');
+    await runHook(pre, JSON.stringify({ tool_name: 'Edit', tool_input: { file_path: join(proj, 'lu.ts') } }), { ...env, CLAUDE_PROJECT_DIR: proj });
+    expect(Math.abs(readAt() - Date.now())).toBeLessThan(5000);
+  }, 60_000);
+  test('last-used: a touch within an hour leaves the file unchanged; after an hour it updates', async () => {
+    const sd = storageDirFor(proj, env);
+    const t0 = 1_800_000_000_000;
+    await touchLastUsed(sd, t0);
+    const first = readFileSync(lastUsedFile(), 'utf8');
+    await touchLastUsed(sd, t0 + 600_000);
+    expect(readFileSync(lastUsedFile(), 'utf8')).toBe(first);
+    await touchLastUsed(sd, t0 + 3_600_001);
+    expect(readAt()).toBe(t0 + 3_600_001);
+  });
+  test('last-used: a corrupt file is overwritten', async () => {
+    mkdirSync(storageDirFor(proj, env), { recursive: true });
+    writeFileSync(lastUsedFile(), 'not json');
+    await runHook(ups, '{}', { ...env, CLAUDE_PROJECT_DIR: proj });
+    expect(Math.abs(readAt() - Date.now())).toBeLessThan(5000);
+  }, 60_000);
+  test('last-used: a failed write does not fail the hook (baseline still written)', async () => {
+    const e = { ...env, CLAUDE_PROJECT_DIR: proj };
+    // A directory where the file must go: reading it gives nothing and every write (rename onto it) fails.
+    mkdirSync(lastUsedFile(), { recursive: true });
+    write(proj, 'ro.txt', 'v0\n');
+    await expect(runHook(pre, JSON.stringify({ tool_name: 'Edit', tool_input: { file_path: join(proj, 'ro.txt') } }), e)).resolves.toBeUndefined();
+    expect(readBaseline(proj, 'ro.txt').content).toBe('v0\n');
+  }, 60_000);
 });

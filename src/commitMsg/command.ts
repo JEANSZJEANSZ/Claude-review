@@ -7,7 +7,7 @@ import * as vscode from 'vscode';
 import { storageRoot } from '../shared/paths';
 import type { StoreSet } from '../ui/stores';
 import { findClaude, NOT_FOUND } from './claudeCli';
-import { generateMessage, type GenerateResult } from './generate';
+import { generateMessage, NO_CHANGES, type GenerateResult } from './generate';
 import { pickRepo } from './pickRepo';
 
 export { pickRepo } from './pickRepo';
@@ -54,8 +54,10 @@ export function __setGenerateForTests(g?: Generator, answer?: 'Replace' | 'Keep 
 }
 
 /** `name` in a PATH folder, or undefined. No shell, no `where`/`which` process. */
-function whichOnPath(name: string): string | undefined {
-  for (const dir of (process.env.PATH ?? '').split(path.delimiter)) {
+export function whichOnPath(name: string): string | undefined {
+  for (const entry of (process.env.PATH ?? '').split(path.delimiter)) {
+    // Windows PATH entries may be quoted ("C:\Program Files\x"); empty entries are skipped.
+    const dir = entry.replace(/^"|"$/g, '');
     if (!dir) continue;
     const candidate = path.join(dir, name);
     try {
@@ -76,9 +78,23 @@ function readText(p: string): string | undefined {
 }
 
 /** The real pipeline: find the Claude Code CLI, then run generateMessage. */
-async function generateWithCli(repoRoot: string, opts: Parameters<Generator>[1]): Promise<GenerateResult | { error: string }> {
+function isFile(p: string): boolean {
+  try {
+    return fs.statSync(p).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/** The error for a non-empty claudePath setting that does not name a runnable CLI. */
+export function badClaudePathError(setting: string): string {
+  return `claudeReview.commitMessage.claudePath points to "${setting}", which is not a runnable Claude Code CLI.`;
+}
+
+/** The real pipeline: find the Claude Code CLI, then run generateMessage. */
+export async function generateWithCli(repoRoot: string, opts: Parameters<Generator>[1]): Promise<GenerateResult | { error: string }> {
   // `claudePath` has machine scope, so a workspace's settings cannot set it.
-  const setting = vscode.workspace.getConfiguration('claudeReview.commitMessage').get<string>('claudePath', '') ?? '';
+  const setting = (vscode.workspace.getConfiguration('claudeReview.commitMessage').get<string>('claudePath', '') ?? '').trim();
   const bin = findClaude({
     setting,
     extensionPaths: vscode.extensions.all.filter((e) => e.id.toLowerCase() === 'anthropic.claude-code').map((e) => e.extensionPath),
@@ -87,6 +103,7 @@ async function generateWithCli(repoRoot: string, opts: Parameters<Generator>[1])
     which: whichOnPath,
     readFile: readText,
   });
+  if (setting && (!bin || !isFile(setting))) return { error: badClaudePathError(setting) };
   if (!bin) return { error: NOT_FOUND };
   return generateMessage(repoRoot, { bin, ...opts });
 }
@@ -162,8 +179,13 @@ export function __cancelForTests(): boolean {
 
 export async function runGenerateCommitMessage(set: StoreSet, out: vscode.OutputChannel, arg?: unknown): Promise<void> {
   // Not awaited: a toast's promise only settles when the user dismisses it.
+  // Expected states (nothing to describe, no repository) are information, not failures.
   const showError = (error: string): void => {
     out.appendLine(`commit message: ${error}`);
+    if (error === NO_CHANGES || error === NO_REPO) {
+      void vscode.window.showInformationMessage(error);
+      return;
+    }
     void vscode.window.showErrorMessage(error, 'Show Log').then((pick) => {
       if (pick === 'Show Log') out.show(true);
     });

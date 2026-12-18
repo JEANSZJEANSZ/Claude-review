@@ -139,3 +139,27 @@ describe('writeErrorHint', () => {
     expect(writeErrorHint('boom')).toBe('boom');
   });
 });
+
+describe('removeHooks with a predicate', () => {
+  const vs = 'node "C:/u/.vscode/extensions/x/dist/hook.js" --claude-review Stop';
+  const cu = 'node "C:/u/.cursor/extensions/x/dist/hook.js" --claude-review Stop';
+  const mk = (): object => ({
+    permissions: { allow: ['Bash'] },
+    hooks: { Stop: [{ hooks: [{ type: 'command', command: vs }, { type: 'command', command: cu }, { type: 'command', command: 'echo mine' }] }] },
+  });
+  test('a predicate that rejects everything returns an equal copy', () => {
+    const s = mk();
+    const out = removeHooks(s, () => false);
+    expect(out).toEqual(s);
+    expect(out).not.toBe(s);
+  });
+  test('removes only entries the predicate accepts, keeping other entries of ours and the user hooks', () => {
+    const out = removeHooks(mk(), (c) => c.includes('/.vscode/')) as any;
+    expect(out.hooks.Stop[0].hooks.map((h: any) => h.command)).toEqual([cu, 'echo mine']);
+    expect(out.permissions).toEqual({ allow: ['Bash'] });
+  });
+  test('default removes every entry of ours', () => {
+    const out = removeHooks(mk()) as any;
+    expect(out.hooks.Stop[0].hooks.map((h: any) => h.command)).toEqual(['echo mine']);
+  });
+});

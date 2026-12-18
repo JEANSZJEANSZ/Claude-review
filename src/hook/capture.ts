@@ -37,15 +37,22 @@ export function routeFor(projectDir: string, filePath: string, env: NodeJS.Proce
   return relPath === undefined ? undefined : { root: projectDir, relPath };
 }
 
+/** The creation-time probe leaves `.claude-review-probe-*` in the project folder if a hook is killed mid-probe; such a file is never tracked. */
+export function isProbeFile(relPath: string): boolean {
+  return path.basename(relPath).startsWith('.claude-review-probe-');
+}
+
 export async function captureBaseline(
   projectDir: string,
   filePath: string,
   env: NodeJS.ProcessEnv = process.env,
+  sessionId?: string,
 ): Promise<'created' | 'exists' | 'outside'> {
   const abs = path.resolve(projectDir, filePath);
   const route = routeFor(projectDir, abs, env);
   if (!route) return 'outside';
   const { root, relPath } = route;
+  if (isProbeFile(relPath)) return 'outside';
   projectDir = root;
 
   const storageDir = storageDirFor(projectDir, env);
@@ -55,7 +62,7 @@ export async function captureBaseline(
   } catch (e) {
     if (errCode(e) !== 'ENOENT') throw e;
   }
-  return writeBaseline(projectDir, storageDir, relPath, buf);
+  return writeBaseline(projectDir, storageDir, relPath, buf, sessionId);
 }
 
 /** Exclusive-create the baseline for relPath from raw bytes (undefined = file did not exist). */
@@ -64,7 +71,9 @@ export async function writeBaseline(
   storageDir: string,
   relPath: string,
   buf: Buffer | undefined,
+  sessionId?: string,
 ): Promise<'created' | 'exists'> {
+  if (isProbeFile(relPath)) return 'exists'; // never tracked: nothing is written
   const target = baselinePath(storageDir, relPath);
   await fsp.mkdir(path.dirname(target), { recursive: true });
   try {
@@ -77,6 +86,7 @@ export async function writeBaseline(
     relPath,
     ...encodeContent(buf),
     capturedAt: new Date().toISOString(),
+    ...(sessionId ? { sessionId } : {}),
   };
   try {
     await fsp.writeFile(target, JSON.stringify(record), { flag: 'wx' });

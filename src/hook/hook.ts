@@ -7,6 +7,7 @@
 import { promises as fsp } from 'node:fs';
 import path from 'node:path';
 import { liveRoot, normalizeProjectDir, readRootMarker, storageDirFor } from '../shared/paths';
+import { birthtimeReliable } from './birthtime';
 import { captureBaseline, routeFor } from './capture';
 import type { CallWindow, ReviewState } from '../shared/types';
 import { keepPendingBaselines } from '../shared/keep';
@@ -53,6 +54,31 @@ async function log(storageDir: string | undefined, event: string, message: strin
     await fsp.appendFile(path.join(storageDir, 'hook.log'), `${new Date().toISOString()} ${event} ${message}\n`);
   } catch {
     // logging must never fail the hook
+  }
+}
+
+const LAST_USED_EVERY_MS = 3_600_000;
+
+/**
+ * Writes `<storageDir>/last-used.json` = `{ "at": <epoch ms> }`, at most once an hour (the storage admin reads it for
+ * prune). Written through a temp file and rename. Never throws: a failed write is logged to hook.log.
+ */
+export async function touchLastUsed(storageDir: string, now: number = Date.now()): Promise<void> {
+  const file = path.join(storageDir, 'last-used.json');
+  try {
+    const at: unknown = JSON.parse(await fsp.readFile(file, 'utf8'))?.at;
+    if (typeof at === 'number' && now - at >= 0 && now - at < LAST_USED_EVERY_MS) return;
+  } catch {
+    // missing or corrupt: write it
+  }
+  const tmp = `${file}.${process.pid}.${Math.random().toString(36).slice(2, 8)}.tmp`;
+  try {
+    await fsp.mkdir(storageDir, { recursive: true });
+    await fsp.writeFile(tmp, JSON.stringify({ at: now }));
+    await fsp.rename(tmp, file);
+  } catch (e) {
+    await fsp.rm(tmp, { force: true }).catch(() => {});
+    await log(storageDir, 'last-used', `write failed: ${(e as Error)?.message ?? String(e)}`);
   }
 }
 
@@ -122,12 +148,29 @@ interface Ctx {
   shadowLog: (m: string) => void;
   /** Absolute epoch-ms end of this hook run's budget. */
   deadline: number;
+  /** The hook input's `session_id`, stamped on every baseline this run writes. */
+  sessionId?: string;
+  /** Creation-time probe answers of this run, by folder: probed at most once each. */
+  birth?: Map<string, boolean>;
+}
+
+/** Whether the creation time can be trusted in `projectDir` (probed once per folder and run; the probe itself caches per device). */
+async function birthOf(ctx: Ctx, projectDir: string): Promise<boolean> {
+  const memo = (ctx.birth ??= new Map<string, boolean>());
+  let v = memo.get(projectDir);
+  if (v === undefined) {
+    v = await birthtimeReliable(projectDir);
+    memo.set(projectDir, v);
+  }
+  return v;
 }
 
 /** Shadow options for one folder: log, the folder's budget cap, its deadline slice, and notices the extension shows. */
 async function snapshotOpts(projectDir: string, dir: string, ctx: Ctx, deadline: number): Promise<ShadowOptions> {
   return {
     log: ctx.shadowLog,
+    sessionId: ctx.sessionId,
+    birthtimeReliable: await birthOf(ctx, projectDir),
     deadline,
     snapshotBudgetMs: await snapshotBudgetMs(dir),
     notice: noticeWriter(projectDir, dir, ctx.shadowLog),
@@ -242,7 +285,7 @@ async function closeWindowIn(dir: string, projectDir: string, key: string, ctx: 
           const r = await diffSinceSnapshot(projectDir, dir, own, { ...(await snapshotOpts(projectDir, dir, ctx, ctx.deadline)), skip: ownSkip, addSkips });
           complete = complete && r.complete;
         }
-        noteAddSkips({ addSkips, notice: noticeWriter(projectDir, dir, shadowLog) });
+        noteAddSkips({ addSkips, birthtimeReliable: await birthOf(ctx, projectDir), notice: noticeWriter(projectDir, dir, shadowLog) });
       } catch (e) {
         shadowLog(`window ${key} diff failed; left open for Stop: ${(e as Error)?.message ?? String(e)}`);
         return true;
@@ -280,6 +323,7 @@ async function finishFolder(
   deadline: number,
   ownedBy?: string,
   keepLinked?: string[],
+  sessionId?: string,
 ): Promise<boolean> {
   let had = false;
   try {
@@ -293,13 +337,14 @@ async function finishFolder(
       let left = windows.length + (legacy ? 1 : 0);
       const saves = readUserSaves(dir);
       const addSkips = new Set<string>(); // shared by every window and the legacy fill: one guard notice per Stop run
+      const reliable = await birthtimeReliable(projectDir);
       for (const [key, w] of windows) {
         if (deadline - Date.now() < MIN_SLICE_MS) {
           shadowLog(`out of time: window ${key} not closed`);
         } else {
           try {
             const skip = editorSaveSkip(saves, w.startedAt, shadowLog);
-            const r = await diffSinceSnapshot(projectDir, dir, w, { log: shadowLog, deadline: share(deadline, left), skip, notice: noticeWriter(projectDir, dir, shadowLog), addSkips });
+            const r = await diffSinceSnapshot(projectDir, dir, w, { log: shadowLog, sessionId, birthtimeReliable: reliable, deadline: share(deadline, left), skip, notice: noticeWriter(projectDir, dir, shadowLog), addSkips });
             if (!r.complete) {
               shadowLog(`stop: window ${key} closed incomplete`); // the turn is over: dropped either way
               noticeWriter(projectDir, dir, shadowLog)('fill-incomplete', 'some shell changes could not be recorded before the turn ended');
@@ -320,9 +365,9 @@ async function finishFolder(
           repos = sc.repos;
           scan = { truncated: sc.truncated, at: Date.now() };
         }
-        await fillBaselinesFromSnapshot(projectDir, dir, st.snapshot, { log: shadowLog, deadline, notice: noticeWriter(projectDir, dir, shadowLog), addSkips }, st.nestedSnapshots ?? {}, repos, scan);
+        await fillBaselinesFromSnapshot(projectDir, dir, st.snapshot, { log: shadowLog, sessionId, birthtimeReliable: reliable, deadline, notice: noticeWriter(projectDir, dir, shadowLog), addSkips }, st.nestedSnapshots ?? {}, repos, scan);
       }
-      noteAddSkips({ addSkips, notice: noticeWriter(projectDir, dir, shadowLog) });
+      noteAddSkips({ addSkips, birthtimeReliable: reliable, notice: noticeWriter(projectDir, dir, shadowLog) });
       return true;
     };
     // A busy lock at Stop means another hook is mid-way: do not wait it out, and never skip the unlock.
@@ -351,6 +396,7 @@ async function lockedOrAnyway(dir: string, what: string, shadowLog: (m: string) 
 }
 
 /** Capture-time span (epoch ms, inclusive) of this session's changes in one other folder. */
+// remove in 0.8.0 (copies without sessionId): KeepWindow.own, prevTurn windows and carry below.
 interface KeepWindow {
   from: number;
   to: number;
@@ -363,6 +409,7 @@ interface KeepWindow {
  * (recorded at Stop; `starts` widens a folder carried over from an interrupted turn). `linked` left over at
  * UserPromptSubmit means that turn never reached Stop (Esc): those folders get no window here (unlock only, see `carry`).
  */
+// remove in 0.8.0 (copies without sessionId)
 export function linkedKeepWindows(st: ReviewState): Map<string, KeepWindow> {
   const out = new Map<string, KeepWindow>();
   const pt = st.prevTurn;
@@ -374,6 +421,7 @@ export function linkedKeepWindows(st: ReviewState): Map<string, KeepWindow> {
  * At UserPromptSubmit: the interrupted turn's leftover links (and any older carry) to remember until the next Stop.
  * Undefined when nothing is left over, or when the interrupted turn has no recorded start (then unlock only).
  */
+// remove in 0.8.0 (copies without sessionId)
 export function nextCarry(st: ReviewState): ReviewState['carry'] {
   const stale = st.turnStartedAt ? st.linked ?? [] : [];
   const dirs = [...new Set([...(st.carry?.linked ?? []), ...stale])];
@@ -390,7 +438,7 @@ function autoKeptLine(n: number): string {
  * UserPromptSubmit, under the session folder's lock: keep every pending change of the session folder. If a turn is
  * still marked running there, only baselines captured before that turn began.
  */
-async function autoKeepSession(sd: string, deadline: number, shadowLog: (m: string) => void): Promise<void> {
+async function autoKeepSession(sd: string, deadline: number, shadowLog: (m: string) => void, sessionId?: string): Promise<void> {
   try {
     const st = await readState(sd);
     let capturedIn: ((t: number | undefined) => boolean) | undefined;
@@ -401,12 +449,14 @@ async function autoKeepSession(sd: string, deadline: number, shadowLog: (m: stri
       const before = st.turnStartedAt;
       if (!before) {
         shadowLog(`a turn is still running here${st.lockedBy ? ` (session ${st.lockedBy})` : ''} with no recorded start; pending changes were not auto-kept`);
-        return;
+        if (!sessionId) return;
+        capturedIn = () => false; // only this session's own copies (by id) are kept
+      } else {
+        shadowLog(`a turn is still running here${st.lockedBy ? ` (session ${st.lockedBy})` : ''}; its changes stay pending`);
+        capturedIn = (t) => t !== undefined && t < before; // remove in 0.8.0 (copies without sessionId)
       }
-      shadowLog(`a turn is still running here${st.lockedBy ? ` (session ${st.lockedBy})` : ''}; its changes stay pending`);
-      capturedIn = (t) => t !== undefined && t < before;
     }
-    const r = await keepPendingBaselines(sd, { capturedIn, deadline, log: shadowLog });
+    const r = await keepPendingBaselines(sd, { capturedIn, deadline, log: shadowLog, sessionId });
     if (r.kept > 0 || r.failed > 0) shadowLog(autoKeptLine(r.kept) + (r.failed > 0 ? `; ${r.failed} could not be kept` : ''));
   } catch (e) {
     shadowLog(`auto-keep failed (${sd}): ${(e as Error)?.message ?? String(e)}`);
@@ -418,7 +468,7 @@ async function autoKeepSession(sd: string, deadline: number, shadowLog: (m: stri
  * folder now running a session other than this one is left alone; a turn of the folder's own that began inside the
  * window ends it (its changes are its own).
  */
-async function autoKeepLinked(dir: string, sd: string, win: KeepWindow, deadline: number, shadowLog: (m: string) => void): Promise<void> {
+async function autoKeepLinked(dir: string, sd: string, win: KeepWindow, deadline: number, shadowLog: (m: string) => void, sessionId?: string): Promise<void> {
   try {
     const st = await readState(dir);
     if (st.running && st.lockedBy !== sd) {
@@ -428,8 +478,12 @@ async function autoKeepLinked(dir: string, sd: string, win: KeepWindow, deadline
     let to = win.to;
     // A later turn start here ends the window, unless it is this session's own turn (a carried folder edited again).
     if (st.lockedBy !== sd && st.turnStartedAt && st.turnStartedAt > win.from && st.turnStartedAt !== win.own) to = Math.min(to, st.turnStartedAt - 1);
-    if (to < win.from) return;
-    const r = await keepPendingBaselines(dir, { capturedIn: (t) => t !== undefined && t >= win.from && t <= to, deadline, log: shadowLog });
+    let capturedIn = (t: number | undefined) => t !== undefined && t >= win.from && t <= to; // remove in 0.8.0 (copies without sessionId)
+    if (to < win.from) {
+      if (!sessionId) return;
+      capturedIn = () => false; // empty window: only this session's own copies (by id)
+    }
+    const r = await keepPendingBaselines(dir, { capturedIn, deadline, log: shadowLog, sessionId });
     if (r.kept > 0 || r.failed > 0) {
       const tail = r.failed > 0 ? `; ${r.failed} could not be kept` : '';
       shadowLog(`${autoKeptLine(r.kept)} in ${readRootMarker(dir).projectDir ?? dir}${tail}`);
@@ -457,6 +511,7 @@ export async function runHook(argv: string[], stdinText: string, env: NodeJS.Pro
     }
 
     const projectDir = str(env.CLAUDE_PROJECT_DIR) ?? str(json?.cwd);
+    const sessionId = str(json?.session_id);
     if (projectDir) storageDir = storageDirFor(projectDir, env);
 
     if (event !== 'UserPromptSubmit' && event !== 'PreToolUse' && event !== 'PostToolUse' && event !== 'PostToolUseFailure' && event !== 'Stop') {
@@ -471,7 +526,8 @@ export async function runHook(argv: string[], stdinText: string, env: NodeJS.Pro
     const shadowLog = (m: string) => void pending.push(log(storageDir, event, m));
     const flush = () => Promise.all(pending);
     const sd: string = storageDir;
-    const ctx: Ctx = { env, shadowLog, deadline: runDeadline };
+    const ctx: Ctx = { env, shadowLog, deadline: runDeadline, sessionId };
+    if (event === 'UserPromptSubmit' || event === 'PreToolUse') await touchLastUsed(sd);
 
     if (event === 'UserPromptSubmit') {
       shadowLog(`projectDir=${projectDir}`);
@@ -494,7 +550,7 @@ export async function runHook(argv: string[], stdinText: string, env: NodeJS.Pro
             if ((await readState(dir)).lockedBy === sd) await writeState(dir, { running: false }); // left over from a turn whose Stop never ran
           };
           const done = await withSnapshotLock(dir, async () => {
-            if (win) await autoKeepLinked(dir, sd, win, keepBy, shadowLog);
+            if (win) await autoKeepLinked(dir, sd, win, keepBy, shadowLog, sessionId);
             await unlock();
             return true;
           }, Math.max(0, Math.min(LOCK_WAIT_MS, keepBy - Date.now()))); // all folders' waits stay inside the keep budget
@@ -509,7 +565,7 @@ export async function runHook(argv: string[], stdinText: string, env: NodeJS.Pro
       // Under its own lock: a linked session's read-modify-write must not restore old lock fields over the reset.
       const reset = () => writeState(sd, { running: true, turnStartedAt: Date.now(), carry }); // also clears any old snapshot, windows, links and prevTurn
       const resetDone = await withSnapshotLock(sd, async () => {
-        await autoKeepSession(sd, keepBy, shadowLog); // before the reset: the extension never sees this turn lock up with old changes
+        await autoKeepSession(sd, keepBy, shadowLog, sessionId); // before the reset: the extension never sees this turn lock up with old changes
         await reset();
         return true;
       }, LOCK_WAIT_MS);
@@ -527,10 +583,10 @@ export async function runHook(argv: string[], stdinText: string, env: NodeJS.Pro
       const stopBy = runDeadline - UNLOCK_RESERVE_MS;
       // The session's linked list stays recorded until every linked folder is done, so a hook killed mid-way
       // leaves it for the next UserPromptSubmit to clean up.
-      const had = await finishFolder(sd, projectDir, true, shadowLog, share(stopBy, 1 + linked.length), undefined, linked);
+      const had = await finishFolder(sd, projectDir, true, shadowLog, share(stopBy, 1 + linked.length), undefined, linked, sessionId);
       for (let i = 0; i < linked.length; i++) {
         const dir = linked[i];
-        await finishFolder(dir, readRootMarker(dir).projectDir, true, shadowLog, share(stopBy, linked.length - i), sd);
+        await finishFolder(dir, readRootMarker(dir).projectDir, true, shadowLog, share(stopBy, linked.length - i), sd, undefined, sessionId);
       }
       const carried = stopState.carry;
       if (linked.length > 0 || carried) {
@@ -619,7 +675,7 @@ export async function runHook(argv: string[], stdinText: string, env: NodeJS.Pro
         }
       }
     }
-    await captureBaseline(projectDir, file, env);
+    await captureBaseline(projectDir, file, env, sessionId);
     await flush();
   } catch (e) {
     await log(storageDir, event, `error: ${(e as Error)?.message ?? String(e)}`);

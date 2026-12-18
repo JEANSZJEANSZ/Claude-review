@@ -5,7 +5,7 @@ import type { Notice, NoticeKind } from '../shared/types';
 /** Newest notices kept in notices.json; older ones are dropped. */
 export const NOTICES_CAP = 50;
 
-const KINDS: ReadonlySet<string> = new Set<NoticeKind>(['fill-incomplete', 'snapshot-timeout', 'too-many-files', 'git-missing', 'scan-truncated', 'fill-budget', 'ignored-cap']);
+const KINDS: ReadonlySet<string> = new Set<NoticeKind>(['fill-incomplete', 'snapshot-timeout', 'too-many-files', 'git-missing', 'scan-truncated', 'fill-budget', 'ignored-cap', 'birthtime-unreliable']);
 
 export function noticesPath(storageDir: string): string {
   return path.join(storageDir, 'notices.json');

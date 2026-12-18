@@ -85,7 +85,8 @@ suite('install', () => {
     w.showInformationMessage = async (_m: string, opts: any) => (opts && opts.modal ? 'Write' : undefined);
     try {
       // The user's own (empty) file: Disable leaves it as {}.
-      fs.mkdirSync(path.dirname(file), { recursive: true });
+      await freshClaudeDir(file);
+      await retryTransient(async () => fs.mkdirSync(path.dirname(file), { recursive: true }), 12, 100);
       await write('{}');
       await vscode.commands.executeCommand('claudeReview.enable');
       assert.ok((await read()).includes('--claude-review'));
@@ -109,13 +110,14 @@ suite('install', () => {
     const folder = vscode.workspace.workspaceFolders![0];
     const file = path.join(folder.uri.fsPath, '.claude', 'settings.local.json');
     const own = path.join(folder.uri.fsPath, 'own-tab.txt');
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, '{}');
     fs.writeFileSync(own, 'mine');
     const w = vscode.window as any;
     const orig = w.showInformationMessage;
     w.showInformationMessage = async (_m: string, opts: any) => (opts && opts.modal ? 'Write' : undefined);
     try {
+      await freshClaudeDir(file);
+      await retryTransient(async () => fs.mkdirSync(path.dirname(file), { recursive: true }), 12, 100);
+      fs.writeFileSync(file, '{}');
       await vscode.window.showTextDocument(vscode.Uri.file(own), { preview: false });
       await vscode.commands.executeCommand('claudeReview.enable');
       const tabs = vscode.window.tabGroups.all.flatMap((g) => g.tabs);
@@ -134,7 +136,6 @@ suite('install', () => {
     const file = path.join(folder.uri.fsPath, '.claude', 'settings.local.json');
     const real = (p: string) => fs.realpathSync(p).toLowerCase();
     assert.ok(real(folder.uri.fsPath).startsWith(real(os.tmpdir())), 'workspace must be under tmpdir');
-    fs.mkdirSync(path.dirname(file), { recursive: true });
     const w = vscode.window as any;
     const origInfo = w.showInformationMessage;
     const origErr = w.showErrorMessage;
@@ -142,6 +143,8 @@ suite('install', () => {
     w.showInformationMessage = async (_m: string, opts: any) => (opts && opts.modal ? 'Write' : undefined);
     w.showErrorMessage = async (m: string) => { errors.push(m); return undefined; };
     try {
+      await freshClaudeDir(file);
+      await retryTransient(async () => fs.mkdirSync(path.dirname(file), { recursive: true }), 12, 100);
       fs.writeFileSync(file, '{ // x');
       await vscode.commands.executeCommand('claudeReview.enable');
       assert.strictEqual(fs.readFileSync(file, 'utf8'), '{ // x');

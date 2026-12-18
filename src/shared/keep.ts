@@ -18,6 +18,8 @@ export interface AutoKeepOptions {
   /** Epoch ms: baselines not reached by then stay pending (logged). */
   deadline?: number;
   log?: (message: string) => void;
+  /** The session sending the new prompt. Set: a copy with another session's id is left pending; a copy with this id is kept whatever its capture time; a copy with no id follows `capturedIn`. Unset: every copy follows `capturedIn` (the 0.5.0 rule). */
+  sessionId?: string;
 }
 
 export interface AutoKeepResult {
@@ -63,7 +65,13 @@ export async function keepPendingBaselines(storageDir: string, opts: AutoKeepOpt
       res.skipped++;
       continue;
     }
-    if (opts.capturedIn) {
+    if (opts.sessionId && rec.sessionId) {
+      if (rec.sessionId !== opts.sessionId) {
+        res.skipped++; // another session's copy: never kept from here
+        continue;
+      }
+      // own copy: kept whatever its capture time
+    } else if (opts.capturedIn) {
       const t = typeof rec.capturedAt === 'string' ? Date.parse(rec.capturedAt) : NaN;
       if (!opts.capturedIn(Number.isFinite(t) ? t : undefined)) {
         res.skipped++;

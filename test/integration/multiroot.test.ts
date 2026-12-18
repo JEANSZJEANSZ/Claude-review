@@ -150,6 +150,46 @@ suite('multi-root', () => {
       assert.ok(errors[0].includes('beta'));
     });
 
+    test('Disable on two folders: Keep data for one, Delete for the other, through the real flow', async () => {
+      const api = await testApi();
+      const [alpha, beta] = vscode.workspace.workspaceFolders!;
+      const sd = (f: vscode.WorkspaceFolder) => storageDirFor(f.uri.fsPath, process.env);
+      const count = (f: vscode.WorkspaceFolder) => {
+        const d = path.join(sd(f), 'baselines');
+        return fs.existsSync(d) ? fs.readdirSync(d).filter((n) => n.endsWith('.json')).length : 0;
+      };
+      const made: string[] = [];
+      try {
+        await vscode.commands.executeCommand('claudeReview.enable');
+        assert.ok(files().every(hooked), 'both enabled');
+        // alpha gets 1 pending file, beta 2: the prompt's count tells the folders apart.
+        for (const [f, n] of [[alpha, 1], [beta, 2]] as const) {
+          for (let i = 0; i < n; i++) {
+            const rel = `k${i}.txt`;
+            fs.writeFileSync(path.join(f.uri.fsPath, rel), 'before\n');
+            made.push(path.join(f.uri.fsPath, rel));
+            await captureBaseline(f.uri.fsPath, rel, process.env);
+            fs.writeFileSync(path.join(f.uri.fsPath, rel), 'after\n');
+          }
+        }
+        assert.deepStrictEqual([count(alpha), count(beta)], [1, 2]);
+        const asked: number[] = [];
+        api.storage.setDisablePrompt(async (n: number) => (asked.push(n), n === 1 ? 'Keep data' : 'Delete'));
+        await vscode.commands.executeCommand('claudeReview.disable');
+        assert.deepStrictEqual(asked.sort(), [1, 2]);
+        assert.ok(!fs.existsSync(files()[0]) && !fs.existsSync(files()[1]), 'both folders disabled');
+        assert.strictEqual(count(alpha), 1, 'alpha data kept');
+        assert.ok(!fs.existsSync(path.join(sd(beta), 'baselines')), 'beta data deleted');
+      } finally {
+        api.storage.setDisablePrompt(undefined);
+        for (const m of made) fs.rmSync(m, { force: true });
+        for (const f of [alpha, beta]) {
+          const d = path.join(sd(f), 'baselines');
+          for (const n of fs.existsSync(d) ? fs.readdirSync(d) : []) await retryTransient(async () => fs.rmSync(path.join(d, n), { force: true }));
+        }
+      }
+    });
+
     test('offer when a folder is added; Enable writes it; Don\'t Ask is remembered', async () => {
       const folders = vscode.workspace.workspaceFolders!;
       const beta = folders[1];

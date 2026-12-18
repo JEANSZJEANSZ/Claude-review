@@ -1,0 +1,878 @@
+import { execFileSync } from 'node:child_process';
+import { promises as fsp, existsSync, mkdirSync, readdirSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path, { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import { withSnapshotLock } from '../../src/hook/shadow';
+import { retryTransient } from '../../src/shared/retry';
+import {
+  STORAGE_ID_RE,
+  compactStorage,
+  deleteStorage,
+  formatRow,
+  dirSize,
+  lastUsed,
+  listStorage,
+  pendingCount,
+  planDisable,
+  pruneDue,
+  pruneStorage,
+} from '../../src/store/storageAdmin';
+
+let home: string;
+let prevHome: string | undefined;
+let n = 0;
+
+function mkStorage(
+  opts: { id?: string; running?: boolean; baselines?: number; project?: string; root?: boolean; lastUsedAt?: number } = {},
+): string {
+  const id = opts.id ?? (++n).toString(16).padStart(16, 'a');
+  const dir = join(home, id);
+  mkdirSync(join(dir, 'baselines'), { recursive: true });
+  writeFileSync(join(dir, 'state.json'), JSON.stringify({ running: opts.running ?? false, updatedAt: '' }));
+  for (let i = 0; i < (opts.baselines ?? 0); i++) writeFileSync(join(dir, 'baselines', `b${i}.json`), '{}');
+  if (opts.project) writeFileSync(join(dir, 'project.json'), JSON.stringify({ projectDir: opts.project }));
+  if (opts.root) writeFileSync(join(dir, 'root.json'), JSON.stringify({ projectDir: opts.project ?? 'x:/p', owners: { [process.pid]: [] } }));
+  if (opts.lastUsedAt !== undefined) {
+    // A folder last used at `at` also has its state.json written then, so both sources agree by default.
+    writeFileSync(join(dir, 'last-used.json'), JSON.stringify({ at: opts.lastUsedAt }));
+    const t = new Date(opts.lastUsedAt);
+    utimesSync(join(dir, 'state.json'), t, t);
+  }
+  return dir;
+}
+
+beforeEach(async () => {
+  home = await fsp.mkdtemp(join(os.tmpdir(), 'cr-sadmin-'));
+  prevHome = process.env.CLAUDE_REVIEW_HOME;
+  process.env.CLAUDE_REVIEW_HOME = home;
+});
+
+afterEach(async () => {
+  vi.restoreAllMocks();
+  if (prevHome === undefined) delete process.env.CLAUDE_REVIEW_HOME;
+  else process.env.CLAUDE_REVIEW_HOME = prevHome;
+  await retryTransient(() => fsp.rm(home, { recursive: true, force: true }), 10, 100); // Windows: EBUSY while a child process or watcher still holds a folder
+});
+
+describe('listStorage', () => {
+  test('ignores commit-msg, plain files and non-16-hex folders; one entry per project folder', async () => {
+    mkdirSync(join(home, 'commit-msg'));
+    mkdirSync(join(home, 'abc'));
+    mkdirSync(join(home, 'ABCDEF0123456789')); // upper case is not a storage id
+    writeFileSync(join(home, '0123456789abcdef'), 'a file named like an id');
+    const real = mkStorage({ baselines: 2, project: path.join(home, 'no-such-project') });
+    writeFileSync(join(real, 'extra.bin'), Buffer.alloc(100));
+    const list = await listStorage();
+    expect(list).toHaveLength(1);
+    const e = list[0];
+    expect(e.id).toBe(path.basename(real));
+    expect(e.dir).toBe(real);
+    expect(e.pending).toBe(2);
+    expect(e.projectDir).toBe(path.join(home, 'no-such-project'));
+    expect(e.missing).toBe(true);
+    expect(e.open).toBe(false);
+    expect(e.running).toBe(false);
+    let sum = 0;
+    for (const f of ['state.json', 'project.json', 'extra.bin', 'baselines/b0.json', 'baselines/b1.json']) sum += (await fsp.stat(join(real, f))).size;
+    expect(e.sizeBytes).toBe(sum);
+  });
+
+  test('missing is false when the project exists; open only for a live pid', async () => {
+    const proj = join(home, 'proj');
+    mkdirSync(proj);
+    mkStorage({ project: proj, root: true });
+    const dead = mkStorage({ project: proj });
+    writeFileSync(join(dead, 'root.json'), JSON.stringify({ projectDir: proj, owners: { '2147483646': [] } }));
+    const list = await listStorage();
+    expect(list.every((e) => e.missing === false)).toBe(true);
+    expect(list.filter((e) => e.open)).toHaveLength(1);
+  });
+
+  test('projectDir falls back to root.json; running reflects state.json', async () => {
+    const d = mkStorage({ running: true, root: true });
+    const [e] = await listStorage();
+    expect(e.dir).toBe(d);
+    expect(e.projectDir).toBe('x:/p');
+    expect(e.running).toBe(true);
+  });
+
+  test('a missing root gives an empty list', async () => {
+    expect(await listStorage(join(home, 'nope'))).toEqual([]);
+  });
+
+  test('a 16-hex symlink or junction under the root is not listed', async () => {
+    const target = await fsp.mkdtemp(join(os.tmpdir(), 'cr-sadmin-target-'));
+    try {
+      await fsp.symlink(target, join(home, '1111111111111111'), 'junction');
+      expect(await listStorage()).toEqual([]);
+    } finally {
+      await fsp.rm(target, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('pendingCount, lastUsed, dirSize', () => {
+  test('pendingCount counts only baselines/*.json', () => {
+    const d = mkStorage({ baselines: 3 });
+    writeFileSync(join(d, 'baselines', 'x.tmp'), '');
+    expect(pendingCount(d)).toBe(3);
+    expect(pendingCount(join(home, 'gone'))).toBe(0);
+  });
+
+  const setState = (d: string, ms: number) => fsp.utimes(join(d, 'state.json'), new Date(ms), new Date(ms));
+  const T = 1_700_000_000_000;
+  const DAY_MS = 86_400_000;
+
+  test('lastUsed is the newer of last-used.json at and state.json mtime', async () => {
+    const newerState = mkStorage({ lastUsedAt: 5000 });
+    await setState(newerState, T);
+    expect(lastUsed(newerState)).toBe(T);
+    const newerAt = mkStorage({ lastUsedAt: T + 5000 });
+    await setState(newerAt, T);
+    expect(lastUsed(newerAt)).toBe(T + 5000);
+  });
+
+  test('a stale last-used.json does not hide a newer state.json (also through prune)', async () => {
+    const old = mkStorage({ lastUsedAt: T - 90 * DAY_MS });
+    await setState(old, Date.now() - DAY_MS);
+    const r = await pruneStorage({ pruneDays: 30 });
+    expect(r.deleted).toEqual([]);
+    expect(existsSync(old)).toBe(true);
+  });
+
+  test('a stale last-used.json does not hide a newer state.json', async () => {
+    const d = mkStorage({ lastUsedAt: T - 90 * DAY_MS });
+    await setState(d, T);
+    expect(lastUsed(d)).toBe(T);
+  });
+
+  test('without last-used.json the state.json mtime is used', async () => {
+    const d = mkStorage();
+    await setState(d, T);
+    expect(lastUsed(d)).toBe(T);
+  });
+
+  test('without last-used.json or state.json the folder mtime is used', async () => {
+    const c = mkStorage();
+    await fsp.rm(join(c, 'state.json'));
+    const t2 = new Date(1_600_000_000_000);
+    await fsp.utimes(c, t2, t2);
+    expect(lastUsed(c)).toBe(1_600_000_000_000);
+  });
+
+  test('a corrupt last-used.json falls back to state.json mtime', async () => {
+    const d = mkStorage();
+    writeFileSync(join(d, 'last-used.json'), 'not json');
+    await setState(d, T);
+    expect(lastUsed(d)).toBe(T);
+  });
+
+  test('a future at is kept as the last use (not pruned)', async () => {
+    const future = Date.now() + 1e12;
+    const d = mkStorage({ lastUsedAt: future });
+    // mtimeMs can carry sub-ms float error after utimes, so allow 1 s.
+    expect(lastUsed(d)).toBeGreaterThan(future - 1000);
+    const r = await pruneStorage({ pruneDays: 30 });
+    expect(r.deleted).toEqual([]);
+    expect(existsSync(d)).toBe(true);
+  });
+
+  test('a negative at is ignored and the state.json mtime is used', async () => {
+    const d = mkStorage({ lastUsedAt: -1 });
+    await setState(d, T);
+    expect(lastUsed(d)).toBe(T);
+  });
+
+  test('a non-number at is ignored and the state.json mtime is used', async () => {
+    const d = mkStorage();
+    writeFileSync(join(d, 'last-used.json'), JSON.stringify({ at: 'x' }));
+    await setState(d, T);
+    expect(lastUsed(d)).toBe(T);
+  });
+
+  test('at 0 does not make a folder look ancient when state.json exists', async () => {
+    const d = mkStorage({ lastUsedAt: 0 });
+    await setState(d, T);
+    expect(lastUsed(d)).toBe(T);
+  });
+
+  test('when every stat fails, lastUsed is now (the folder is kept, never pruned)', async () => {
+    const before = Date.now();
+    const missing = join(home, 'deadbeefdeadbeef');
+    const got = lastUsed(missing);
+    expect(got).toBeGreaterThanOrEqual(before);
+    expect(got).toBeLessThanOrEqual(Date.now());
+  });
+
+  test('dirSize sums files; a past deadline stops the walk', async () => {
+    const d = mkStorage({ baselines: 1 });
+    writeFileSync(join(d, 'big'), Buffer.alloc(1000));
+    const full = await dirSize(d);
+    expect(full).toBeGreaterThanOrEqual(1000);
+    expect(await dirSize(d, Date.now() - 1)).toBeLessThan(full);
+    expect(await dirSize(join(home, 'gone'))).toBe(0);
+  });
+});
+
+describe('deleteStorage', () => {
+  test('happy path: idle folder with no pending copies is removed', async () => {
+    const d = mkStorage();
+    expect(await deleteStorage(d)).toEqual({ ok: true });
+    expect(existsSync(d)).toBe(false);
+  });
+
+  test('leaves no aside folder behind', async () => {
+    const d = mkStorage();
+    await deleteStorage(d);
+    expect(readdirSync(home)).toEqual([]);
+  });
+
+  test('refuses when running, even with allowPending and allowOpen; nothing is removed', async () => {
+    const d = mkStorage({ running: true, baselines: 1 });
+    for (const opts of [undefined, { allowPending: true, allowOpen: true }]) {
+      expect(await deleteStorage(d, opts)).toEqual({ ok: false, reason: 'running' });
+      expect(existsSync(join(d, 'state.json'))).toBe(true);
+      expect(existsSync(join(d, 'baselines', 'b0.json'))).toBe(true);
+    }
+  });
+
+  test('refuses when the snapshot lock is held; nothing is removed', async () => {
+    const d = mkStorage({ baselines: 1 });
+    let res: unknown;
+    await withSnapshotLock(d, async () => {
+      res = await deleteStorage(d, { allowPending: true, allowOpen: true });
+    });
+    expect(res).toEqual({ ok: false, reason: 'locked' });
+    expect(existsSync(join(d, 'baselines', 'b0.json'))).toBe(true);
+    expect(readdirSync(home)).toEqual([path.basename(d)]);
+  });
+
+  test('a stale lock (dead pid) does not block', async () => {
+    const d = mkStorage();
+    writeFileSync(join(d, 'snapshot.lock'), '2147483646');
+    expect(await deleteStorage(d)).toEqual({ ok: true });
+    expect(existsSync(d)).toBe(false);
+  });
+
+  test('refuses with pending copies unless allowPending', async () => {
+    const d = mkStorage({ baselines: 2 });
+    expect(await deleteStorage(d)).toEqual({ ok: false, reason: 'pending' });
+    expect(existsSync(join(d, 'baselines', 'b1.json'))).toBe(true);
+    expect(await deleteStorage(d, { allowPending: true })).toEqual({ ok: true });
+    expect(existsSync(d)).toBe(false);
+  });
+
+  test('refuses an open folder (live root.json) unless allowOpen', async () => {
+    const d = mkStorage({ root: true });
+    expect(await deleteStorage(d)).toEqual({ ok: false, reason: 'open' });
+    expect(existsSync(join(d, 'root.json'))).toBe(true);
+    expect(await deleteStorage(d, { allowOpen: true })).toEqual({ ok: true });
+    expect(existsSync(d)).toBe(false);
+  });
+
+  test('a root.json of a dead window does not make the folder open', async () => {
+    const d = mkStorage();
+    writeFileSync(join(d, 'root.json'), JSON.stringify({ projectDir: 'x:/p', owners: { '2147483646': [] } }));
+    expect(await deleteStorage(d)).toEqual({ ok: true });
+  });
+
+  test('the decision uses the state read inside the lock', async () => {
+    const d = mkStorage();
+    const realMkdir = fsp.mkdir.bind(fsp);
+    // withSnapshotLock calls mkdir first, before it takes the lock: flip the state at that moment.
+    vi.spyOn(fsp, 'mkdir').mockImplementation(((p: unknown, o: unknown) => {
+      if (String(p) === d) writeFileSync(join(d, 'state.json'), JSON.stringify({ running: true, updatedAt: '' }));
+      return (realMkdir as (a: unknown, b: unknown) => Promise<unknown>)(p, o);
+    }) as never);
+    expect(await deleteStorage(d)).toEqual({ ok: false, reason: 'running' });
+    expect(existsSync(join(d, 'state.json'))).toBe(true);
+  });
+
+  test('pending copies that appear before the lock are seen inside it', async () => {
+    const d = mkStorage();
+    const realMkdir = fsp.mkdir.bind(fsp);
+    vi.spyOn(fsp, 'mkdir').mockImplementation(((p: unknown, o: unknown) => {
+      if (String(p) === d) writeFileSync(join(d, 'baselines', 'late.json'), '{}');
+      return (realMkdir as (a: unknown, b: unknown) => Promise<unknown>)(p, o);
+    }) as never);
+    expect(await deleteStorage(d)).toEqual({ ok: false, reason: 'pending' });
+    expect(existsSync(join(d, 'baselines', 'late.json'))).toBe(true);
+  });
+
+  test('no removal happens before all checks pass (refusals never call rm on the folder or rename it)', async () => {
+    const rm = vi.spyOn(fsp, 'rm');
+    const rename = vi.spyOn(fsp, 'rename');
+    const cases: Array<[string, Parameters<typeof deleteStorage>[1]]> = [
+      [mkStorage({ running: true }), undefined],
+      [mkStorage({ baselines: 1 }), undefined],
+      [mkStorage({ root: true }), undefined],
+    ];
+    for (const [d, o] of cases) await deleteStorage(d, o);
+    expect(rename).not.toHaveBeenCalled();
+    for (const call of rm.mock.calls) expect(path.basename(String(call[0]))).toBe('snapshot.lock'); // only the lock file itself
+  });
+
+  test('never deletes a path that is not a storage dir', async () => {
+    const mk = mkStorage();
+    const commit = join(home, 'commit-msg');
+    mkdirSync(commit);
+    writeFileSync(join(commit, 'keep.txt'), 'x');
+    const outside = await fsp.mkdtemp(join(os.tmpdir(), '0123456789abcdef-'));
+    const otherRoot = await fsp.mkdtemp(join(os.tmpdir(), 'cr-sadmin-other-'));
+    const hexElsewhere = join(otherRoot, 'aaaaaaaaaaaaaaaa');
+    mkdirSync(hexElsewhere);
+    writeFileSync(join(hexElsewhere, 'state.json'), JSON.stringify({ running: false, updatedAt: '' }));
+    const nestedHex = join(mk, 'bbbbbbbbbbbbbbbb');
+    mkdirSync(nestedHex);
+    const dotdot = `${home}${path.sep}commit-msg${path.sep}..${path.sep}commit-msg`;
+    const dotdotHex = `${home}${path.sep}zzz${path.sep}..${path.sep}${path.basename(mk)}`;
+    try {
+      const bad = [commit, home, os.tmpdir(), hexElsewhere, nestedHex, dotdot, dotdotHex, join(home, 'abc'), join(commit, 'keep.txt'), `${mk}/..`];
+      for (const p of bad) {
+        expect(await deleteStorage(p), p).toEqual({ ok: false, reason: 'not-a-storage-dir' });
+      }
+      expect(existsSync(join(commit, 'keep.txt'))).toBe(true);
+      expect(existsSync(hexElsewhere)).toBe(true);
+      expect(existsSync(nestedHex)).toBe(true);
+      expect(existsSync(mk)).toBe(true);
+      expect(existsSync(os.tmpdir())).toBe(true);
+    } finally {
+      await fsp.rm(outside, { recursive: true, force: true });
+      await fsp.rm(otherRoot, { recursive: true, force: true });
+    }
+  });
+
+  test('an explicit root option is the one checked', async () => {
+    const other = await fsp.mkdtemp(join(os.tmpdir(), 'cr-sadmin-root2-'));
+    try {
+      const d = join(other, 'cccccccccccccccc');
+      mkdirSync(d);
+      expect(await deleteStorage(d)).toEqual({ ok: false, reason: 'not-a-storage-dir' }); // env root is `home`
+      expect(await deleteStorage(d, { root: other })).toEqual({ ok: true });
+      expect(existsSync(d)).toBe(false);
+    } finally {
+      await fsp.rm(other, { recursive: true, force: true });
+    }
+  });
+
+  test('a symlink/junction named like a storage id is refused and its target is untouched', async () => {
+    const target = await fsp.mkdtemp(join(os.tmpdir(), 'cr-sadmin-target-'));
+    writeFileSync(join(target, 'precious.txt'), 'x');
+    try {
+      const link = join(home, 'dddddddddddddddd');
+      await fsp.symlink(target, link, 'junction');
+      expect(await deleteStorage(link, { allowPending: true, allowOpen: true })).toEqual({ ok: false, reason: 'not-a-storage-dir' });
+      expect(existsSync(join(target, 'precious.txt'))).toBe(true);
+    } finally {
+      await fsp.rm(target, { recursive: true, force: true });
+    }
+  });
+
+  test('a plain file named like a storage id is refused and kept', async () => {
+    const f = join(home, 'eeeeeeeeeeeeeeee');
+    writeFileSync(f, 'x');
+    expect(await deleteStorage(f)).toEqual({ ok: false, reason: 'not-a-storage-dir' });
+    expect(existsSync(f)).toBe(true);
+  });
+
+  test('a missing id returns ok and creates nothing', async () => {
+    const d = join(home, 'ffffffffffffffff');
+    expect(await deleteStorage(d)).toEqual({ ok: true });
+    expect(existsSync(d)).toBe(false);
+    expect(readdirSync(home)).toEqual([]);
+  });
+
+  test('a transient EBUSY on the rename is retried, then succeeds', async () => {
+    const d = mkStorage();
+    const real = fsp.rename.bind(fsp);
+    let failed = 0;
+    vi.spyOn(fsp, 'rename').mockImplementation((async (a: never, b: never) => {
+      if (failed++ === 0) throw Object.assign(new Error('EBUSY: busy'), { code: 'EBUSY' });
+      return real(a, b);
+    }) as never);
+    expect(await deleteStorage(d)).toEqual({ ok: true });
+    expect(failed).toBeGreaterThan(1);
+    expect(existsSync(d)).toBe(false);
+  });
+
+  test('a transient EBUSY on the removal is retried, then succeeds', async () => {
+    const d = mkStorage();
+    const real = fsp.rm.bind(fsp);
+    let failed = 0;
+    vi.spyOn(fsp, 'rm').mockImplementation((async (p: never, o: never) => {
+      if (path.basename(String(p)) !== 'snapshot.lock' && failed++ === 0) throw Object.assign(new Error('EBUSY: busy'), { code: 'EBUSY' });
+      return real(p, o);
+    }) as never);
+    expect(await deleteStorage(d)).toEqual({ ok: true });
+    expect(failed).toBe(2); // one failure, one successful retry
+    expect(readdirSync(home)).toEqual([]);
+  });
+
+  test('atomic: if the rename keeps failing, result is failed (no throw) and the folder stays whole', async () => {
+    const d = mkStorage({ baselines: 1 });
+    vi.spyOn(fsp, 'rename').mockRejectedValue(Object.assign(new Error('EPERM: nope'), { code: 'EPERM' }));
+    expect(await deleteStorage(d, { allowPending: true })).toEqual({ ok: false, reason: 'failed' });
+    expect(existsSync(join(d, 'state.json'))).toBe(true);
+    expect(existsSync(join(d, 'baselines', 'b0.json'))).toBe(true);
+  });
+
+  test('atomic: if removing the renamed folder fails, the id folder is already gone (no half-valid folder)', async () => {
+    const d = mkStorage({ baselines: 1 });
+    const real = fsp.rm.bind(fsp);
+    vi.spyOn(fsp, 'rm').mockImplementation((async (p: never, o: never) => {
+      if (path.basename(String(p)) !== 'snapshot.lock') throw Object.assign(new Error('EPERM: nope'), { code: 'EPERM' });
+      return real(p, o);
+    }) as never);
+    expect(await deleteStorage(d, { allowPending: true })).toEqual({ ok: true });
+    expect(existsSync(d)).toBe(false);
+    // The leftover is not a storage id, so it is never listed or valid.
+    expect((await listStorage()).length).toBe(0);
+    const left = readdirSync(home);
+    expect(left).toHaveLength(1);
+    expect(STORAGE_ID_RE.test(left[0])).toBe(false);
+  });
+
+  test('a lock taken by a concurrent hook right after the rename survives the delete', async () => {
+    const d = mkStorage({ baselines: 1 });
+    const real = fsp.rm.bind(fsp);
+    let seen = false;
+    vi.spyOn(fsp, 'rm').mockImplementation((async (p: never, o: never) => {
+      if (path.basename(String(p)).includes('.deleting-')) {
+        seen = true; // the aside removal runs after our lock was released: a hook re-creates the folder and locks it now
+        mkdirSync(d);
+        writeFileSync(join(d, 'snapshot.lock'), String(process.pid));
+      }
+      return real(p, o);
+    }) as never);
+    expect(await deleteStorage(d, { allowPending: true })).toEqual({ ok: true });
+    expect(seen).toBe(true);
+    expect(existsSync(join(d, 'snapshot.lock'))).toBe(true);
+  });
+
+  test('a folder swapped for a junction before the lock is refused and its target is untouched', async () => {
+    const d = mkStorage();
+    const target = await fsp.mkdtemp(join(os.tmpdir(), 'cr-sadmin-target-'));
+    writeFileSync(join(target, 'precious.txt'), 'x');
+    const realMkdir = fsp.mkdir.bind(fsp);
+    vi.spyOn(fsp, 'mkdir').mockImplementation((async (p: never, o: never) => {
+      if (String(p) === d) {
+        await fsp.rm(d, { recursive: true, force: true });
+        await fsp.symlink(target, d, 'junction');
+      }
+      return (realMkdir as (a: unknown, b: unknown) => Promise<unknown>)(p, o);
+    }) as never);
+    try {
+      expect(await deleteStorage(d, { allowPending: true, allowOpen: true })).toEqual({ ok: false, reason: 'not-a-storage-dir' });
+      expect(existsSync(join(target, 'precious.txt'))).toBe(true);
+    } finally {
+      await fsp.rm(d, { force: true, recursive: true }).catch(() => {});
+      await fsp.rm(target, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('listStorage sizes option and dirSize batching', () => {
+  test('sizes:false skips sizing (sizeBytes 0) and keeps the other fields', async () => {
+    const d = mkStorage({ baselines: 2 });
+    writeFileSync(join(d, 'big'), Buffer.alloc(500));
+    const [e] = await listStorage(undefined, { sizes: false });
+    expect(e.sizeBytes).toBe(0);
+    expect(e.pending).toBe(2);
+    const [f] = await listStorage();
+    expect(f.sizeBytes).toBeGreaterThanOrEqual(500);
+  });
+
+  test('dirSize runs lstat calls in bounded batches and still sums every file', async () => {
+    const d = mkStorage();
+    for (let i = 0; i < 100; i++) writeFileSync(join(d, `f${i}`), Buffer.alloc(10));
+    const real = fsp.lstat.bind(fsp);
+    let active = 0;
+    let peak = 0;
+    vi.spyOn(fsp, 'lstat').mockImplementation((async (p: never, o: never) => {
+      active++;
+      peak = Math.max(peak, active);
+      await new Promise((r) => setTimeout(r, 1));
+      try {
+        return await (real as (a: unknown, b: unknown) => Promise<unknown>)(p, o);
+      } finally {
+        active--;
+      }
+    }) as never);
+    const size = await dirSize(d);
+    expect(size).toBeGreaterThanOrEqual(1000);
+    expect(peak).toBeGreaterThan(1);
+    expect(peak).toBeLessThanOrEqual(32);
+  });
+});
+
+describe('pruneDue', () => {
+  const now = 1_700_000_000_000;
+  test('due when never run, not due before 24 h, due at 24 h', () => {
+    expect(pruneDue(undefined, now)).toBe(true);
+    expect(pruneDue(now - 23 * 3_600_000, now)).toBe(false);
+    expect(pruneDue(now - 24 * 3_600_000, now)).toBe(true);
+  });
+});
+
+describe('pruneStorage', () => {
+  const now = 1_700_000_000_000;
+  const DAY = 86_400_000;
+  const ago = (d: number) => now - d * DAY;
+
+  test('pruneDays 0 deletes nothing, even a 400-day-old folder or a leftover', async () => {
+    const d = mkStorage({ lastUsedAt: ago(400) });
+    mkdirSync(join(home, 'aaaaaaaaaaaaaaaa.deleting-0123abcd'));
+    const r = await pruneStorage({ pruneDays: 0, now });
+    expect(r.deleted).toEqual([]);
+    expect(existsSync(d)).toBe(true);
+    expect(existsSync(join(home, 'aaaaaaaaaaaaaaaa.deleting-0123abcd'))).toBe(true);
+  });
+
+  test('deletes a folder last used 31 days ago, keeps one used 29 days ago', async () => {
+    const old = mkStorage({ lastUsedAt: ago(31) });
+    const fresh = mkStorage({ lastUsedAt: ago(29) });
+    const r = await pruneStorage({ pruneDays: 30, now });
+    expect(r.deleted).toEqual([old]);
+    expect(existsSync(old)).toBe(false);
+    expect(existsSync(fresh)).toBe(true);
+  });
+
+  test('keeps an old folder with a pending copy (reason pending)', async () => {
+    const d = mkStorage({ lastUsedAt: ago(90), baselines: 1 });
+    const r = await pruneStorage({ pruneDays: 30, now });
+    expect(r.deleted).toEqual([]);
+    expect(r.skipped).toEqual([{ dir: d, reason: 'pending' }]);
+    expect(existsSync(join(d, 'baselines', 'b0.json'))).toBe(true);
+  });
+
+  test('keeps an old running folder (running)', async () => {
+    const d = mkStorage({ lastUsedAt: ago(90), running: true });
+    const r = await pruneStorage({ pruneDays: 30, now });
+    expect(r.skipped).toEqual([{ dir: d, reason: 'running' }]);
+    expect(existsSync(d)).toBe(true);
+  });
+
+  test('keeps an old folder whose lock is held (locked)', async () => {
+    const d = mkStorage({ lastUsedAt: ago(90) });
+    let r: Awaited<ReturnType<typeof pruneStorage>> | undefined;
+    await withSnapshotLock(d, async () => {
+      r = await pruneStorage({ pruneDays: 30, now });
+    });
+    expect(r?.deleted).toEqual([]);
+    expect(r?.skipped).toEqual([{ dir: d, reason: 'locked' }]);
+    expect(existsSync(join(d, 'state.json'))).toBe(true);
+  });
+
+  test('keeps an old folder open in a live window (open)', async () => {
+    const d = mkStorage({ lastUsedAt: ago(90), root: true });
+    const r = await pruneStorage({ pruneDays: 30, now });
+    expect(r.skipped).toEqual([{ dir: d, reason: 'open' }]);
+    expect(existsSync(d)).toBe(true);
+  });
+
+  test('without last-used.json the state.json mtime decides', async () => {
+    const old = mkStorage();
+    const fresh = mkStorage();
+    await fsp.utimes(join(old, 'state.json'), new Date(ago(40)), new Date(ago(40)));
+    await fsp.utimes(join(fresh, 'state.json'), new Date(ago(5)), new Date(ago(5)));
+    const r = await pruneStorage({ pruneDays: 30, now });
+    expect(r.deleted).toEqual([old]);
+    expect(existsSync(fresh)).toBe(true);
+  });
+
+  test('an empty id folder (left by the lock mkdir) counts as 0 pending and is pruned once old', async () => {
+    const empty = join(home, 'bbbbbbbbbbbbbbbb');
+    mkdirSync(empty);
+    await fsp.utimes(empty, new Date(ago(40)), new Date(ago(40)));
+    const young = join(home, 'cccccccccccccccc');
+    mkdirSync(young);
+    await fsp.utimes(young, new Date(ago(1)), new Date(ago(1)));
+    const r = await pruneStorage({ pruneDays: 30, now });
+    expect(r.deleted).toEqual([empty]);
+    expect(existsSync(empty)).toBe(false);
+    expect(existsSync(young)).toBe(true);
+  });
+
+  test('never touches commit-msg/ or other non-id entries', async () => {
+    mkdirSync(join(home, 'commit-msg'));
+    writeFileSync(join(home, 'commit-msg', 'x.txt'), 'x');
+    mkdirSync(join(home, 'notes'));
+    writeFileSync(join(home, 'fs-probe.json'), '{}');
+    await fsp.utimes(join(home, 'commit-msg'), new Date(ago(400)), new Date(ago(400)));
+    await pruneStorage({ pruneDays: 30, now });
+    expect(readdirSync(home).sort()).toEqual(['commit-msg', 'fs-probe.json', 'notes']);
+    expect(existsSync(join(home, 'commit-msg', 'x.txt'))).toBe(true);
+  });
+
+  test('one folder failing to delete is reported and does not stop the others', async () => {
+    const a = mkStorage({ lastUsedAt: ago(60) });
+    const b = mkStorage({ lastUsedAt: ago(60) });
+    const real = fsp.rename.bind(fsp);
+    vi.spyOn(fsp, 'rename').mockImplementation((async (from: never, to: never) => {
+      if (String(from) === a) throw Object.assign(new Error('EPERM: nope'), { code: 'EPERM' });
+      return (real as (x: unknown, y: unknown) => Promise<unknown>)(from, to);
+    }) as never);
+    const r = await pruneStorage({ pruneDays: 30, now });
+    expect(r.deleted).toEqual([b]);
+    expect(r.skipped).toEqual([{ dir: a, reason: 'failed' }]);
+    expect(existsSync(a)).toBe(true);
+  });
+
+  test('logs one line per deleted and skipped folder', async () => {
+    mkStorage({ lastUsedAt: ago(60) });
+    mkStorage({ lastUsedAt: ago(60), baselines: 1 });
+    const lines: string[] = [];
+    await pruneStorage({ pruneDays: 30, now, log: (m) => lines.push(m) });
+    expect(lines.filter((l) => /deleted/i.test(l))).toHaveLength(1);
+    expect(lines.filter((l) => /pending/i.test(l))).toHaveLength(1);
+  });
+
+  describe('sweep of <id>.deleting-<hex> leftovers', () => {
+    test('removes real leftover directories regardless of age; leaves similar names alone', async () => {
+      const left = join(home, 'aaaaaaaaaaaaaaaa.deleting-0123abcd');
+      mkdirSync(join(left, 'baselines'), { recursive: true });
+      writeFileSync(join(left, 'baselines', 'b.json'), '{}');
+      const keep = ['aaaaaaaaaaaaaaaa.deleting-0123abc', 'aaaaaaaaaaaaaaaa.deleting-0123abcdef', 'aaaaaaaaaaaaaaa.deleting-0123abcd', 'ABCDEFABCDEFABCD.deleting-0123abcd', 'aaaaaaaaaaaaaaaa.deleting-0123abcG'];
+      for (const k of keep) mkdirSync(join(home, k));
+      writeFileSync(join(home, 'bbbbbbbbbbbbbbbb.deleting-0123abcd'), 'a plain file');
+      const r = await pruneStorage({ pruneDays: 30, now });
+      expect(existsSync(left)).toBe(false);
+      for (const k of keep) expect(existsSync(join(home, k))).toBe(true);
+      expect(existsSync(join(home, 'bbbbbbbbbbbbbbbb.deleting-0123abcd'))).toBe(true);
+      expect(r.swept).toEqual([left]);
+    });
+
+    test('does not follow a link named like a leftover', async () => {
+      const target = await fsp.mkdtemp(join(os.tmpdir(), 'cr-sweep-target-'));
+      writeFileSync(join(target, 'keep.txt'), 'k');
+      const link = join(home, 'aaaaaaaaaaaaaaaa.deleting-0123abcd');
+      try {
+        symlinkSync(target, link, process.platform === 'win32' ? 'junction' : 'dir');
+        const r = await pruneStorage({ pruneDays: 30, now });
+        expect(r.swept).toEqual([]);
+        expect(existsSync(join(target, 'keep.txt'))).toBe(true);
+      } finally {
+        await fsp.rm(target, { recursive: true, force: true });
+      }
+    });
+
+    test('a leftover that cannot be removed is reported in skipped and the rest goes on', async () => {
+      const left = join(home, 'aaaaaaaaaaaaaaaa.deleting-0123abcd');
+      mkdirSync(left);
+      const old = mkStorage({ lastUsedAt: ago(60) });
+      const real = fsp.rm.bind(fsp);
+      vi.spyOn(fsp, 'rm').mockImplementation((async (p: never, o: never) => {
+        if (String(p) === left) throw Object.assign(new Error('EPERM: nope'), { code: 'EPERM' });
+        return (real as (x: unknown, y: unknown) => Promise<unknown>)(p, o);
+      }) as never);
+      const r = await pruneStorage({ pruneDays: 30, now });
+      expect(r.deleted).toEqual([old]);
+      expect(r.skipped).toContainEqual({ dir: left, reason: 'failed' });
+    });
+  });
+});
+
+describe('planDisable', () => {
+  test('running gives refuse/running', async () => {
+    const d = mkStorage({ running: true, baselines: 2 });
+    expect(await planDisable(d)).toEqual({ kind: 'refuse', reason: 'running' });
+  });
+
+  test('a held lock gives refuse/locked', async () => {
+    const d = mkStorage({ baselines: 1 });
+    let plan: unknown;
+    await withSnapshotLock(d, async () => {
+      plan = await planDisable(d);
+    });
+    expect(plan).toEqual({ kind: 'refuse', reason: 'locked' });
+    expect(existsSync(join(d, 'baselines', 'b0.json'))).toBe(true);
+  });
+
+  test('nothing pending gives delete', async () => {
+    const d = mkStorage();
+    expect(await planDisable(d)).toEqual({ kind: 'delete' });
+  });
+
+  test('three copies give ask with pending 3', async () => {
+    const d = mkStorage({ baselines: 3 });
+    expect(await planDisable(d)).toEqual({ kind: 'ask', pending: 3 });
+  });
+
+  test('a missing storage folder gives delete and creates nothing', async () => {
+    const d = join(home, '0123456789abcdef');
+    expect(await planDisable(d)).toEqual({ kind: 'delete' });
+    expect(existsSync(d)).toBe(false);
+    expect(readdirSync(home)).toEqual([]);
+  });
+
+  test('a stale lock (dead pid) does not refuse', async () => {
+    const d = mkStorage({ baselines: 1 });
+    writeFileSync(join(d, 'snapshot.lock'), '2147483646');
+    expect(await planDisable(d)).toEqual({ kind: 'ask', pending: 1 });
+  });
+});
+
+describe('compactStorage', () => {
+  const run = (cwd: string, args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+  const mkRepo = (gitDir: string): string => {
+    mkdirSync(path.dirname(gitDir), { recursive: true });
+    execFileSync('git', ['init', '--bare', '-q', gitDir]);
+    // An unreferenced loose object: `gc --prune=now` removes it, so its absence proves gc ran on this repo.
+    return execFileSync('git', [`--git-dir=${gitDir}`, 'hash-object', '-w', '--stdin'], { input: `junk ${gitDir}`, encoding: 'utf8' }).trim();
+  };
+  const hasObject = (gitDir: string, sha: string): boolean => existsSync(join(gitDir, 'objects', sha.slice(0, 2), sha.slice(2)));
+
+  test('runs gc --prune=now on shadow.git and each nested shadow, returns the count', async () => {
+    const d = mkStorage();
+    const top = join(d, 'shadow.git');
+    const n1 = join(d, 'shadow-nested', 'a'.repeat(40) + '.git');
+    const n2 = join(d, 'shadow-nested', 'b'.repeat(40) + '.git');
+    const shas = [mkRepo(top), mkRepo(n1), mkRepo(n2)];
+    writeFileSync(join(d, 'shadow-nested', 'readme.txt'), 'not a repo');
+    for (const [i, g] of [top, n1, n2].entries()) expect(hasObject(g, shas[i])).toBe(true);
+    expect(await compactStorage(d)).toEqual({ ok: true, repos: 3, failed: [], skipped: 0 });
+    for (const [i, g] of [top, n1, n2].entries()) expect(hasObject(g, shas[i])).toBe(false);
+    expect(existsSync(join(d, 'snapshot.lock'))).toBe(false);
+  }, 30_000);
+
+  test('never touches a git repo that is not a shadow repo', async () => {
+    const d = mkStorage();
+    mkRepo(join(d, 'shadow.git'));
+    const other = join(d, 'other.git');
+    const sha = mkRepo(other);
+    const outside = join(home, 'project-repo');
+    const osha = mkRepo(outside);
+    expect(await compactStorage(d)).toEqual({ ok: true, repos: 1, failed: [], skipped: 0 });
+    expect(hasObject(other, sha)).toBe(true);
+    expect(hasObject(outside, osha)).toBe(true);
+  });
+
+  test('no shadow repos: ok with 0', async () => {
+    expect(await compactStorage(mkStorage())).toEqual({ ok: true, repos: 0, failed: [], skipped: 0 });
+  });
+
+  test('running: refuses and runs no git', async () => {
+    const d = mkStorage({ running: true });
+    const sha = mkRepo(join(d, 'shadow.git'));
+    expect(await compactStorage(d)).toEqual({ ok: false, reason: 'running' });
+    expect(hasObject(join(d, 'shadow.git'), sha)).toBe(true);
+  });
+
+  test('locked: refuses and runs no git; the foreign lock stays', async () => {
+    const d = mkStorage();
+    const sha = mkRepo(join(d, 'shadow.git'));
+    writeFileSync(join(d, 'snapshot.lock'), String(process.pid));
+    expect(await compactStorage(d)).toEqual({ ok: false, reason: 'locked' });
+    expect(hasObject(join(d, 'shadow.git'), sha)).toBe(true);
+    expect(existsSync(join(d, 'snapshot.lock'))).toBe(true);
+  });
+
+  test('not a storage dir: refuses', async () => {
+    mkdirSync(join(home, 'commit-msg'));
+    expect(await compactStorage(join(home, 'commit-msg'))).toEqual({ ok: false, reason: 'not-a-storage-dir' });
+    expect(await compactStorage(join(home, '..', path.basename(home), 'zzzz'))).toEqual({ ok: false, reason: 'not-a-storage-dir' });
+  });
+
+  test('a missing git binary counts the repo as not compacted instead of throwing', async () => {
+    const d = mkStorage();
+    mkRepo(join(d, 'shadow.git'));
+    const r = await compactStorage(d, { git: join(home, 'no-such-git') });
+    expect(r).toMatchObject({ ok: true, repos: 0, skipped: 0 });
+    if (!r.ok) throw new Error('unreachable');
+    expect(r.failed).toHaveLength(1);
+    expect(r.failed[0].repo).toBe('shadow.git');
+    expect(r.failed[0].message).toMatch(/git not found/);
+  });
+
+  const setState = (d: string, extra: object) => writeFileSync(join(d, 'state.json'), JSON.stringify({ running: false, updatedAt: '', ...extra }));
+
+  test('a crashed run (running false, snapshot or open window left in state) is refused with busy-state, no gc', async () => {
+    for (const extra of [
+      { snapshot: 'a'.repeat(40) },
+      { nestedSnapshots: { 'sub/x': 'b'.repeat(40) } },
+      { calls: { toolu_1: { id: 'toolu_1', startedAt: 1, snapshot: 'c'.repeat(40) } } },
+    ]) {
+      const d = mkStorage();
+      const sha = mkRepo(join(d, 'shadow.git'));
+      setState(d, extra);
+      expect(await compactStorage(d)).toEqual({ ok: false, reason: 'busy-state' });
+      expect(hasObject(join(d, 'shadow.git'), sha)).toBe(true);
+    }
+  }, 30_000);
+
+  test('an unreadable state.json is refused with busy-state; a missing one is allowed', async () => {
+    const d = mkStorage();
+    const sha = mkRepo(join(d, 'shadow.git'));
+    writeFileSync(join(d, 'state.json'), '{ not json');
+    expect(await compactStorage(d)).toEqual({ ok: false, reason: 'busy-state' });
+    expect(hasObject(join(d, 'shadow.git'), sha)).toBe(true);
+    await fsp.rm(join(d, 'state.json'));
+    expect(await compactStorage(d)).toMatchObject({ ok: true, repos: 1 });
+  }, 30_000);
+
+  test('a clean state (running false, empty calls) is allowed', async () => {
+    const d = mkStorage();
+    mkRepo(join(d, 'shadow.git'));
+    setState(d, { calls: {} });
+    expect(await compactStorage(d)).toMatchObject({ ok: true, repos: 1 });
+  });
+
+  test('shadow-nested as a junction to a folder outside storage: no gc runs there', async () => {
+    const d = mkStorage();
+    const outside = await fsp.mkdtemp(join(os.tmpdir(), 'cr-sadmin-out-'));
+    try {
+      const sha = mkRepo(join(outside, 'c'.repeat(40) + '.git'));
+      await fsp.symlink(outside, join(d, 'shadow-nested'), 'junction');
+      expect(await compactStorage(d)).toMatchObject({ ok: true, repos: 0 });
+      expect(hasObject(join(outside, 'c'.repeat(40) + '.git'), sha)).toBe(true);
+    } finally {
+      await fsp.rm(outside, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  test('a *.git junction inside shadow-nested pointing outside storage is skipped', async () => {
+    const d = mkStorage();
+    const outside = await fsp.mkdtemp(join(os.tmpdir(), 'cr-sadmin-out-'));
+    try {
+      const sha = mkRepo(join(outside, 'x.git'));
+      mkdirSync(join(d, 'shadow-nested'));
+      await fsp.symlink(join(outside, 'x.git'), join(d, 'shadow-nested', 'd'.repeat(40) + '.git'), 'junction');
+      expect(await compactStorage(d)).toMatchObject({ ok: true, repos: 0 });
+      expect(hasObject(join(outside, 'x.git'), sha)).toBe(true);
+    } finally {
+      await fsp.rm(outside, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  test('over the budget: remaining repos are skipped and counted', async () => {
+    const d = mkStorage();
+    mkRepo(join(d, 'shadow.git'));
+    mkRepo(join(d, 'shadow-nested', 'a'.repeat(40) + '.git'));
+    const r = await compactStorage(d, { deadline: Date.now() - 1 });
+    expect(r).toEqual({ ok: true, repos: 0, failed: [], skipped: 2 });
+  }, 30_000);
+});
+
+describe('formatRow', () => {
+  const DAY = 86_400_000;
+  const base = { id: 'abcdef0123456789', dir: '/s/abcdef0123456789', sizeBytes: 12.4 * 1048576, lastUsedAt: 0, pending: 0, missing: false, open: false, running: false };
+  const now = 100 * DAY;
+  test('path label, size with one decimal, last-used text, pending only when above 0', () => {
+    const r = formatRow({ ...base, projectDir: '/p/app', lastUsedAt: now - 3 * DAY - 5, pending: 2 }, now);
+    expect(r.label).toBe('/p/app');
+    expect(r.description).toBe('12.4 MB · last used 3 days ago · 2 pending');
+    expect(r.detail).toBe('/s/abcdef0123456789');
+  });
+  test('id label when the project is unknown; today and 1 day ago', () => {
+    expect(formatRow(base, now).label).toBe('abcdef0123456789');
+    expect(formatRow({ ...base, lastUsedAt: now - 1000 }, now).description).toContain('last used today');
+    expect(formatRow({ ...base, lastUsedAt: now - DAY }, now).description).toContain('1 day ago');
+  });
+  test('missing, open and running tags; missing mentions an unmounted drive', () => {
+    const r = formatRow({ ...base, projectDir: 'z:/gone', missing: true, open: true, running: true, lastUsedAt: now }, now);
+    expect(r.description).toBe('12.4 MB · last used today · missing · open · running');
+    expect(r.detail).toContain('drive that is not mounted');
+    expect(formatRow({ ...base, lastUsedAt: now }, now).description).not.toMatch(/missing|open|running/);
+  });
+});

@@ -9,7 +9,7 @@ import { promises as fsp } from 'node:fs';
 import path from 'node:path';
 import { baselinePath, toRelPath } from '../shared/paths';
 import type { CallWindow, NoticeKind } from '../shared/types';
-import { writeBaseline as writeBaselineRecord } from './capture';
+import { isProbeFile, writeBaseline as writeBaselineRecord } from './capture';
 
 export const MAX_FILES = 20000;
 /** Gitignored files above this size are never captured (Bash may touch them, but they are not worth a shadow blob). */
@@ -38,6 +38,8 @@ const SKIP_DIRS = new Set([
 ]);
 
 export interface ShadowOptions {
+  /** `session_id` of the Claude session closing the call; stamped on every baseline written. */
+  sessionId?: string;
   /** Called synchronously; the caller is responsible for flushing before the process exits. */
   log?: (message: string) => void;
   gitPath?: string;
@@ -68,6 +70,8 @@ export interface ShadowOptions {
    * sends it itself with noteAddSkips.
    */
   addSkips?: Set<string>;
+  /** false: the file system's creation time cannot be trusted, so no file may be recorded as added. Undefined means reliable (tests and older callers). The hook always sets it. */
+  birthtimeReliable?: boolean;
 }
 
 /** What the snapshot-time scan knew; stored in state so Stop can tell a repo created mid-turn from one the scan missed. */
@@ -423,7 +427,8 @@ const ADD_BIRTH_SLACK_MS = 0;
  * capped, un-ignored, a folder that became a repo). Undo of `existed:false` deletes the file, and its content was never
  * captured, so such a file gets no baseline at all.
  */
-async function bornInWindow(abs: string, since: number | undefined): Promise<{ ok: boolean; unknown: boolean }> {
+async function bornInWindow(abs: string, since: number | undefined, reliable?: boolean): Promise<{ ok: boolean; unknown: boolean }> {
+  if (reliable === false) return { ok: false, unknown: true }; // creation time follows chmod here: every file is of unknown age
   let born = 0;
   try {
     born = (await fsp.stat(abs)).birthtimeMs;
@@ -449,20 +454,28 @@ async function writeShellBaseline(
   since: number | undefined,
   opts: ShadowOptions,
 ): Promise<'created' | 'exists' | 'skipped'> {
+  if (isProbeFile(relPath)) return 'skipped'; // a left-over creation-time probe: never tracked, not a "skip" worth a notice
   if (buf === undefined) {
-    const b = await bornInWindow(abs, since);
+    const b = await bornInWindow(abs, since, opts.birthtimeReliable);
     if (!b.ok) {
       opts.log?.(`skipped add (file older than call): ${relPath}${b.unknown ? ' [birth time unknown]' : ''}`);
       opts.addSkips?.add(relPath);
       return 'skipped';
     }
   }
-  return writeBaselineRecord(projectDir, storageDir, relPath, buf);
+  return writeBaselineRecord(projectDir, storageDir, relPath, buf, opts.sessionId);
 }
+
+const BIRTHTIME_MESSAGE = "New files created by shell commands can't be shown as added on this filesystem.";
 
 /** One notice per run when the added-file guard refused files. */
 export function noteAddSkips(opts: ShadowOptions): void {
   const n = opts.addSkips?.size ?? 0;
+  if (n > 0 && opts.birthtimeReliable === false) {
+    // The refusal is the file system's, not the files' age: one notice that says so, once per run.
+    note(opts, 'birthtime-unreliable', BIRTHTIME_MESSAGE);
+    return;
+  }
   if (n > 0) note(opts, 'fill-incomplete', `${n} file(s) that appeared during a shell call were older than the call (or of unknown age) and are not shown as added`);
 }
 
@@ -516,6 +529,10 @@ async function stageIgnored(t: Target, opts: ShadowOptions, mode: IgnoredMode = 
   const maxFiles = opts.ignoredMaxFiles ?? IGNORED_MAX_FILES;
   const maxExamined = opts.ignoredMaxExamined ?? IGNORED_MAX_EXAMINED;
   try {
+    if (mode.kind === 'diff' && opts.birthtimeReliable === false) {
+      log('ignored files: creation time unreliable; no new ignored files staged');
+      return;
+    }
     if (mode.kind === 'diff' && mode.since === undefined) {
       log('ignored files: window start unknown; no new ignored files staged');
       return;
@@ -976,7 +993,8 @@ async function findFreshRepos(projectDir: string, storageDir: string, knownRepos
     if (since) {
       try {
         // birthtimeMs is 0 where unsupported: then the truncation flag alone decides.
-        const born = (await fsp.stat(path.join(projectDir, ...rel.split('/'), '.git'))).birthtimeMs;
+        const st = await fsp.stat(path.join(projectDir, ...rel.split('/'), '.git'));
+        const born = opts.birthtimeReliable === false ? 0 : st.birthtimeMs;
         if (born > 0 && born < since.at - BIRTH_SLACK_MS) continue; // existed before the snapshot
       } catch {
         continue; // .git vanished
@@ -1298,10 +1316,14 @@ async function stealStale(lock: string): Promise<boolean> {
 export async function withSnapshotLock<T>(storageDir: string, fn: () => Promise<T>, waitMs = LOCK_WAIT_MS): Promise<T | undefined> {
   const lock = path.join(storageDir, 'snapshot.lock');
   await fsp.mkdir(storageDir, { recursive: true });
+  // The pid stays first (holderDead parses it); the random suffix makes the token ours alone, so a release never
+  // removes a lock that someone else took after ours was stolen as stale.
+  const token = `${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
   const until = Date.now() + waitMs;
+  let immediateRetries = 0; // capped so a lock re-created as stale each time cannot loop without a deadline
   for (;;) {
     try {
-      await fsp.writeFile(lock, String(process.pid), { flag: 'wx' });
+      await fsp.writeFile(lock, token, { flag: 'wx' });
       break;
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
@@ -1313,14 +1335,29 @@ export async function withSnapshotLock<T>(storageDir: string, fn: () => Promise<
         // like a held lock, so it cannot spin the CPU until the hook times out.
         retryNow = (err as NodeJS.ErrnoException).code === 'ENOENT';
       }
+      // Before the deadline check, so a zero wait still gets its attempt after a steal. Past the cap, fall through to the
+      // deadline and wait logic.
+      if (retryNow && immediateRetries < 3) {
+        immediateRetries++;
+        continue;
+      }
       if (Date.now() > until) return undefined;
-      if (retryNow) continue;
       await new Promise((r) => setTimeout(r, 100));
     }
   }
   try {
     return await fn();
   } finally {
-    await fsp.rm(lock, { force: true }).catch(() => {});
+    // Only our own token is removed. A transient read error (antivirus on Windows) is retried; a lock we cannot read
+    // is left to go stale rather than risk removing someone else's.
+    for (let i = 0; i < 5; i++) {
+      try {
+        if ((await fsp.readFile(lock, 'utf8')) === token) await fsp.rm(lock, { force: true });
+        break;
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code === 'ENOENT') break;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+    }
   }
 }

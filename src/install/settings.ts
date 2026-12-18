@@ -29,7 +29,7 @@ function isOurs(h: any): boolean {
  * Deep copy with our hook objects removed. A matcher group, event array or `hooks`
  * object is dropped only when it became empty because we removed entries from it.
  */
-function strip(settings: Json): Json {
+function strip(settings: Json, shouldRemove?: (command: string) => boolean): Json {
   const out: Json = JSON.parse(JSON.stringify(settings));
   if (out.hooks === undefined) return out;
   const hooks = out.hooks;
@@ -47,7 +47,7 @@ function strip(settings: Json): Json {
     for (const g of groups) {
       if (g && Array.isArray(g.hooks)) {
         const had = g.hooks.length;
-        g.hooks = g.hooks.filter((h: any) => !isOurs(h));
+        g.hooks = g.hooks.filter((h: any) => !(isOurs(h) && (shouldRemove?.(h.command) ?? true)));
         if (g.hooks.length < had) {
           removedInEvent = true;
           if (g.hooks.length === 0) continue;
@@ -65,8 +65,8 @@ function strip(settings: Json): Json {
   return out;
 }
 
-export function removeHooks(settings: object): object {
-  return strip(settings as Json);
+export function removeHooks(settings: object, shouldRemove?: (command: string) => boolean): object {
+  return strip(settings as Json, shouldRemove);
 }
 
 export function mergeHooks(settings: object, hookJsPath: string): object {

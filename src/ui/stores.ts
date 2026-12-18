@@ -118,6 +118,17 @@ export class StoreSet implements vscode.Disposable {
     return e && file && { folder: e.folder, store: e.store, file };
   }
 
+  /**
+   * After a folder's storage was deleted: drop its store (and Review tab state), then add it again, which re-arms the
+   * watcher and root.json marker. Nothing of the old store is kept, so no ghost changes show and no old state is written back.
+   */
+  resetFolder(folder: vscode.WorkspaceFolder): void {
+    if (!this.entries.has(folder.uri.toString())) return;
+    this.remove(folder);
+    this.add(folder);
+    this.emitter.fire();
+  }
+
   refreshAll(): Promise<void> {
     return Promise.all([...this.entries.values()].map((e) => this.refreshEntry(e))).then(() => undefined);
   }

@@ -13,6 +13,15 @@ import { userSavesPath } from '../../src/hook/userSaves';
 import { baselinePath, storageDirFor } from '../../src/shared/paths';
 import type { BaselineRecord } from '../../src/shared/types';
 
+// The creation-time probe: tests choose the answer (default reliable), so the hook never writes a probe file here.
+const birth = vi.hoisted(() => ({ reliable: true, calls: 0 }));
+vi.mock('../../src/hook/birthtime', () => ({
+  birthtimeReliable: async () => {
+    birth.calls++;
+    return birth.reliable;
+  },
+}));
+
 // Pass-through execFile; while inject.failForceAdd is set, `git add -f ...` runs a child that fails with stderr text.
 const inject = vi.hoisted(() => ({ failForceAdd: false, failDiffOnce: false, hangAdd: false }));
 vi.mock('node:child_process', async (importOriginal) => {
@@ -50,6 +59,8 @@ let storage: string;
 let env: NodeJS.ProcessEnv;
 
 beforeEach(async () => {
+  birth.reliable = true;
+  birth.calls = 0;
   proj = await fsp.mkdtemp(join(os.tmpdir(), 'cr-sproj-'));
   home = await fsp.mkdtemp(join(os.tmpdir(), 'cr-shome-'));
   env = { ...process.env, CLAUDE_REVIEW_HOME: home };
@@ -1564,5 +1575,280 @@ describe('added-file guard: existed:false only for files born inside the window'
     await diffSinceSnapshot(proj, storage, snap!, { log: (m) => logs.push(m) });
     expect(baseline('moved.txt')).toBeUndefined();
     expect(logs.join('\n')).toContain('skipped add (file older than call): moved.txt');
+  });
+});
+
+describe('session id on shell baselines', () => {
+  gitTest('diffSinceSnapshot stamps the sessionId on existing and added files', async () => {
+    write('a.ts', 'old');
+    const snap = await snapshotAll(proj, storage);
+    await new Promise((r) => setTimeout(r, 20));
+    write('a.ts', 'new');
+    write('fresh.ts', 'born in window');
+    await diffSinceSnapshot(proj, storage, snap!, { sessionId: 's-4' });
+    expect(baseline('a.ts')).toMatchObject({ existed: true, sessionId: 's-4' });
+    expect(baseline('fresh.ts')).toMatchObject({ existed: false, sessionId: 's-4' });
+  });
+  gitTest('without the sessionId option the shell baselines have no sessionId key', async () => {
+    write('a.ts', 'old');
+    const snap = await snapshotAll(proj, storage);
+    await new Promise((r) => setTimeout(r, 20));
+    write('a.ts', 'new');
+    write('fresh.ts', 'born in window');
+    await diffSinceSnapshot(proj, storage, snap!);
+    expect(baseline('a.ts')).toBeDefined();
+    expect(baseline('fresh.ts')).toBeDefined();
+    expect('sessionId' in baseline('a.ts')!).toBe(false);
+    expect('sessionId' in baseline('fresh.ts')!).toBe(false);
+  });
+  gitTest('newRepoBaselines stamps the sessionId', async () => {
+    const snap = await snapshotAll(proj, storage);
+    execFileSync('git', ['init', '-q'], { cwd: proj });
+    write('fresh/new.txt', 'n');
+    execFileSync('git', ['init', '-q'], { cwd: join(proj, 'fresh') });
+    await newRepoBaselines(proj, storage, [], { sessionId: 's-5' }, snap!.scan);
+    expect(baseline('fresh/new.txt')).toMatchObject({ existed: false, sessionId: 's-5' });
+  });
+});
+
+describe('unreliable creation time: a change is missed, never a file marked added', () => {
+  const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  const MSG = "New files created by shell commands can't be shown as added on this filesystem.";
+  const run = (event: string, tool?: string) =>
+    runHook(['--claude-review', event], JSON.stringify(tool ? { tool_name: tool, tool_input: { command: 'sed -i s/a/b/ a.ts' } } : {}), { ...env, CLAUDE_PROJECT_DIR: proj });
+
+  gitTest('reliable: a file born inside the window gets existed:false and no birthtime notice', async () => {
+    write('a.txt', 'a0');
+    const snap = await snapshotAll(proj, storage, { birthtimeReliable: true });
+    await pause(20);
+    write('new.txt', 'n');
+    const kinds: string[] = [];
+    await diffSinceSnapshot(proj, storage, snap!, { birthtimeReliable: true, notice: (k) => void kinds.push(k) });
+    expect(baseline('new.txt')).toMatchObject({ existed: false });
+    expect(kinds).not.toContain('birthtime-unreliable');
+  });
+
+  gitTest('unreliable: no existed:false baseline, the skip is logged, one notice; a modified file is still baselined', async () => {
+    write('a.txt', 'a0');
+    const snap = await snapshotAll(proj, storage, { birthtimeReliable: false });
+    await pause(20);
+    write('new.txt', 'n');
+    write('new2.txt', 'n');
+    write('a.txt', 'a1');
+    const logs: string[] = [];
+    const notes: { kind: string; message: string }[] = [];
+    await diffSinceSnapshot(proj, storage, snap!, { birthtimeReliable: false, log: (m) => logs.push(m), notice: (kind, message) => void notes.push({ kind, message }) });
+    expect(baseline('new.txt')).toBeUndefined();
+    expect(baseline('new2.txt')).toBeUndefined();
+    expect(baseline('a.txt')).toMatchObject({ existed: true, content: 'a0' });
+    expect(logs.join('\n')).toContain('skipped add (file older than call): new.txt [birth time unknown]');
+    expect(notes.filter((n) => n.kind === 'birthtime-unreliable')).toEqual([{ kind: 'birthtime-unreliable', message: MSG }]);
+  });
+
+  gitTest('unreliable: stageIgnored in diff mode stages nothing, so a new ignored .env gets no baseline', async () => {
+    write('.gitignore', '.env\n');
+    write('a.txt', 'x');
+    const snap = await snapshotAll(proj, storage, { birthtimeReliable: false });
+    await pause(20);
+    write('.env', 'SECRET=new');
+    const logs: string[] = [];
+    expect((await diffSinceSnapshot(proj, storage, snap!, { birthtimeReliable: false, log: (m) => logs.push(m) })).created).toBe(0);
+    expect(baseline('.env')).toBeUndefined();
+    expect(logs.join('\n')).toContain('ignored files: creation time unreliable; no new ignored files staged');
+  });
+
+  gitTest('unreliable: an existing ignored file that is modified is not staged as new (Undo would delete it)', async () => {
+    write('.gitignore', '.env\n');
+    write('.env', 'SECRET=old');
+    write('a.txt', 'x');
+    const snap = await snapshotAll(proj, storage, { birthtimeReliable: false });
+    write('.env', 'SECRET=changed');
+    await diffSinceSnapshot(proj, storage, snap!, { birthtimeReliable: false });
+    expect(baseline('.env')?.existed).not.toBe(false);
+  });
+
+  gitTest('unreliable: findFreshRepos ignores .git birth time; the repo is treated as new, its files are never marked added', async () => {
+    mkdirSync(join(proj, 'old'), { recursive: true });
+    execFileSync('git', ['init', '-q'], { cwd: join(proj, 'old') });
+    write('old/f.txt', 'real');
+    await pause(2500);
+    const snap = await snapshotAll(proj, storage, { birthtimeReliable: false });
+    const logs: string[] = [];
+    // Reliable: the old repo is skipped without a word (see the test above). Unreliable: it is checked, and every add is refused.
+    expect(await newRepoBaselines(proj, storage, [], { birthtimeReliable: false, log: (m) => logs.push(m) }, { truncated: false, at: snap!.scan.at })).toBe(0);
+    expect(baseline('old/f.txt')).toBeUndefined();
+    expect(logs.join('\n')).toMatch(/new repo old: 1 file\(s\) older than the window/);
+    // A truncated snapshot-time scan still decides on its own.
+    const logs2: string[] = [];
+    expect(await newRepoBaselines(proj, storage, [], { birthtimeReliable: false, log: (m) => logs2.push(m) }, { truncated: true, at: snap!.scan.at })).toBe(0);
+    expect(logs2.join('\n')).toContain('new repo check skipped');
+  });
+
+  gitTest('a repo that existed before the window is skipped silently when the creation time is reliable', async () => {
+    mkdirSync(join(proj, 'old'), { recursive: true });
+    execFileSync('git', ['init', '-q'], { cwd: join(proj, 'old') });
+    write('old/f.txt', 'real');
+    await pause(2500);
+    const snap = await snapshotAll(proj, storage, { birthtimeReliable: true });
+    const logs: string[] = [];
+    expect(await newRepoBaselines(proj, storage, [], { birthtimeReliable: true, log: (m) => logs.push(m) }, { truncated: false, at: snap!.scan.at })).toBe(0);
+    expect(logs.join('\n')).not.toMatch(/new repo old/);
+  });
+
+  gitTest('hook run with the probe saying unreliable writes one birthtime-unreliable notice and no added baseline', async () => {
+    birth.reliable = false;
+    write('a.ts', 'foo');
+    await run('UserPromptSubmit');
+    await run('PreToolUse', 'Bash');
+    await pause(20);
+    write('made.ts', 'new');
+    write('a.ts', 'bar');
+    await run('Stop');
+    expect(baseline('made.ts')).toBeUndefined();
+    expect(baseline('a.ts')).toMatchObject({ existed: true, content: 'foo' });
+    const notices = readNotices(storage).filter((n) => n.kind === 'birthtime-unreliable');
+    expect(notices).toHaveLength(1);
+    expect(notices[0].message).toBe(MSG);
+    expect(birth.calls).toBeGreaterThan(0);
+  });
+
+  gitTest('hook run with the probe saying reliable still records a file made in the call as added', async () => {
+    write('a.ts', 'foo');
+    await run('UserPromptSubmit');
+    await run('PreToolUse', 'Bash');
+    await pause(20);
+    write('made.ts', 'new');
+    await run('Stop');
+    expect(baseline('made.ts')).toMatchObject({ existed: false });
+    expect(readNotices(storage).filter((n) => n.kind === 'birthtime-unreliable')).toHaveLength(0);
+  });
+});
+
+describe('probe files are never baselined', () => {
+  const PROBE = '.claude-review-probe-4242-abcd1234';
+  gitTest('a probe file created in the window is not marked added (reliable creation time)', async () => {
+    write('a.txt', 'a0');
+    const snap = await snapshotAll(proj, storage, { birthtimeReliable: true });
+    await new Promise((r) => setTimeout(r, 20));
+    write(PROBE, 'x');
+    write('sub/' + PROBE, 'x');
+    write('real.txt', 'r');
+    await diffSinceSnapshot(proj, storage, snap!, { birthtimeReliable: true });
+    expect(baseline(PROBE)).toBeUndefined();
+    expect(baseline('sub/' + PROBE)).toBeUndefined();
+    expect(baseline('real.txt')).toMatchObject({ existed: false });
+  });
+  gitTest('a probe file left in the snapshot and then changed or deleted gets no baseline', async () => {
+    write(PROBE, 'x');
+    write('a.txt', 'a0');
+    const snap = await snapshotAll(proj, storage);
+    rmSync(join(proj, PROBE));
+    write('a.txt', 'a1');
+    await diffSinceSnapshot(proj, storage, snap!, {});
+    expect(baseline(PROBE)).toBeUndefined();
+    expect(baseline('a.txt')).toMatchObject({ existed: true, content: 'a0' });
+  });
+});
+
+describe('withSnapshotLock token and zero wait', () => {
+  const lock = () => join(storage, 'snapshot.lock');
+  const makeStale = async () => {
+    mkdirSync(storage, { recursive: true });
+    writeFileSync(lock(), String(process.pid)); // a live pid: stale by age alone
+    const old = new Date(Date.now() - 5 * 60 * 1000);
+    await fsp.utimes(lock(), old, old);
+  };
+
+  test('the lock holds the pid first, then a random suffix, and is removed on release', async () => {
+    let seen = '';
+    await withSnapshotLock(storage, async () => {
+      seen = readFileSync(lock(), 'utf8');
+    });
+    expect(seen).toMatch(new RegExp(`^${process.pid}-[0-9a-f]{8,}$`));
+    expect(existsSync(lock())).toBe(false);
+  });
+
+  test('two holders never share a token', async () => {
+    const tokens: string[] = [];
+    for (let i = 0; i < 3; i++) await withSnapshotLock(storage, async () => void tokens.push(readFileSync(lock(), 'utf8')));
+    expect(new Set(tokens).size).toBe(3);
+  });
+
+  test('a lock taken by someone else after ours was taken from us survives our release', async () => {
+    const theirs = '77777-someoneelse';
+    const r = await withSnapshotLock(storage, async () => {
+      rmSync(lock(), { force: true }); // our lock was stolen as stale ...
+      writeFileSync(lock(), theirs); // ... and another holder took it
+      return 'ran';
+    });
+    expect(r).toBe('ran');
+    expect(readFileSync(lock(), 'utf8')).toBe(theirs);
+  });
+
+  test('release with the lock already gone does not throw', async () => {
+    expect(await withSnapshotLock(storage, async () => void rmSync(lock(), { force: true }))).toBeUndefined();
+    expect(existsSync(lock())).toBe(false);
+  });
+
+  test('waitMs 0 on a free lock succeeds', async () => {
+    expect(await withSnapshotLock(storage, async () => 'ok', 0)).toBe('ok');
+  });
+
+  test('waitMs 0 on a held (live, fresh) lock gives up without waiting', async () => {
+    mkdirSync(storage, { recursive: true });
+    writeFileSync(lock(), `${process.pid}-held`);
+    const t0 = Date.now();
+    expect(await withSnapshotLock(storage, async () => 'ok', 0)).toBeUndefined();
+    expect(Date.now() - t0).toBeLessThan(2000); // generous: only guards against waiting out the default 5 s
+    expect(readFileSync(lock(), 'utf8')).toBe(`${process.pid}-held`);
+  });
+
+  test('waitMs 0 respects a 0.5.0 lock that holds only a live bare pid', async () => {
+    mkdirSync(storage, { recursive: true });
+    writeFileSync(lock(), String(process.pid)); // fresh, no token suffix
+    const fn = vi.fn(async () => 'ran');
+    expect(await withSnapshotLock(storage, fn, 0)).toBeUndefined();
+    expect(fn).not.toHaveBeenCalled();
+    expect(readFileSync(lock(), 'utf8')).toBe(String(process.pid));
+  });
+
+  test('a release whose read keeps failing does not throw and leaves the lock file', async () => {
+    const spy = vi.spyOn(fsp, 'readFile').mockRejectedValue(Object.assign(new Error('busy'), { code: 'EBUSY' }));
+    try {
+      expect(await withSnapshotLock(storage, async () => 'ok', 0)).toBe('ok');
+    } finally {
+      spy.mockRestore();
+    }
+    expect(existsSync(lock())).toBe(true); // not removed: we could not confirm the token
+    rmSync(lock(), { force: true });
+  });
+
+  test('two callers on one stale lock never run fn at the same time', async () => {
+    await makeStale();
+    let running = 0;
+    let peak = 0;
+    const fn = async () => {
+      running++;
+      peak = Math.max(peak, running);
+      await new Promise((r) => setTimeout(r, 30));
+      running--;
+      return 'ok';
+    };
+    const results = await Promise.all([withSnapshotLock(storage, fn, 3000), withSnapshotLock(storage, fn, 3000)]);
+    expect(peak).toBe(1);
+    expect(results).toEqual(['ok', 'ok']);
+    expect(existsSync(lock())).toBe(false);
+  });
+
+  test('waitMs 0 on a stale lock (by age) steals it and succeeds', async () => {
+    await makeStale();
+    expect(await withSnapshotLock(storage, async () => 'ok', 0)).toBe('ok');
+    expect(existsSync(lock())).toBe(false);
+  });
+
+  test('waitMs 0 on a lock whose holder pid is dead steals it, with the new token format too', async () => {
+    mkdirSync(storage, { recursive: true });
+    writeFileSync(lock(), '999999-deadbeef');
+    expect(await withSnapshotLock(storage, async () => 'ok', 0)).toBe('ok');
   });
 });

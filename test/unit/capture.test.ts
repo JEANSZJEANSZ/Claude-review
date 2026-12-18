@@ -2,7 +2,7 @@ import { existsSync, promises as fsp, mkdirSync, writeFileSync, readFileSync } f
 import os from 'node:os';
 import path, { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
-import { captureBaseline, encodeContent } from '../../src/hook/capture';
+import { captureBaseline, encodeContent, writeBaseline } from '../../src/hook/capture';
 import { readState, writeState } from '../../src/hook/state';
 import { baselinePath, storageDirFor } from '../../src/shared/paths';
 import type { BaselineRecord } from '../../src/shared/types';
@@ -138,5 +138,39 @@ describe('captureBaseline routing', () => {
     write(otherDir, 'x.ts', 'x');
     expect(await captureBaseline(proj, join(otherDir, 'x.ts'), env)).toBe('outside');
     expect(existsSync(storageDirFor(otherDir, env))).toBe(false);
+  });
+});
+
+describe('sessionId on baselines', () => {
+  test('writeBaseline stores the sessionId; without it the key is absent', async () => {
+    const sd = storageDirFor(proj, env);
+    await writeBaseline(proj, sd, 'a.txt', Buffer.from('x'), 's-1');
+    expect(JSON.parse(readFileSync(baselinePath(sd, 'a.txt'), 'utf8')).sessionId).toBe('s-1');
+    await writeBaseline(proj, sd, 'b.txt', Buffer.from('x'));
+    expect('sessionId' in JSON.parse(readFileSync(baselinePath(sd, 'b.txt'), 'utf8'))).toBe(false);
+  });
+  test('captureBaseline passes the sessionId down', async () => {
+    write(proj, 'a.txt', 'x');
+    await captureBaseline(proj, 'a.txt', env, 's-2');
+    expect(readBaseline(proj, 'a.txt').sessionId).toBe('s-2');
+  });
+});
+
+describe('probe files', () => {
+  test('a .claude-review-probe-* file is never captured: no baseline, no storage folder', async () => {
+    write(proj, '.claude-review-probe-1234-abcd', 'x');
+    write(proj, 'sub/.claude-review-probe-9-z', 'x');
+    expect(await captureBaseline(proj, '.claude-review-probe-1234-abcd', env)).toBe('outside');
+    expect(await captureBaseline(proj, join(proj, 'sub', '.claude-review-probe-9-z'), env)).toBe('outside');
+    expect(existsSync(storageDirFor(proj, env))).toBe(false);
+  });
+  test('writeBaseline refuses a probe file name too', async () => {
+    const sd = storageDirFor(proj, env);
+    expect(await writeBaseline(proj, sd, '.claude-review-probe-1-a', undefined)).toBe('exists');
+    expect(existsSync(baselinePath(sd, '.claude-review-probe-1-a'))).toBe(false);
+  });
+  test('a similar but different name is captured as usual', async () => {
+    write(proj, '.claude-review-probe.txt', 'x');
+    expect(await captureBaseline(proj, '.claude-review-probe.txt', env)).toBe('created');
   });
 });

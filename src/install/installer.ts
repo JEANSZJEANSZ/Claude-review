@@ -1,14 +1,30 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import { retryTransient } from '../shared/retry';
-import { allCommands, writeErrorHint, hasCurrentMatcher, isEnabled, mergeHooks, parseSettings, removeHooks, SettingsParseError } from './settings';
+import { storageDirFor } from '../shared/paths';
+import { MSG_RUNNING, deleteStorage } from '../store/storageAdmin';
+import { allCommands, writeErrorHint, hasCurrentMatcher, isEnabled, mergeHooks, parseSettings, SettingsParseError } from './settings';
+import {
+  normPath as norm,
+  type CreatedEntry,
+  importCreated,
+  readCreated,
+  updateCreated,
+  readText,
+  registerProject,
+  removeHooksFromFile,
+  serialize,
+  settingsFilePath,
+  writeSettings,
+  writeText,
+} from './settingsFile';
 
 const SCHEME = 'claude-review-settings';
 /** globalState key: settings files Enable created (and whether it created their `.claude` folder too). */
+/** globalState flag: the created-files import into the file registry has run. */
+const IMPORTED_KEY = 'claudeReview.createdImported';
 const CREATED_KEY = 'claudeReview.createdSettingsFiles';
 type Created = Record<string, { dir: boolean }>;
-const isWin = process.platform === 'win32';
 
 class PreviewProvider implements vscode.TextDocumentContentProvider {
   private docs = new Map<string, string>();
@@ -20,39 +36,7 @@ class PreviewProvider implements vscode.TextDocumentContentProvider {
   }
 }
 
-function settingsFile(folder: vscode.WorkspaceFolder): string {
-  return path.join(folder.uri.fsPath, '.claude', 'settings.local.json');
-}
-
-function norm(p: string): string {
-  const s = p.replace(/\\/g, '/');
-  return isWin ? s.toLowerCase() : s;
-}
-
-function readText(file: string): string | undefined {
-  try {
-    return fs.readFileSync(file, 'utf8');
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
-    throw e;
-  }
-}
-
-function serialize(obj: object): string {
-  return JSON.stringify(obj, null, 2) + '\n';
-}
-
-/** Create the folder and write the file, retrying the brief locks Windows file watchers and antivirus take. */
-function writeText(file: string, text: string): Promise<void> {
-  return retryTransient(async () => {
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, text, 'utf8');
-  });
-}
-
-function writeSettings(file: string, obj: object): Promise<void> {
-  return writeText(file, serialize(obj));
-}
+const settingsFile = (folder: vscode.WorkspaceFolder): string => settingsFilePath(folder.uri.fsPath);
 
 /** globalState key: folders (normalized paths) the user asked not to be offered Enable for. */
 const NO_OFFER_KEY = 'claudeReview.noOfferFolders';
@@ -125,7 +109,13 @@ interface Plan {
   newText: string;
 }
 
-export function registerInstaller(ctx: vscode.ExtensionContext, out: vscode.OutputChannel): void {
+/** Hooks the Disable flow calls so the storage layer can ask first and clean up after (see `ui/storageCommands.ts`). */
+export interface InstallerHooks {
+  beforeDisable?(folders: readonly vscode.WorkspaceFolder[]): Promise<{ proceed: vscode.WorkspaceFolder[]; deleteFor: vscode.WorkspaceFolder[] }>;
+  afterDisable?(deleted: vscode.WorkspaceFolder[]): Promise<void>;
+}
+
+export function registerInstaller(ctx: vscode.ExtensionContext, out: vscode.OutputChannel, hooks: InstallerHooks = {}): void {
   const hookJs = path.join(ctx.extensionPath, 'dist', 'hook.js');
   const provider = new PreviewProvider();
   let seq = 0;
@@ -135,8 +125,37 @@ export function registerInstaller(ctx: vscode.ExtensionContext, out: vscode.Outp
     const all = created();
     if (entry) all[norm(file)] = entry;
     else delete all[norm(file)];
+    mirrorCreated(norm(file), entry);
     return ctx.globalState.update(CREATED_KEY, all);
   };
+  /**
+   * Keep <storage>/created-settings.json in step with globalState (the uninstall script cannot read globalState).
+   * Per-key update, so another editor's entries survive. A failed removal is retried once, then reported:
+   * a stale entry could let uninstall delete a file the user has since written.
+   */
+  const mirrorCreated = (key: string, entry: CreatedEntry | undefined): void => {
+    if (entry === undefined && !(key in readCreated())) return; // nothing recorded, nothing to remove or warn about
+    for (let attempt = 1; ; attempt++) {
+      try {
+        updateCreated(key, entry);
+        return;
+      } catch (e) {
+        if (entry === undefined && attempt < 2) continue;
+        out.appendLine(`created-settings update failed: ${errText(e)}`);
+        if (entry === undefined) {
+          void vscode.window.showWarningMessage(
+            'Claude Review: could not update its record of created settings files. Uninstalling may leave an empty settings file.',
+          );
+        }
+        return;
+      }
+    }
+  };
+  // One-time import (per editor install): entries recorded before 0.6.0 that the file registry lacks.
+  if (!ctx.globalState.get<boolean>(IMPORTED_KEY, false)) {
+    if (importCreated(created(), false)) void ctx.globalState.update(IMPORTED_KEY, true);
+    else out.appendLine('created-settings import failed; will retry next activation');
+  }
 
   /** Preview, confirm once, then write each folder independently; failures are reported by folder name. */
   const enableFolders = async (folders: vscode.WorkspaceFolder[]): Promise<void> => {
@@ -188,6 +207,11 @@ export function registerInstaller(ctx: vscode.ExtensionContext, out: vscode.Outp
         await writeText(file, newText);
         // Remember a file (and folder) Enable created, so Disable can take it away again; never one the user had.
         await setCreated(file, oldText === undefined ? { dir: !dirExisted } : undefined);
+        try {
+          registerProject(folder.uri.fsPath);
+        } catch (e) {
+          out.appendLine(`enabled-projects update failed: ${errText(e)}`);
+        }
         done.push(folder);
       } catch (e) {
         failures.push(`${folder.name}: ${writeErrorHint(e)}`);
@@ -200,31 +224,9 @@ export function registerInstaller(ctx: vscode.ExtensionContext, out: vscode.Outp
   /** Remove our hooks from one folder; says what it found. */
   const disableOne = async (folder: vscode.WorkspaceFolder): Promise<'disabled' | 'nofile' | 'off'> => {
     const file = settingsFile(folder);
-    const text = readText(file);
-    if (text === undefined) {
-      await setCreated(file, undefined);
-      return 'nofile';
-    }
-    const parsed = parseSettings(text);
-    if (!isEnabled(parsed)) {
-      await setCreated(file, undefined);
-      return 'off';
-    }
-    const rest = removeHooks(parsed);
-    const ours = created()[norm(file)];
-    if (ours && Object.keys(rest).length === 0) {
-      // Enable created this file and nothing else is in it now: remove it (and the .claude folder it created, if empty).
-      await retryTransient(async () => fs.rmSync(file, { force: true }));
-      if (ours.dir) {
-        try {
-          fs.rmdirSync(path.dirname(file));
-        } catch {
-          // not empty (something else lives there now): keep it
-        }
-      }
-    } else await writeSettings(file, rest);
+    const outcome = await removeHooksFromFile(file, { created: created()[norm(file)] });
     await setCreated(file, undefined);
-    return 'disabled';
+    return outcome === 'nofile' || outcome === 'off' ? outcome : 'disabled';
   };
 
   const enable = async (): Promise<void> => {
@@ -238,17 +240,47 @@ export function registerInstaller(ctx: vscode.ExtensionContext, out: vscode.Outp
 
   const disable = async (): Promise<void> => {
     try {
-      const folders = await pickFolders('disable');
+      let folders = await pickFolders('disable');
       if (!folders) return;
+      // Storage is asked about (and deleted) only where our hooks are on; any other folder keeps today's behavior.
+      let deleteFor: vscode.WorkspaceFolder[] = [];
+      if (hooks.beforeDisable) {
+        const on = folders.filter(folderEnabled);
+        if (on.length > 0) {
+          const plan = await hooks.beforeDisable(on);
+          const keep = new Set(plan.proceed.map((f) => f.uri.toString()));
+          folders = folders.filter((f) => !on.includes(f) || keep.has(f.uri.toString()));
+          deleteFor = plan.deleteFor;
+          if (folders.length === 0) return; // Cancel or refused: nothing changes
+        }
+      }
       const done: vscode.WorkspaceFolder[] = [];
+      const deleted: vscode.WorkspaceFolder[] = [];
       const failures: string[] = [];
       let last: 'disabled' | 'nofile' | 'off' = 'off';
       for (const folder of folders) {
         try {
           last = await disableOne(folder);
           if (last === 'disabled') done.push(folder);
+          if (deleteFor.includes(folder)) {
+            // Re-checks everything under the lock; a turn may have started since the question. Never forced.
+            const res = await deleteStorage(storageDirFor(folder.uri.fsPath), { allowPending: true, allowOpen: true });
+            if (res.ok) deleted.push(folder);
+            else {
+              out.appendLine(`Undo data kept for ${folder.uri.fsPath}: ${res.reason}`);
+              const why = res.reason === 'running' || res.reason === 'locked' ? MSG_RUNNING : `it could not be deleted (${res.reason}).`;
+              void vscode.window.showWarningMessage(`Claude Review: hooks removed in ${folder.name}, but its Undo data was kept. ${why}`);
+            }
+          }
         } catch (e) {
           failures.push(`${folder.name}: ${errText(e)}`);
+        }
+      }
+      if (deleted.length > 0 && hooks.afterDisable) {
+        try {
+          await hooks.afterDisable(deleted);
+        } catch (e) {
+          out.appendLine(`after-disable failed: ${errText(e)}`);
         }
       }
       if (done.length > 0) void vscode.window.showInformationMessage(`Claude Review disabled in ${names(done)}.`);

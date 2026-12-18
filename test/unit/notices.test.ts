@@ -110,3 +110,10 @@ describe('turnStartedAt in state', () => {
     expect((await readState(dir)).turnStartedAt).toBe(99999);
   });
 });
+
+describe('birthtime-unreliable notice', () => {
+  test('a stored notice of that kind is accepted by readNotices', () => {
+    appendNotice(dir, { kind: 'birthtime-unreliable', folder: '/p', message: "New files created by shell commands can't be shown as added on this filesystem." }, 5);
+    expect(readNotices(dir)).toEqual([{ at: 5, kind: 'birthtime-unreliable', folder: '/p', message: "New files created by shell commands can't be shown as added on this filesystem." }]);
+  });
+});

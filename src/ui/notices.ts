@@ -42,6 +42,18 @@ export class NoticeWatcher implements vscode.Disposable {
     this.folders.clear();
   }
 
+  /**
+   * Close the watch on a folder's storage dir (it is about to be, or was, deleted and renamed aside). The next `sync`,
+   * fired by `StoreSet.resetFolder`, watches the new dir. Turn tracking restarts for that folder.
+   */
+  reset(folder: vscode.WorkspaceFolder): void {
+    const key = folder.uri.toString();
+    const f = this.folders.get(key);
+    if (!f) return;
+    this.stop(f);
+    this.folders.delete(key);
+  }
+
   private stop(f: FolderState): void {
     if (f.timer) clearTimeout(f.timer);
     f.watcher?.close();

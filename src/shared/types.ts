@@ -6,6 +6,8 @@ export interface BaselineRecord {
   encoding: 'utf8' | 'base64';
   content: string;
   capturedAt: string;
+  /** `session_id` of the Claude session that made the change; absent in 0.4.x copies. */
+  sessionId?: string;
 }
 
 /** One open shell/MCP call: the work-tree snapshots taken just before it (PreToolUse), closed at PostToolUse or Stop. */
@@ -84,7 +86,7 @@ export interface UserSave {
 }
 
 /** Why the hook may have missed shell changes; shown to the user by the extension. */
-export type NoticeKind = 'fill-incomplete' | 'snapshot-timeout' | 'too-many-files' | 'git-missing' | 'scan-truncated' | 'fill-budget' | 'ignored-cap';
+export type NoticeKind = 'fill-incomplete' | 'snapshot-timeout' | 'too-many-files' | 'git-missing' | 'scan-truncated' | 'fill-budget' | 'ignored-cap' | 'birthtime-unreliable';
 
 /** One entry of <storageDir>/notices.json. `folder` is the opened folder's path, `at` epoch ms. */
 export interface Notice {
