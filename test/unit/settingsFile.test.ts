@@ -3,6 +3,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import {
+  createdRegistryReadable,
   importCreated,
   listProjects,
   mergeCreated,
@@ -190,8 +191,19 @@ describe('importCreated (once per editor)', () => {
     expect(importCreated({ a: { dir: true } }, true, tmp)).toBe(true);
     expect(readCreated(tmp)).toEqual({});
   });
-  it('a failed import leaves the flag false', () => {
+  it('a failed import leaves the flag false and reports the error', () => {
     fs.mkdirSync(path.join(tmp, 'created-settings.json'));
-    expect(importCreated({ a: { dir: true } }, false, tmp)).toBe(false);
+    const errors: unknown[] = [];
+    expect(importCreated({ a: { dir: true } }, false, tmp, (e) => errors.push(e))).toBe(false);
+    expect(errors).toHaveLength(1);
+  });
+  it('createdRegistryReadable: missing and valid are readable, corrupt is not', () => {
+    expect(createdRegistryReadable(tmp)).toBe(true);
+    writeCreated({ a: { dir: true } }, tmp);
+    expect(createdRegistryReadable(tmp)).toBe(true);
+    fs.writeFileSync(path.join(tmp, 'created-settings.json'), '{ nope');
+    expect(createdRegistryReadable(tmp)).toBe(false);
+    fs.writeFileSync(path.join(tmp, 'created-settings.json'), '[]');
+    expect(createdRegistryReadable(tmp)).toBe(false);
   });
 });

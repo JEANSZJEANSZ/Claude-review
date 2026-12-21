@@ -45,8 +45,6 @@ export class OverviewPanel implements vscode.Disposable {
     private readonly set: StoreSet,
     private readonly keys?: OverviewKeys,
     private readonly log: (line: string) => void = () => undefined,
-    /** Whether the git API has a repository (shows the header's Commit message button). */
-    private readonly hasGitRepo: () => boolean = () => false,
   ) {
     this.subs = [
       set.onDidChange(() => this.refresh()),
@@ -130,11 +128,6 @@ export class OverviewPanel implements vscode.Disposable {
       if (this.panel && this.lastParts && this.lastHtml !== this.loadedHtml) void this.panel.webview.postMessage({ type: 'render', ...this.lastParts });
       return;
     }
-    if (m.type === 'generateCommitMessage') {
-      // No arguments: the command picks the repo holding the most pending files.
-      void vscode.commands.executeCommand('claudeReview.generateCommitMessage');
-      return;
-    }
     const hunkCommand = HUNK_COMMANDS.get(m.type);
     if (hunkCommand) {
       if (typeof m.folderKey !== 'string' || typeof m.relPath !== 'string' || typeof m.hunkId !== 'string') return;
@@ -170,8 +163,7 @@ export class OverviewPanel implements vscode.Disposable {
     p?.dispose();
   }
 
-  /** Re-render the open tab (also used when git repositories open or close). */
-  refresh(): void {
+  private refresh(): void {
     const panel = this.panel;
     if (!panel) return;
     const sources = new Map<string, { base: string; cur: string; relPath: string }>();
@@ -186,7 +178,6 @@ export class OverviewPanel implements vscode.Disposable {
         return { folderKey, folderName: p.folder.name, file: p.file, baseText };
       }),
       this.set.showBinaryFiles,
-      this.hasGitRepo(),
     );
     const missing = this.attachHighlights(model, sources);
     this.publish(model, panel);

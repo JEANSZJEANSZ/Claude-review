@@ -5,6 +5,7 @@ import { isTextBuffer } from '../core/text';
 import { retryTransient } from '../shared/retry';
 import type { CurrentFileIO } from '../store/io';
 import {
+  canRestampAfterReload,
   editPreservesBytes,
   isStaleWrite,
   readSettled,
@@ -61,6 +62,8 @@ async function readDisk(uri: vscode.Uri): Promise<Buffer | undefined> {
  * - `write` / `remove` refuse with StaleHunkError when the open document changed after the
  *   store's `read(…, { forWrite: true })`, or when an open document has no such stamp
  *   (see freshness.ts). Reads without forWrite (store refreshes) never stamp.
+ * - One exception: a version bump caused only by VS Code reloading a clean document (see
+ *   `ensureFresh` and canRestampAfterReload) is retried once, when it is provably not a user edit.
  */
 export function createVscodeIO(): CurrentFileIO {
   const stamps = new Map<string, ReadStamp>();
@@ -77,6 +80,29 @@ export function createVscodeIO(): CurrentFileIO {
       throw new StaleHunkError(`${path.basename(absPath)} changed in the editor since it was read`);
     }
     return doc;
+  };
+
+  /**
+   * checkFresh, plus one retry for a clean reload: when the check fails, re-read the disk and, if
+   * canRestampAfterReload proves the document is clean and the bytes are the ones this operation
+   * read, re-base the stamp on the new version (once per stamp) and check again. The re-check is
+   * synchronous with the re-base, and every mutation attempt still runs checkFresh right before
+   * it, so an edit typed at any moment, including during this retry, is still refused.
+   */
+  const ensureFresh = async (absPath: string): Promise<vscode.TextDocument | undefined> => {
+    try {
+      return checkFresh(absPath);
+    } catch (e) {
+      if (!(e instanceof StaleHunkError)) throw e;
+      const key = keyOf(absPath);
+      const stamp = stamps.get(key);
+      const before = docState(openDoc(absPath));
+      const disk = (await readDisk(vscode.Uri.file(absPath))) ?? null;
+      const after = openDoc(absPath);
+      if (!canRestampAfterReload(stamp, before, disk, docState(after)) || stamps.get(key) !== stamp) throw e;
+      stamps.set(key, { ...stamp!, version: after!.version, retried: true });
+      return checkFresh(absPath);
+    }
   };
 
   return {
@@ -99,7 +125,11 @@ export function createVscodeIO(): CurrentFileIO {
         // The editor may have changed while we awaited the disk. Re-read (bounded); if it never
         // settles, stamp the PRE-read state so write sees the newer version and refuses.
         if (readSettled(before, docState(openDoc(absPath))) || attempt >= MAX_READ_ATTEMPTS) {
-          stamp({ version: before?.version, text: bytes && isTextBuffer(bytes) ? bytes.toString('utf8') : undefined });
+          stamp({
+            version: before?.version,
+            text: bytes && isTextBuffer(bytes) ? bytes.toString('utf8') : undefined,
+            disk: bytes ?? null,
+          });
           return bytes;
         }
       }
@@ -116,6 +146,7 @@ export function createVscodeIO(): CurrentFileIO {
 
     async remove(absPath) {
       try {
+        await ensureFresh(absPath);
         await retryTransient(() => {
           checkFresh(absPath);
           return vscode.workspace.fs.delete(vscode.Uri.file(absPath), { useTrash: false });
@@ -141,7 +172,7 @@ export function createVscodeIO(): CurrentFileIO {
   }
 
   async function writeChecked(absPath: string, data: string | Buffer): Promise<void> {
-    const doc = checkFresh(absPath);
+    let doc = await ensureFresh(absPath);
     const uri = vscode.Uri.file(absPath);
     const bytes = typeof data === 'string' ? Buffer.from(data, 'utf8') : data;
     const text = typeof data === 'string' ? data : isTextBuffer(data) ? data.toString('utf8') : undefined;
@@ -151,13 +182,27 @@ export function createVscodeIO(): CurrentFileIO {
       // A dirty document must be saved first even on the byte-exact path below; otherwise it
       // would keep the user's old unsaved text and conflict with the new file on disk.
       if (exact || doc.isDirty) {
-        const edit = new vscode.WorkspaceEdit();
-        edit.replace(uri, new vscode.Range(doc.positionAt(0), doc.positionAt(doc.getText().length)), text);
-        checkFresh(absPath);
-        const applied = await vscode.workspace.applyEdit(edit);
-        // Our own edit bumped the version: re-stamp so later checks only flag foreign edits.
-        if (applied) stamps.set(keyOf(absPath), { version: doc.version, text: doc.getText() });
-        if (applied && doc.isDirty) await doc.save();
+        let applied = false;
+        // Two attempts: VS Code refuses an edit built on an older version ("has changed in the
+        // meantime"); after a clean reload ensureFresh re-bases the stamp once and we rebuild.
+        for (let attempt = 1; attempt <= 2 && !applied; attempt++) {
+          if (attempt === 2) {
+            doc = await ensureFresh(absPath); // throws StaleHunkError unless a clean reload
+            if (!doc) break;
+          }
+          const edit = new vscode.WorkspaceEdit();
+          edit.replace(uri, new vscode.Range(doc.positionAt(0), doc.positionAt(doc.getText().length)), text);
+          checkFresh(absPath);
+          applied = await vscode.workspace.applyEdit(edit);
+        }
+        if (!doc) {
+          // Closed while retrying: nothing in an editor to lose; write the bytes.
+        } else {
+          // Our own edit bumped the version: re-stamp so later checks only flag foreign edits.
+          const old = stamps.get(keyOf(absPath));
+          if (applied) stamps.set(keyOf(absPath), { ...old, version: doc.version, text: doc.getText() });
+        }
+        if (applied && doc?.isDirty) await doc.save();
         if (exact) {
           const disk = await readDisk(uri);
           if (disk && disk.equals(bytes)) return;
@@ -165,6 +210,7 @@ export function createVscodeIO(): CurrentFileIO {
       }
     }
     await vscode.workspace.fs.createDirectory(vscode.Uri.file(path.dirname(absPath)));
+    await ensureFresh(absPath);
     // Retry: right after doc.save() Windows may still hold the file (EBUSY). Each attempt
     // re-checks freshness; StaleHunkError is not transient, so it is never retried.
     await retryTransient(() => {

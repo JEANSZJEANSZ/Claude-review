@@ -6,7 +6,8 @@ import * as vscode from 'vscode';
 import { mergeHooks, parseSettings } from '../../src/install/settings';
 import { normPath, readCreated, readText, registerProject, settingsFilePath, updateCreated, writeSettings } from '../../src/install/settingsFile';
 import { storageDirFor } from '../../src/shared/paths';
-import { runRemoveAllHooks, setRemoveAllConfirmForTests } from '../../src/ui/storageCommands';
+import { runRemoveAllHooks, setPlanCheckForTests, setRemoveAllConfirmForTests } from '../../src/ui/storageCommands';
+import { planDisable } from '../../src/store/storageAdmin';
 import { writeState } from '../../src/hook/state';
 
 type Answer = 'Remove' | 'Cancel' | undefined;
@@ -131,6 +132,10 @@ suite('Remove Hooks From All Folders', () => {
       fs.mkdirSync(stored);
       fs.writeFileSync(path.join(stored, 'state.json'), '{"running":false}');
 
+      // The watcher must have seen the hooks switched on first: a file created and removed too fast reports nothing,
+      // and then no later setContext(false) is recorded.
+      await waitFor(() => contexts.includes(true));
+
       const shown = await runCommand();
 
       assert.deepStrictEqual(prompts, [2], 'one modal naming the two folders');
@@ -235,5 +240,51 @@ suite('Remove Hooks From All Folders', () => {
       shown.some((m) => m.includes('not reached in time')),
       `summary says the folder was not reached: ${shown.join(' | ')}`,
     );
+  });
+
+  test('a folder that starts a turn while the modal is open keeps its hooks and is named', async () => {
+    const busy = await enabledFolder();
+    const idle = await enabledFolder();
+    const busyStorage = storageDirFor(busy);
+    fs.mkdirSync(busyStorage, { recursive: true });
+    // The owner is deciding: Claude starts a turn in `busy` before the answer comes back.
+    setRemoveAllConfirmForTests(async (n: number) => {
+      prompts.push(n);
+      await writeState(busyStorage, true);
+      return 'Remove';
+    });
+
+    const shown = await runCommand();
+
+    assert.deepStrictEqual(prompts, [2], 'both folders were idle when the question was asked');
+    assert.ok(hooksOf(settingsFilePath(busy)).includes('--claude-review'), 'the folder whose turn started keeps its hooks');
+    assert.ok(!hooksOf(settingsFilePath(idle)).includes('--claude-review'), 'the idle folder is still cleaned');
+    assert.ok(
+      shown.some((m) => m.includes(busy) && m.includes('Claude is running')),
+      `summary names the folder: ${shown.join(' | ')}`,
+    );
+  });
+
+  test('a folder whose running check throws is left alone and named (fails closed)', async () => {
+    const bad = await enabledFolder();
+    const good = await enabledFolder();
+    const badStorage = storageDirFor(bad);
+    setPlanCheckForTests((dir: string) => {
+      if (dir === badStorage) return Promise.reject(new Error('state unreadable'));
+      return planDisable(dir);
+    });
+    try {
+      const shown = await runCommand();
+
+      assert.deepStrictEqual(prompts, [1], 'the folder that could not be checked is not counted');
+      assert.ok(hooksOf(settingsFilePath(bad)).includes('--claude-review'), 'the folder that could not be checked keeps its hooks');
+      assert.ok(!hooksOf(settingsFilePath(good)).includes('--claude-review'), 'the other folder is cleaned');
+      assert.ok(
+        shown.some((m) => m.includes(bad) && m.includes('state unreadable')),
+        `summary names the folder and the reason: ${shown.join(' | ')}`,
+      );
+    } finally {
+      setPlanCheckForTests(undefined);
+    }
   });
 });

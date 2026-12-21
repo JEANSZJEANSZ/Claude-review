@@ -11,6 +11,13 @@ export interface ReadStamp {
   version: number | undefined;
   /** The text `read` returned (decoded); undefined for missing or binary files. */
   text: string | undefined;
+  /**
+   * The bytes `read` got from disk (null = file missing); undefined when the text came from an
+   * unsaved editor buffer. Lets a clean reload be told apart from a user edit.
+   */
+  disk?: Buffer | null;
+  /** True once this stamp was re-based after a clean reload; it is re-based at most once. */
+  retried?: boolean;
 }
 
 export interface DocSnapshot {
@@ -49,6 +56,27 @@ export type DocState = { version: number; isDirty: boolean } | undefined;
 export function readSettled(before: DocState, after: DocState): boolean {
   if (!before || !after) return !before && !after;
   return before.version === after.version && before.isDirty === after.isDirty;
+}
+
+/**
+ * Whether a version change since the stamped read was only VS Code reloading a clean document
+ * after the file changed on disk, so the operation may re-base its stamp and try once more.
+ * Needs all of: a stamp from a disk read of an open document, not yet re-based; the document
+ * clean and at the same version before and after re-reading the disk (so nothing was typed
+ * during that read); and disk bytes identical to what the operation read. Anything else may be
+ * a user edit or newer content, and the caller must refuse.
+ */
+export function canRestampAfterReload(
+  stamp: ReadStamp | undefined,
+  docBefore: DocState,
+  diskNow: Buffer | null,
+  docAfter: DocState,
+): boolean {
+  if (!stamp || stamp.retried || stamp.version === undefined || stamp.disk === undefined) return false;
+  if (!docBefore || !docAfter) return false;
+  if (docBefore.isDirty || docAfter.isDirty || docBefore.version !== docAfter.version) return false;
+  if (stamp.disk === null || diskNow === null) return stamp.disk === diskNow;
+  return stamp.disk.equals(diskNow);
 }
 
 export type Eol ='\n' | '\r\n';

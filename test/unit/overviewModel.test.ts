@@ -138,24 +138,9 @@ describe('overview model', () => {
     expect(html).toContain('(state.current + d + n) % n');
   });
 
-  it('header shows the Commit message button only when a git repository is open', () => {
-    const withRepo = renderOverviewParts(buildOverviewModel(false, [], true, true));
-    expect(withRepo.top).toContain('<button class="ghost" data-action="generateCommitMessage"');
-    expect(withRepo.top).toContain('✨ Commit message');
-    expect(renderOverviewParts(buildOverviewModel(false, [], true, false)).top).not.toContain('generateCommitMessage');
-    expect(renderOverviewParts(buildOverviewModel(false, [])).top).not.toContain('generateCommitMessage');
-  });
-
-  it('header Commit message button sits before Undo All / Keep All and stays enabled while Claude edits', () => {
-    const top = renderOverviewParts(buildOverviewModel(true, [entry(file('a.ts'))], true, true)).top;
-    expect(top.indexOf('generateCommitMessage')).toBeLessThan(top.indexOf('rejectAll'));
-    expect(top).toMatch(/data-action="generateCommitMessage"[^>]*>/);
-    expect(top.match(/data-action="generateCommitMessage"[^>]*>/)![0]).not.toContain('disabled');
-  });
-
-  it('page script does not move the current change after the Commit message button', () => {
-    const html = renderOverviewHtml(buildOverviewModel(false, []), 'n', 'c');
-    expect(html).toContain("d.action !== 'generateCommitMessage'");
+  it('the Review tab has no Commit message button (it lives in Source Control)', () => {
+    const html = renderOverviewHtml(buildOverviewModel(false, [entry(file('a.ts'))]), 'n', 'c');
+    expect(html).not.toContain('generateCommitMessage');
   });
 
   it('empty model renders All changes reviewed.', () => {

@@ -100,6 +100,22 @@ export function readCreated(root: string = storageRoot()): CreatedMap {
   return out;
 }
 
+/** False when the registry file exists but cannot be read as an object (readCreated then returns {} for it). */
+export function createdRegistryReadable(root: string = storageRoot()): boolean {
+  let text: string;
+  try {
+    text = fs.readFileSync(path.join(root, CREATED_FILE), 'utf8');
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === 'ENOENT';
+  }
+  try {
+    const v: unknown = JSON.parse(text);
+    return !!v && typeof v === 'object' && !Array.isArray(v);
+  } catch {
+    return false;
+  }
+}
+
 export function writeCreated(map: CreatedMap, root: string = storageRoot()): void {
   writeJsonAtomic(path.join(root, CREATED_FILE), map);
 }
@@ -121,14 +137,20 @@ export function mergeCreated(a: CreatedMap, b: CreatedMap): CreatedMap {
  * true when already done or the import succeeded, false when it failed (retry next activation).
  * Once done it never runs again, so an entry another editor removed is not put back.
  */
-export function importCreated(stored: CreatedMap, alreadyDone: boolean, root: string = storageRoot()): boolean {
+export function importCreated(
+  stored: CreatedMap,
+  alreadyDone: boolean,
+  root: string = storageRoot(),
+  onError?: (e: unknown) => void,
+): boolean {
   if (alreadyDone) return true;
   try {
     const have = readCreated(root);
     const merged = mergeCreated(stored, have);
     if (JSON.stringify(merged) !== JSON.stringify(have)) writeCreated(merged, root);
     return true;
-  } catch {
+  } catch (e) {
+    onError?.(e);
     return false;
   }
 }

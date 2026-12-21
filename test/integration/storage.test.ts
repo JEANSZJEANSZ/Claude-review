@@ -100,15 +100,47 @@ suite('storage Disable', () => {
     await writeState(dir, false);
   }
 
+  /**
+   * Make sure `.claude` can be created again before Enable. On Windows the watcher of a just-deleted folder can
+   * hold it (EPERM on create). Same approach as install.test.ts freshClaudeDir; leaves `.claude` absent again.
+   */
+  async function freshClaudeDir(): Promise<void> {
+    await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+    const dir = path.dirname(settings());
+    await retryTransient(async () => fs.rmSync(dir, { recursive: true, force: true }), 10, 50);
+    const end = Date.now() + 15000;
+    for (;;) {
+      try {
+        fs.mkdirSync(dir, { recursive: true });
+        fs.writeFileSync(settings(), '');
+        fs.rmSync(settings());
+        fs.rmdirSync(dir);
+        return;
+      } catch (e) {
+        if (Date.now() > end) throw e;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+    }
+  }
+
   /** Enable hooks (stubbing the confirm) and leave `n` pending files. */
   async function setUp(n: number): Promise<void> {
     const real = (p: string) => fs.realpathSync(p).toLowerCase();
     assert.ok(real(wsDir()).startsWith(real(os.tmpdir())), 'workspace must be under tmpdir');
     assert.ok(process.env.CLAUDE_REVIEW_HOME && real(process.env.CLAUDE_REVIEW_HOME).startsWith(real(os.tmpdir())), 'CLAUDE_REVIEW_HOME must be a temp dir');
-    w.showInformationMessage = async (_m: string, opts: any) => (opts && opts.modal ? 'Write' : undefined);
-    await vscode.commands.executeCommand('claudeReview.enable');
-    await waitFor(hooksOn, 8000); // Enable writes after its diff preview; poll rather than assert at once
-    assert.ok(hooksOn(), 'hooks are on');
+    // Record what Enable shows, so a failed Enable says why in the assertion below.
+    const enableMsgs: string[] = [];
+    w.showInformationMessage = async (m: string, opts: any) => {
+      enableMsgs.push(`info: ${m}`);
+      return opts && opts.modal ? 'Write' : undefined;
+    };
+    w.showWarningMessage = async (m: string) => void enableMsgs.push(`warning: ${m}`);
+    w.showErrorMessage = async (m: string) => void enableMsgs.push(`error: ${m}`);
+    await freshClaudeDir();
+    await vscode.commands.executeCommand('claudeReview.enable'); // resolves only after Enable has written (or failed)
+    const onDisk = fs.existsSync(settings()) ? fs.readFileSync(settings(), 'utf8') : '<no file>';
+    assert.ok(hooksOn(), `hooks are on. Enable said: ${enableMsgs.join(' | ') || '(nothing)'}. settings: ${onDisk}`);
+    w.showWarningMessage = realWarn; // the Enable capture must not swallow warnings from the test body
     for (let i = 0; i < n; i++) {
       const rel = `d${i}.txt`;
       fs.writeFileSync(path.join(wsDir(), rel), 'before\n');
@@ -160,7 +192,7 @@ suite('storage Disable', () => {
     for (const s of t.stores.values()) assert.ok(!s.files.some((f: any) => f.relPath === 'd1.txt'), 'no ghost change');
   });
 
-  test('Claude starts while the modal is open: hooks removed, data kept, warning shown', async () => {
+  test('Claude starts while the modal is open: hooks AND data stay, and the user is told Claude is running', async () => {
     await setUp(2);
     const warnings: string[] = [];
     w.showWarningMessage = async (m: string) => void warnings.push(m);
@@ -170,11 +202,11 @@ suite('storage Disable', () => {
       return 'Delete';
     });
     await vscode.commands.executeCommand('claudeReview.disable');
-    assert.ok(!hooksOn(), 'hooks removed');
+    assert.ok(hooksOn(), 'hooks stay: the running turn still needs its Stop hook');
     assert.strictEqual(baselineCount(), 2, 'baselines remain');
-    assert.strictEqual(warnings.length, 1);
-    assert.ok(warnings[0].includes('Undo data was kept'), warnings[0]);
-    assert.ok(warnings[0].includes(MSG_RUNNING), warnings[0]);
+    assert.deepStrictEqual(warnings, [
+      `Claude Review: not disabled in ${vscode.workspace.workspaceFolders![0].name} (Claude is running). Try again when Claude has finished.`,
+    ]);
   });
 
   test('Keep data: hooks removed, baselines intact', async () => {

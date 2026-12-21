@@ -4,7 +4,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import * as vscode from 'vscode';
-import { badClaudePathError, generateWithCli, whichOnPath } from '../../src/commitMsg/command';
+import { NO_REPO, badClaudePathError, generateWithCli, whichOnPath } from '../../src/commitMsg/command';
 import { NO_CHANGES } from '../../src/commitMsg/generate';
 
 const COMMAND = 'claudeReview.generateCommitMessage';
@@ -213,14 +213,10 @@ suite('generate commit message', () => {
     assert.deepStrictEqual(menu, { command: COMMAND, when: 'scmProvider == git', group: 'navigation@9' });
   });
 
-  test('the Review tab shows the Commit message button and its message runs the command', async () => {
-    const t = await testApi();
-    await vscode.commands.executeCommand('claudeReview.openOverview');
-    await waitFor(() => (t.overview.html() ?? '').includes('data-action="generateCommitMessage"'));
-    t.commitMessage.setGenerate(stub(ok('test: from the review tab')));
-    t.overview.post({ type: 'generateCommitMessage' });
-    // No arguments: no pending files here, so the only repository is used.
-    await waitFor(() => repo.inputBox.value === 'test: from the review tab');
+  test('run with no arguments (Command Palette): the only repository is used', async () => {
+    (await testApi()).commitMessage.setGenerate(stub(ok('test: from the palette')));
+    await vscode.commands.executeCommand(COMMAND);
+    assert.strictEqual(repo.inputBox.value, 'test: from the palette');
     assert.strictEqual(calls.length, 1);
   });
 
@@ -239,6 +235,25 @@ suite('generate commit message', () => {
       assert.deepStrictEqual(info, [NO_CHANGES]);
       assert.deepStrictEqual(errors, []);
       assert.strictEqual(repo.inputBox.value, 'draft');
+    } finally {
+      (vscode.window as any).showInformationMessage = origInfo;
+      (vscode.window as any).showErrorMessage = origErr;
+    }
+  });
+
+  test('"No git repository is open." is shown as information, not as an error', async () => {
+    const t = await testApi();
+    const info: string[] = [];
+    const errors: string[] = [];
+    const origInfo = vscode.window.showInformationMessage;
+    const origErr = vscode.window.showErrorMessage;
+    (vscode.window as any).showInformationMessage = (m: string) => { info.push(m); return Promise.resolve(undefined); };
+    (vscode.window as any).showErrorMessage = (m: string) => { errors.push(m); return Promise.resolve(undefined); };
+    try {
+      t.commitMessage.setGenerate(stub({ error: NO_REPO }), 'Replace');
+      await vscode.commands.executeCommand(COMMAND, { rootUri: repo.rootUri });
+      assert.deepStrictEqual(info, [NO_REPO]);
+      assert.deepStrictEqual(errors, []);
     } finally {
       (vscode.window as any).showInformationMessage = origInfo;
       (vscode.window as any).showErrorMessage = origErr;

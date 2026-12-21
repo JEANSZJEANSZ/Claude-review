@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { plural } from '../../src/shared/plural';
-import { editPreservesBytes, eolOf, isStaleWrite, readSettled } from '../../src/ui/freshness';
+import { canRestampAfterReload, editPreservesBytes, eolOf, isStaleWrite, readSettled } from '../../src/ui/freshness';
 
 describe('isStaleWrite', () => {
   const doc = (version: number, text = 'x\n', isDirty = false) => ({ version, text, isDirty });
@@ -61,5 +61,40 @@ describe('plural', () => {
     expect(plural(1, 'file')).toBe('1 file');
     expect(plural(0, 'file')).toBe('0 files');
     expect(plural(2, 'change')).toBe('2 changes');
+  });
+});
+
+describe('canRestampAfterReload', () => {
+  const disk = Buffer.from('one\ntwo\n');
+  const stamp = (over = {}) => ({ version: 3, text: 'one\ntwo\n', disk, ...over });
+  const clean = (version: number) => ({ version, isDirty: false });
+
+  it('allows a clean reload: version moved, no unsaved edits, disk bytes identical', () => {
+    expect(canRestampAfterReload(stamp(), clean(4), Buffer.from('one\ntwo\n'), clean(4))).toBe(true);
+  });
+  it('refuses when the document has unsaved edits (typing), before or after the disk read', () => {
+    expect(canRestampAfterReload(stamp(), { version: 4, isDirty: true }, disk, clean(4))).toBe(false);
+    expect(canRestampAfterReload(stamp(), clean(4), disk, { version: 4, isDirty: true })).toBe(false);
+  });
+  it('refuses when the version changed again during the disk read (typing or a second reload)', () => {
+    expect(canRestampAfterReload(stamp(), clean(4), disk, clean(5))).toBe(false);
+  });
+  it('refuses when the disk changed again after the read', () => {
+    expect(canRestampAfterReload(stamp(), clean(4), Buffer.from('other\n'), clean(4))).toBe(false);
+    expect(canRestampAfterReload(stamp(), clean(4), null, clean(4))).toBe(false);
+  });
+  it('refuses when the read had no disk bytes (it came from an unsaved buffer)', () => {
+    expect(canRestampAfterReload(stamp({ disk: undefined }), clean(4), disk, clean(4))).toBe(false);
+  });
+  it('treats a file missing at read and now as identical', () => {
+    expect(canRestampAfterReload(stamp({ disk: null }), clean(4), null, clean(4))).toBe(true);
+  });
+  it('allows only one retry per stamp: never loops', () => {
+    expect(canRestampAfterReload(stamp({ retried: true }), clean(4), disk, clean(4))).toBe(false);
+  });
+  it('does not apply without a stamped version or without an open document', () => {
+    expect(canRestampAfterReload(stamp({ version: undefined }), clean(4), disk, clean(4))).toBe(false);
+    expect(canRestampAfterReload(stamp(), undefined, disk, undefined)).toBe(false);
+    expect(canRestampAfterReload(undefined, clean(4), disk, clean(4))).toBe(false);
   });
 });

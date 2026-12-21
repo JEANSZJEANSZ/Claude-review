@@ -110,7 +110,7 @@ export async function removeHooksEverywhere(
 }
 
 /** The hook script path inside a hook command: the first quoted string that ends in hook.js. */
-function hookPathOf(command: string): string | undefined {
+export function hookPathOf(command: string): string | undefined {
   for (const m of command.matchAll(/"([^"]*)"/g)) {
     if (/hook\.js$/i.test(m[1])) return m[1];
   }
@@ -141,4 +141,37 @@ function slashes(p: string): string {
 /** Forward slashes, `.`/`..` resolved, and case folded on win32 (via normPath). */
 function canonPath(p: string): string {
   return normPath(path.posix.normalize(slashes(p)));
+}
+
+/**
+ * True when another version folder of this extension (same `publisher.name-` prefix, containing dist/hook.js) sits
+ * next to `extensionDir`. Then an uninstall is probably an update or a downgrade, and the hooks must stay. When
+ * unsure, answer false only if the folder cannot be read: a hook whose file is gone is silent, a removed one records nothing.
+ */
+export function otherVersionPresent(extensionDir: string): boolean {
+  const ours = path.basename(extensionDir);
+  const m = /^(.*?)-\d+\.\d+\.\d+/.exec(ours);
+  if (!m) return false;
+  const prefix = (m[1] + '-').toLowerCase();
+  let names: string[];
+  try {
+    names = fs.readdirSync(path.dirname(extensionDir));
+  } catch {
+    return false;
+  }
+  const same = (a: string, b: string) => (process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b);
+  // VS Code lists folders it has replaced or uninstalled but not yet deleted in <extensions>/.obsolete (keys are names).
+  let obsolete: string[] = [];
+  try {
+    const v: unknown = JSON.parse(fs.readFileSync(path.join(path.dirname(extensionDir), '.obsolete'), 'utf8'));
+    if (v && typeof v === 'object' && !Array.isArray(v)) obsolete = Object.keys(v);
+  } catch {
+    // missing or unreadable: none are obsolete
+  }
+  return names.some((n) => {
+    if (same(n, ours) || obsolete.some((o) => same(o, n))) return false;
+    const l = n.toLowerCase();
+    if (!l.startsWith(prefix) || !/\d/.test(l.charAt(prefix.length))) return false;
+    return fs.existsSync(path.join(path.dirname(extensionDir), n, 'dist', 'hook.js'));
+  });
 }

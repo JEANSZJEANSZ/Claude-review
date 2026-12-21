@@ -299,7 +299,7 @@ export interface CompactFailure {
   message: string;
 }
 export type CompactResult =
-  | { ok: true; repos: number; failed: CompactFailure[]; skipped: number }
+  | { ok: true; repos: number; failed: CompactFailure[]; skipped: number; stopped?: 'running' | 'busy-state' | 'locked' }
   | { ok: false; reason: 'running' | 'locked' | 'busy-state' | 'not-a-storage-dir' };
 
 const COMPACT_REPO_TIMEOUT_MS = 60_000;
@@ -347,7 +347,7 @@ async function stateReferencesTrees(dir: string): Promise<boolean> {
 }
 
 /** Shadow repos of a storage folder: real directories only, each really inside the folder. */
-async function shadowRepos(abs: string): Promise<string[]> {
+async function shadowRepos(abs: string): Promise<{ repos: string[]; outside: string[] }> {
   const cands = [path.join(abs, SHADOW_TOP)];
   const nestedDir = path.join(abs, SHADOW_NESTED);
   if (await isRealDir(nestedDir)) {
@@ -355,14 +355,18 @@ async function shadowRepos(abs: string): Promise<string[]> {
   }
   const base = await fsp.realpath(abs).catch(() => undefined);
   const out: string[] = [];
+  const outside: string[] = []; // real directories whose realpath is not inside the folder: reported, never touched
   for (const c of cands) {
     if (!(await isRealDir(c))) continue;
     const real = await fsp.realpath(c).catch(() => undefined);
     const prefix = base === undefined ? undefined : base.endsWith(path.sep) ? base : base + path.sep;
-    if (real === undefined || prefix === undefined || !(isWin ? real.toLowerCase().startsWith(prefix.toLowerCase()) : real.startsWith(prefix))) continue;
+    if (real === undefined || prefix === undefined || !(isWin ? real.toLowerCase().startsWith(prefix.toLowerCase()) : real.startsWith(prefix))) {
+      outside.push(c);
+      continue;
+    }
     out.push(c);
   }
-  return out;
+  return { repos: out, outside };
 }
 
 type ExecErr = Error & { code?: unknown; killed?: boolean };
@@ -379,40 +383,73 @@ function gcMessage(err: ExecErr, stderr: string): string {
  * lock, with no shell. Refuses while Claude runs, the lock is held, or state.json still references shadow trees (gc would
  * delete them at once). Failed repos are returned in `failed`; repos not started because `deadline` passed are counted in `skipped`.
  */
-export async function compactStorage(dir: string, opts: { root?: string; git?: string; deadline?: number } = {}): Promise<CompactResult> {
+export async function compactStorage(
+  dir: string,
+  opts: { root?: string; git?: string; deadline?: number; onRepoDone?: (gitDir: string) => void | Promise<void> } = {},
+): Promise<CompactResult> {
   const root = opts.root ?? storageRoot();
   if (!(await isStorageDir(dir, root))) return { ok: false, reason: 'not-a-storage-dir' };
   const abs = path.resolve(dir);
   if (!existsSync(abs)) return { ok: true, repos: 0, failed: [], skipped: 0 }; // withSnapshotLock would create it
   const git = opts.git ?? 'git';
   const deadline = opts.deadline ?? Infinity;
-  const res = await withSnapshotLock<CompactResult>(
+  /** Under the lock: why gc must not run now (a turn is running, or state.json references shadow trees). */
+  const blocked = async (): Promise<'running' | 'busy-state' | undefined> => {
+    if ((await readState(abs)).running) return 'running';
+    if (await stateReferencesTrees(abs)) return 'busy-state';
+    return undefined;
+  };
+  // The lock is taken per repo, never for the whole run, so a hook is not kept waiting behind a long gc. The checks
+  // are repeated under the lock before every repo: a turn that has started stops the run.
+  const first = await withSnapshotLock<CompactResult | { repos: string[]; outside: string[] }>(
     abs,
     async () => {
-      if ((await readState(abs)).running) return { ok: false, reason: 'running' };
-      if (await stateReferencesTrees(abs)) return { ok: false, reason: 'busy-state' };
-      const repos = await shadowRepos(abs);
-      let done = 0;
-      let skipped = 0;
-      const failed: CompactFailure[] = [];
-      for (const gitDir of repos) {
-        if (Date.now() >= deadline) {
-          skipped++;
-          continue;
-        }
+      const why = await blocked();
+      return why ? { ok: false, reason: why } : shadowRepos(abs);
+    },
+    LOCK_WAIT_MS,
+  );
+  if (!first) return { ok: false, reason: 'locked' };
+  if ('ok' in first) return first;
+  const { repos, outside } = first;
+  let done = 0;
+  let skipped = 0;
+  let stopped: 'running' | 'busy-state' | 'locked' | undefined;
+  const failed: CompactFailure[] = outside.map((c) => ({
+    repo: path.relative(abs, c).split(path.sep).join('/'),
+    message: 'not inside the storage folder; left alone',
+  }));
+  for (const gitDir of repos) {
+    if (stopped || Date.now() >= deadline) {
+      skipped++;
+      continue;
+    }
+    const outcome = await withSnapshotLock<{ err?: { e: ExecErr; stderr: string }; why?: 'running' | 'busy-state' }>(
+      abs,
+      async () => {
+        const why = await blocked();
+        if (why) return { why };
         const err = await new Promise<{ e: ExecErr; stderr: string } | undefined>((resolve) => {
           execFile(git, [`--git-dir=${gitDir}`, 'gc', '--prune=now'], { cwd: abs, env: gitEnv(), timeout: COMPACT_REPO_TIMEOUT_MS, windowsHide: true }, (e, _out, stderr) =>
             resolve(e ? { e, stderr: String(stderr ?? '') } : undefined),
           );
         });
-        if (err) failed.push({ repo: path.relative(abs, gitDir).split(path.sep).join('/'), message: gcMessage(err.e, err.stderr) });
-        else done++;
-      }
-      return { ok: true, repos: done, failed, skipped };
-    },
-    LOCK_WAIT_MS,
-  );
-  return res ?? { ok: false, reason: 'locked' };
+        return { err };
+      },
+      LOCK_WAIT_MS,
+    );
+    if (!outcome) {
+      stopped = 'locked';
+      skipped++;
+    } else if (outcome.why) {
+      stopped = outcome.why;
+      skipped++;
+    } else if (outcome.err) {
+      failed.push({ repo: path.relative(abs, gitDir).split(path.sep).join('/'), message: gcMessage(outcome.err.e, outcome.err.stderr) });
+    } else done++;
+    if (outcome && !outcome.why) await opts.onRepoDone?.(gitDir);
+  }
+  return { ok: true, repos: done, failed, skipped, ...(stopped ? { stopped } : {}) };
 }
 
 export const MSG_MISSING_HINT = 'missing: the project folder was not found; it may also be on a drive that is not mounted now.';

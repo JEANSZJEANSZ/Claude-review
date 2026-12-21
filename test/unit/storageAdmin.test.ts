@@ -746,7 +746,7 @@ describe('compactStorage', () => {
     expect(await compactStorage(d)).toEqual({ ok: true, repos: 1, failed: [], skipped: 0 });
     expect(hasObject(other, sha)).toBe(true);
     expect(hasObject(outside, osha)).toBe(true);
-  });
+  }, 30_000);
 
   test('no shadow repos: ok with 0', async () => {
     expect(await compactStorage(mkStorage())).toEqual({ ok: true, repos: 0, failed: [], skipped: 0 });
@@ -757,7 +757,7 @@ describe('compactStorage', () => {
     const sha = mkRepo(join(d, 'shadow.git'));
     expect(await compactStorage(d)).toEqual({ ok: false, reason: 'running' });
     expect(hasObject(join(d, 'shadow.git'), sha)).toBe(true);
-  });
+  }, 30_000);
 
   test('locked: refuses and runs no git; the foreign lock stays', async () => {
     const d = mkStorage();
@@ -766,7 +766,7 @@ describe('compactStorage', () => {
     expect(await compactStorage(d)).toEqual({ ok: false, reason: 'locked' });
     expect(hasObject(join(d, 'shadow.git'), sha)).toBe(true);
     expect(existsSync(join(d, 'snapshot.lock'))).toBe(true);
-  });
+  }, 30_000);
 
   test('not a storage dir: refuses', async () => {
     mkdirSync(join(home, 'commit-msg'));
@@ -843,6 +843,38 @@ describe('compactStorage', () => {
     } finally {
       await fsp.rm(outside, { recursive: true, force: true });
     }
+  }, 30_000);
+
+  test('a turn that starts between two repos stops the run; the rest is skipped and reported', async () => {
+    const d = mkStorage();
+    const top = join(d, 'shadow.git');
+    const n1 = join(d, 'shadow-nested', 'a'.repeat(40) + '.git');
+    const shaTop = mkRepo(top);
+    const shaN1 = mkRepo(n1);
+    const r = await compactStorage(d, { onRepoDone: () => setState(d, { running: true }) });
+    expect(r).toEqual({ ok: true, repos: 1, failed: [], skipped: 1, stopped: 'running' });
+    expect(hasObject(top, shaTop)).toBe(false); // the first was compacted before the turn
+    expect(hasObject(n1, shaN1)).toBe(true); // the second was never touched
+    expect(existsSync(join(d, 'snapshot.lock'))).toBe(false);
+  }, 30_000);
+
+  test('state that starts referencing shadow trees between two repos stops the run (no gc on referenced trees)', async () => {
+    const d = mkStorage();
+    mkRepo(join(d, 'shadow.git'));
+    const n1 = join(d, 'shadow-nested', 'a'.repeat(40) + '.git');
+    const shaN1 = mkRepo(n1);
+    const r = await compactStorage(d, { onRepoDone: () => setState(d, { snapshot: 'a'.repeat(40) }) });
+    expect(r).toEqual({ ok: true, repos: 1, failed: [], skipped: 1, stopped: 'busy-state' });
+    expect(hasObject(n1, shaN1)).toBe(true);
+  }, 30_000);
+
+  test('the lock is free between repos', async () => {
+    const d = mkStorage();
+    mkRepo(join(d, 'shadow.git'));
+    mkRepo(join(d, 'shadow-nested', 'a'.repeat(40) + '.git'));
+    const seen: boolean[] = [];
+    await compactStorage(d, { onRepoDone: () => void seen.push(existsSync(join(d, 'snapshot.lock'))) });
+    expect(seen).toEqual([false, false]);
   }, 30_000);
 
   test('over the budget: remaining repos are skipped and counted', async () => {

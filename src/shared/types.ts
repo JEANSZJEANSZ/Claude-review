@@ -30,6 +30,11 @@ export interface ReviewState {
   updatedAt: string;
   /** Epoch ms of the UserPromptSubmit that started this turn; kept by every later write of the turn (and Stop), unlike `updatedAt`. */
   turnStartedAt?: number;
+  /**
+   * Epoch ms: the start of the oldest turn since the last normal Stop (set at UserPromptSubmit when the folder was still
+   * running; 0 = that start is unknown). Auto-keep keeps nothing captured at or after it. Dropped by any unlock.
+   */
+  unfinishedSince?: number;
   /** Shadow-git commit taken at UserPromptSubmit (Bash tracking). */
   snapshot?: string;
   /** Nested git repos under the folder, snapshotted as their own work trees: relative path (forward slashes) -> tree sha. */

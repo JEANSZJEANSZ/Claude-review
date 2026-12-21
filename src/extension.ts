@@ -1,7 +1,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import { __cancelForTests, __setGenerateForTests, hasGitRepository, registerCommitMessage, watchGitRepositories } from './commitMsg/command';
+import { __cancelForTests, __setGenerateForTests, registerCommitMessage } from './commitMsg/command';
 import { registerInstaller } from './install/installer';
 import { isEnabled, parseSettings } from './install/settings';
 import { storageDirFor } from './shared/paths';
@@ -19,7 +19,7 @@ import { keyFor } from './ui/keyLabel';
 import { NoticeWatcher } from './ui/notices';
 import { ReviewStatusBar } from './ui/statusBar';
 import { StoreSet } from './ui/stores';
-import { confirmDisableStorage, registerStorageCommands, runPruneIfDue, runPruneNow, setCleanUpForTests, setDisablePromptForTests } from './ui/storageCommands';
+import { confirmDisableStorage, refusalOf, registerStorageCommands, runPruneIfDue, runPruneNow, setCleanUpForTests, setDisablePromptForTests } from './ui/storageCommands';
 import { ReviewTreeProvider } from './ui/tree';
 import { vscodeIO } from './ui/vscodeIO';
 import { registerUpdater } from './update/updater';
@@ -91,6 +91,7 @@ export function activate(ctx: vscode.ExtensionContext) {
     registerInstaller(ctx, out, {
       beforeDisable: async (folders) =>
         liveStores ? confirmDisableStorage(folders, liveStores) : { proceed: [...folders], deleteFor: [] }, // no store: remove hooks only, delete nothing
+      recheckDisable: (folder) => refusalOf(folder.uri.fsPath),
       afterDisable: async (deleted) => {
         for (const f of deleted) {
           liveNotices?.reset(f); // before resetFolder: its change event makes the notice watcher watch the new folder
@@ -127,7 +128,7 @@ export function activate(ctx: vscode.ExtensionContext) {
       undo: keyFor(bindings, 'claudeReview.rejectHunk', mac),
       next: keyFor(bindings, 'claudeReview.nextHunk', mac),
       prev: keyFor(bindings, 'claudeReview.prevHunk', mac),
-    }, (line) => out.appendLine(line), hasGitRepository);
+    }, (line) => out.appendLine(line));
     const lifecycle = new Lifecycle(stores, statusBar);
     const notices = new NoticeWatcher(stores, statusBar, ctx.globalState, out);
     liveNotices = notices;
@@ -145,7 +146,6 @@ export function activate(ctx: vscode.ExtensionContext) {
       lifecycle,
       notices,
       watchStop(stores, overview),
-      watchGitRepositories(() => overview.refresh()),
       vscode.window.registerTreeDataProvider('claudeReview.files', tree),
       chatBar,
       trackClaudeCode(),

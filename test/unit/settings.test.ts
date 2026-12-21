@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { hasCurrentMatcher, hookCommand, isEnabled, mergeHooks, parseSettings, removeHooks, SettingsParseError, writeErrorHint } from '../../src/install/settings';
+import { allCommands, hasCurrentMatcher, hasTolerantCommand, hookCommand, hooksUpToDate, LOADER, isEnabled, mergeHooks, parseSettings, removeHooks, SettingsParseError, writeErrorHint } from '../../src/install/settings';
 
 const P = 'C:/ext/dist/hook.js';
 
@@ -13,14 +13,14 @@ function deepFreeze<T>(o: T): T {
 
 describe('settings', () => {
   test('hookCommand uses forward slashes', () => {
-    expect(hookCommand('C:\\ext\\dist\\hook.js', 'Stop')).toBe('node "C:/ext/dist/hook.js" --claude-review Stop');
+    expect(hookCommand('C:\\ext\\dist\\hook.js', 'Stop')).toBe(`node -e "${LOADER}" -- "C:/ext/dist/hook.js" --claude-review Stop`);
   });
   test('merge into empty settings adds 5 events', () => {
     const s = mergeHooks({}, P) as any;
     expect(Object.keys(s.hooks).sort()).toEqual(['PostToolUse', 'PostToolUseFailure', 'PreToolUse', 'Stop', 'UserPromptSubmit']);
     expect(s.hooks.PreToolUse[0].matcher).toBe('Write|Edit|MultiEdit|NotebookEdit|Bash|PowerShell|mcp__.*');
     expect(s.hooks.UserPromptSubmit[0].matcher).toBeUndefined();
-    expect(s.hooks.Stop[0].hooks[0].command).toBe('node "C:/ext/dist/hook.js" --claude-review Stop');
+    expect(s.hooks.Stop[0].hooks[0].command).toBe(`node -e "${LOADER}" -- "C:/ext/dist/hook.js" --claude-review Stop`);
   });
   test('hasCurrentMatcher detects old installs and refreshes via merge', () => {
     const old = { hooks: { PreToolUse: [{ matcher: 'Write|Edit|MultiEdit|NotebookEdit', hooks: [{ type: 'command', command: 'node "C:/ext/dist/hook.js" --claude-review PreToolUse' }] }] } };
@@ -40,7 +40,7 @@ describe('settings', () => {
   test('install without PostToolUseFailure is stale; merge adds it with the tool matcher; removeHooks drops it', () => {
     const m = mergeHooks({}, P) as any;
     expect(m.hooks.PostToolUseFailure[0].matcher).toBe('Write|Edit|MultiEdit|NotebookEdit|Bash|PowerShell|mcp__.*');
-    expect(m.hooks.PostToolUseFailure[0].hooks[0].command).toBe('node "C:/ext/dist/hook.js" --claude-review PostToolUseFailure');
+    expect(m.hooks.PostToolUseFailure[0].hooks[0].command).toBe(`node -e "${LOADER}" -- "C:/ext/dist/hook.js" --claude-review PostToolUseFailure`);
     const noFail = JSON.parse(JSON.stringify(m));
     delete noFail.hooks.PostToolUseFailure;
     expect(hasCurrentMatcher(noFail)).toBe(false);
@@ -137,6 +137,60 @@ describe('writeErrorHint', () => {
   test('other errors pass through unchanged', () => {
     expect(writeErrorHint(new Error('ENOSPC: full'))).toBe('ENOSPC: full');
     expect(writeErrorHint('boom')).toBe('boom');
+  });
+});
+
+describe('old and new command shapes', () => {
+  const oldCmd = 'node "C:/ext/dist/hook.js" --claude-review Stop';
+  const oldSettings = { hooks: { Stop: [{ hooks: [{ type: 'command', command: oldCmd }] }] } };
+  test('isEnabled and allCommands see both shapes', () => {
+    expect(isEnabled(oldSettings)).toBe(true);
+    expect(allCommands(oldSettings)).toEqual([oldCmd]);
+    const n = mergeHooks({}, P);
+    expect(isEnabled(n)).toBe(true);
+    expect(allCommands(n)).toHaveLength(5);
+  });
+  test('removeHooks removes both shapes', () => {
+    expect(removeHooks(oldSettings)).toEqual({});
+    expect(removeHooks(mergeHooks({}, P))).toEqual({});
+  });
+  test('hasTolerantCommand: false for an old install, true after merge, false when any one of ours is old, false with none', () => {
+    expect(hasTolerantCommand(oldSettings)).toBe(false);
+    expect(hasTolerantCommand({})).toBe(false);
+    const n = mergeHooks(oldSettings, P) as any;
+    expect(hasTolerantCommand(n)).toBe(true);
+    n.hooks.Stop[0].hooks.push({ type: 'command', command: oldCmd });
+    expect(hasTolerantCommand(n)).toBe(false);
+  });
+  test('merge over an old install replaces it and keeps other hooks', () => {
+    const withMine = { hooks: { Stop: [{ hooks: [{ type: 'command', command: oldCmd }, { type: 'command', command: 'echo mine' }] }] } };
+    const n = mergeHooks(withMine, P) as any;
+    expect(allCommands(n).every((c) => c.startsWith('node -e '))).toBe(true);
+    expect(JSON.stringify(n)).toContain('echo mine');
+  });
+});
+
+describe('hooksUpToDate (activation refresh)', () => {
+  const norm = (p: string): string => p.replace(/\\/g, '/').toLowerCase();
+  const want = norm('C:/ext');
+  const oldSettings = { hooks: { Stop: [{ hooks: [{ type: 'command', command: 'node "C:/ext/dist/hook.js" --claude-review Stop' }] }] } };
+  test('an old-shape install is refreshed once: after the rewrite the next activation changes nothing', () => {
+    const old = mergeHooks({}, P) as any;
+    for (const ev of Object.keys(old.hooks)) old.hooks[ev][0].hooks[0].command = `node "${P}" --claude-review ${ev}`;
+    expect(hooksUpToDate(old, want, norm)).toBe(false);
+    const once = mergeHooks(old, P);
+    expect(hooksUpToDate(once, want, norm)).toBe(true);
+    expect(JSON.stringify(mergeHooks(once, P))).toBe(JSON.stringify(once));
+  });
+  test('the current shape in the right extension folder is left alone; another folder is refreshed', () => {
+    expect(hooksUpToDate(mergeHooks({}, P), want, norm)).toBe(true);
+    expect(hooksUpToDate(mergeHooks({}, 'C:/other/dist/hook.js'), want, norm)).toBe(false);
+  });
+  test('refresh keeps hooks that are not ours', () => {
+    const s = { hooks: { Stop: [{ hooks: [{ type: 'command', command: 'echo mine' }, ...oldSettings.hooks.Stop[0].hooks] }] } };
+    const out = mergeHooks(s, P) as any;
+    expect(JSON.stringify(out)).toContain('echo mine');
+    expect(hooksUpToDate(out, want, norm)).toBe(true);
   });
 });
 

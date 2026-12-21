@@ -4,7 +4,8 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { build } from 'esbuild';
-import { knownProjects, ownCommandFilter, removeHooksEverywhere } from '../../src/install/removeAll';
+import { hookCommand, LOADER } from '../../src/install/settings';
+import { knownProjects, otherVersionPresent, ownCommandFilter, removeHooksEverywhere } from '../../src/install/removeAll';
 import { mergeHooks } from '../../src/install/settings';
 import { normPath, readCreated, registerProject, settingsFilePath, writeCreated } from '../../src/install/settingsFile';
 import { storageDirFor } from '../../src/shared/paths';
@@ -319,6 +320,27 @@ describe('ownCommandFilter', () => {
   });
 });
 
+describe('ownCommandFilter with the real hookCommand', () => {
+  const f = ownCommandFilter('C:/Users/John Smith/.vscode/extensions/marqochocolate.claude-review-0.6.0');
+  const oldShape = (p: string): string => `node "${p}" --claude-review Stop`;
+  const own = "C:/Users/John O'Brien/.vscode/extensions/marqochocolate.claude-review-0.6.0/dist/hook.js";
+  const other = "C:/Users/John O'Brien/.cursor/extensions/marqochocolate.claude-review-0.6.0/dist/hook.js";
+  it('this editor: old and new shape, path with spaces and apostrophe', () => {
+    const f2 = ownCommandFilter("C:/Users/John O'Brien/.vscode/extensions/marqochocolate.claude-review-0.6.0");
+    expect(f2(hookCommand(own, 'Stop'))).toBe(true);
+    expect(f2(oldShape(own))).toBe(true);
+    expect(f(hookCommand('C:/Users/John Smith/.vscode/extensions/marqochocolate.claude-review-0.5.0/dist/hook.js', 'Stop'))).toBe(true);
+  });
+  it('another editor is kept, in both shapes', () => {
+    const f2 = ownCommandFilter("C:/Users/John O'Brien/.vscode/extensions/marqochocolate.claude-review-0.6.0");
+    expect(f2(hookCommand(other, 'Stop'))).toBe(false);
+    expect(f2(oldShape(other))).toBe(false);
+  });
+  it('the loader text itself is never taken for a path', () => {
+    expect(f(`node -e "${LOADER}" --claude-review Stop`)).toBe(false);
+  });
+});
+
 describe('uninstall entry', () => {
   async function bundle(): Promise<string> {
     const out = path.join(tmp, 'bundle', 'dist', 'uninstall.js');
@@ -339,6 +361,22 @@ describe('uninstall entry', () => {
     expect(left).toContain('/.cursor/');
     expect(left).not.toContain(path.basename(tmp) + '/bundle');
   }, 30000);
+  it('does nothing when a live older version folder sits next to it, and cleans up when it is only obsolete', async () => {
+    const extDir = path.join(tmp, 'extensions', 'marqochocolate.claude-review-0.6.0');
+    const out = path.join(extDir, 'dist', 'uninstall.js');
+    await build({ entryPoints: [path.resolve('src/uninstall.ts')], outfile: out, bundle: true, platform: 'node', format: 'cjs', logLevel: 'silent' });
+    const oldHook = path.join(tmp, 'extensions', 'marqochocolate.claude-review-0.5.0', 'dist', 'hook.js');
+    fs.mkdirSync(path.dirname(oldHook), { recursive: true });
+    fs.writeFileSync(oldHook, '');
+    const a = mkProject('a', mergeHooks({}, path.join(extDir, 'dist', 'hook.js')));
+    registerProject(a, root);
+    const spawn = () => spawnSync(process.execPath, [out], { env: { ...process.env, CLAUDE_REVIEW_HOME: root }, encoding: 'utf8' });
+    expect(spawn().status).toBe(0);
+    expect(JSON.stringify(read(a))).toContain('--claude-review'); // a live sibling: an update, hooks stay
+    fs.writeFileSync(path.join(tmp, 'extensions', '.obsolete'), JSON.stringify({ 'marqochocolate.claude-review-0.5.0': true }));
+    expect(spawn().status).toBe(0);
+    expect(JSON.stringify(read(a))).not.toContain('--claude-review'); // only an obsolete sibling: a real uninstall
+  }, 30000);
   it('exits 0 when the storage folder is missing', async () => {
     const out = await bundle();
     const r = spawnSync(process.execPath, [out], { env: { ...process.env, CLAUDE_REVIEW_HOME: path.join(tmp, 'nope') }, encoding: 'utf8' });
@@ -349,5 +387,59 @@ describe('uninstall entry', () => {
     for (const f of ['src/uninstall.ts', 'src/install/removeAll.ts']) {
       expect(fs.readFileSync(f, 'utf8')).not.toMatch(/from ['"]vscode['"]/);
     }
+  });
+});
+
+describe('otherVersionPresent (vscode:uninstall during an update)', () => {
+  const mk = (extRoot: string, name: string, withHook = true) => {
+    const hook = path.join(extRoot, name, 'dist', 'hook.js');
+    fs.mkdirSync(path.dirname(hook), { recursive: true });
+    if (withHook) fs.writeFileSync(hook, '');
+    return path.join(extRoot, name);
+  };
+  it('true when another version folder of the same extension holds dist/hook.js', () => {
+    const ours = mk(tmp, 'marqochocolate.claude-review-0.6.0');
+    mk(tmp, 'marqochocolate.claude-review-0.5.0');
+    expect(otherVersionPresent(ours)).toBe(true);
+  });
+  it('is case-insensitive on Windows (a differently cased publisher prefix)', () => {
+    const ours = mk(tmp, 'MarqoChocolate.claude-review-0.6.0');
+    mk(tmp, 'marqochocolate.claude-review-0.7.0');
+    expect(otherVersionPresent(ours)).toBe(process.platform === 'win32');
+  });
+  it('ignores a sibling listed in .obsolete (case-insensitive on Windows); a live sibling still counts', () => {
+    const ours = mk(tmp, 'marqochocolate.claude-review-0.6.0');
+    mk(tmp, 'marqochocolate.claude-review-0.5.0');
+    fs.writeFileSync(path.join(tmp, '.obsolete'), JSON.stringify({ 'marqochocolate.claude-review-0.5.0': true }));
+    expect(otherVersionPresent(ours)).toBe(false);
+    mk(tmp, 'marqochocolate.claude-review-0.4.0');
+    expect(otherVersionPresent(ours)).toBe(true); // 0.4.0 is not obsolete
+    fs.writeFileSync(path.join(tmp, '.obsolete'), JSON.stringify({ 'MarqoChocolate.Claude-Review-0.5.0': true, 'marqochocolate.claude-review-0.4.0': true }));
+    expect(otherVersionPresent(ours)).toBe(process.platform !== 'win32'); // the 0.5.0 spelling differs only in case
+  });
+  it('a missing, unreadable or malformed .obsolete means none are obsolete', () => {
+    const ours = mk(tmp, 'marqochocolate.claude-review-0.6.0');
+    mk(tmp, 'marqochocolate.claude-review-0.5.0');
+    fs.writeFileSync(path.join(tmp, '.obsolete'), '{ nope');
+    expect(otherVersionPresent(ours)).toBe(true);
+    fs.rmSync(path.join(tmp, '.obsolete'));
+    fs.mkdirSync(path.join(tmp, '.obsolete')); // unreadable as a file
+    expect(otherVersionPresent(ours)).toBe(true);
+  });
+  it('false when we are alone, or the sibling is another extension, has no hook.js, or is a prefix lookalike', () => {
+    const ours = mk(tmp, 'marqochocolate.claude-review-0.6.0');
+    expect(otherVersionPresent(ours)).toBe(false);
+    mk(tmp, 'other.thing-1.0.0');
+    mk(tmp, 'marqochocolate.claude-review-0.5.0', false);
+    mk(tmp, 'marqochocolate.claude-review-tools-1.0.0');
+    expect(otherVersionPresent(ours)).toBe(false);
+  });
+  it('handles a platform suffix on the folder name', () => {
+    const ours = mk(tmp, 'marqochocolate.claude-review-0.6.0-win32-x64');
+    mk(tmp, 'marqochocolate.claude-review-0.5.0');
+    expect(otherVersionPresent(ours)).toBe(true);
+  });
+  it('false when the extensions folder cannot be read', () => {
+    expect(otherVersionPresent(path.join(tmp, 'nope', 'marqochocolate.claude-review-0.6.0'))).toBe(false);
   });
 });

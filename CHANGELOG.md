@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.6.0
+
+- Removed: the **✨ Commit message** button in the Review tab. The ✨ button in the Source Control title bar stays.
+- Two Claude sessions in one folder: a new prompt in one session no longer keeps the other session's pending changes.
+  Changes saved by 0.5.0 or older (no session id) follow the old rule. A new chat and `/clear` also start a new
+  session, so an older chat's changes stay in the Review tab until you click Keep or Undo.
+- After Esc, or a prompt sent while Claude is still working, that turn's changes stay pending until the first prompt
+  after a turn that ends normally. This also holds after several interruptions in a row.
+- **Disable for this Workspace** now also deletes the folder's Undo data. With changes pending it asks first (Delete,
+  Keep data or Cancel); with nothing pending it deletes the data without asking.
+- Storage that has not been used for `claudeReview.storage.pruneDays` days (default 30), and has no pending changes,
+  a running turn or an open window, is pruned when the extension starts, at most once a day. `0` turns it off.
+- New: **Claude Review: Clean Up Storage** lists the stored folders (size, last use, pending changes) and deletes or
+  compacts the ones you pick. See "Storage" in the README.
+- New: **Claude Review: Remove Hooks From All Folders** removes the hook entries from every enabled folder and keeps
+  the Undo data.
+- Uninstalling the extension removes this editor's hook entries. Cursor: not confirmed yet.
+- The hook no longer shows errors when the extension folder has been deleted.
+- On a file system without reliable creation times, new files made by shell commands are not shown as added, and a
+  notice says so.
+- Undo no longer asks you to try again when VS Code has only reloaded the file.
+- After an update, the extension re-points the hook entries of known projects that are not open, a few seconds after
+  the editor starts. Until then those projects are not recorded.
+- The uninstall step leaves the hooks alone when another version folder of the extension sits next to the installed
+  one (an update or downgrade).
+- Compact Storage locks one repo at a time and stops when Claude starts; a call that cannot get the lock leaves a
+  notice instead of missing shell changes silently.
+- **Remove Hooks From All Folders** skips folders where Claude is running. Disable checks again after its questions: a folder where Claude started meanwhile keeps its hooks and data, and a message says so.
+- Clean Up Storage confirms pending changes and open windows separately.
+- Commit message: a clear error when `claudePath` does not point to a runnable CLI, and quoted
+  entries in `PATH` are understood.
+
 ## 0.5.0
 
 - New: **Generate Commit Message with Claude.** The ✨ button in the Source Control title bar, and the **✨ Commit message** button in the Review tab header, write a commit message and fill the commit box. The extension never commits. It uses your Claude Code login through the `claude` CLI (Haiku by default), and follows Conventional Commits when the repository's recent subjects use it. See "Commit messages" in the README.

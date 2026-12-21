@@ -43,6 +43,12 @@ export function renameRetry(from: string, to: string): void {
   }
 }
 
+/** True when the newest notice has this kind and message and is under `withinMs` old: a repeat is not worth another entry. */
+export function isRecentDuplicate(storageDir: string, kind: NoticeKind, message: string, now: number = Date.now(), withinMs = 60_000): boolean {
+  const last = readNotices(storageDir).at(-1);
+  return !!last && last.kind === kind && last.message === message && now - last.at >= 0 && now - last.at < withinMs;
+}
+
 /** Hook side: append a notice (newest last, newest NOTICES_CAP kept) through a temp file and rename. Throws on I/O errors (callers log). */
 export function appendNotice(storageDir: string, notice: { kind: NoticeKind; folder: string; message: string }, at: number = Date.now()): void {
   const next = [...readNotices(storageDir), { at, kind: notice.kind, folder: notice.folder, message: notice.message }];

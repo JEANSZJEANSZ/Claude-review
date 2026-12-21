@@ -71,7 +71,8 @@ settings, other diff editors (for example git diffs) also render inline while a 
 
 3. Reload the window if prompted.
 
-Requires `node` on PATH: the hooks run as `node …/dist/hook.js`.
+Requires `node` on PATH: the hooks run as `node -e "…" -- "…/dist/hook.js" --claude-review <Event>`, where
+`…/dist/hook.js` is in the installed extension's folder.
 
 ### Updates
 
@@ -99,8 +100,9 @@ Review is off until you enable it for a workspace:
 If an open editor blocks the write, Enable says "Close any editor showing .claude/settings.local.json and run Enable
 again". Do that and run Enable again.
 
-Use **Claude Review: Disable for this Workspace** to remove only the extension's hook entries. If Enable created
-the file and nothing else was added to it since, Disable removes the file again. Hooks are written
+Use **Claude Review: Disable for this Workspace** to remove the extension's hook entries. If Enable created
+the file and nothing else was added to it since, Disable removes the file again. Disable also deletes the folder's
+stored Undo data, asking first when changes are pending (see "Storage"). Hooks are written
 to `.claude/settings.local.json`, which is normally git-ignored, not to the shared `settings.json`.
 
 ### Multiple folders
@@ -117,9 +119,9 @@ Claude Review can write a commit message for your changes and fill the commit bo
 review the text and commit it yourself.
 
 - **Source Control:** the ✨ button in the Source Control title bar writes the message for that repository.
-- **Review tab:** the **✨ Commit message** button in the tab header writes the message for the repository with
-  the most pending files. If only one repository is open, that one is used. If the extension cannot tell which
-  one you mean, it asks you to pick.
+- **Command Palette:** `Generate Commit Message with Claude` writes the message for the repository with the most
+  pending files. If only one repository is open, that one is used. If the extension cannot tell which one you
+  mean, it asks you to pick.
 
 The message comes from your own Claude Code login. The extension runs the `claude` CLI headless with the model
 in `claudeReview.commitMessage.model` (Haiku by default). Tools, MCP servers and hooks are turned off for this
@@ -194,8 +196,8 @@ it to the original, or if it was copied into an untracked file under another nam
 | `claudeReview.nextHunk` | `alt+f5` | `claudeReview.fileHasHunks && !claudeReview.running` |
 | `claudeReview.prevHunk` | `shift+alt+f5` | `claudeReview.fileHasHunks && !claudeReview.running` |
 
-Other commands (in the Command Palette): Accept All, Reject All, Open Review Tab, Show Changes, and Unlock
-Stale Review. Rebind keys in
+Other commands (in the Command Palette): Accept All, Reject All, Open Review Tab, Show Changes, Unlock
+Stale Review, Clean Up Storage and Remove Hooks From All Folders (see "Storage"). Rebind keys in
 **Keyboard Shortcuts** as usual.
 
 ## How it works
@@ -211,47 +213,25 @@ Stale Review. Rebind keys in
 - A file is pending while its baseline and current content differ. When everything is resolved, the baseline is
   deleted.
 - **Pending changes are kept automatically when you send the next prompt**, like Cursor's review. On
-  `UserPromptSubmit` the hook keeps every change still pending in the session's folder (it deletes their baselines
-  exactly as Keep does; your files on disk are not touched), so the Review tab normally shows only the latest
-  prompt's changes. In the session's folder this includes changes another, already finished session made there.
+  `UserPromptSubmit` the hook keeps the changes this session made in the session's folder, and older changes that
+  carry no session id (it deletes their baselines exactly as Keep does; your files on disk are not touched), so the
+  Review tab normally shows only the latest prompt's changes. Another Claude session's pending changes in the same
+  folder stay until that session's own next prompt, or until you review them if that session has ended.
+  A new chat and `/clear` each start a new session, so an older chat's changes wait for your Keep or Undo.
   Changes the previous turn made in other open folders (routed edits, shell changes in sibling folders) are kept
   too; other pending changes in those folders, and folders another Claude session is using right now, are left
   alone. This always happens; there is no setting to turn it off. Review (or Undo) what you want before sending the
   next prompt. `hook.log` records `auto-kept N pending file(s) from the previous prompt`.
 - **After Esc.** Claude Code does not report the end of an interrupted turn, so the review stays locked (see
   "Stale review and Unlock"). The interrupted turn's changes are not auto-kept by the next prompt: they stay
-  pending and show together with that prompt's changes, so you can still Undo them. This holds in other open
-  folders the interrupted turn changed too; they are kept by the first prompt after a turn that ends normally.
-  The same applies while another Claude session is mid-turn in the same folder: its changes are left pending.
+  pending and show together with that prompt's changes, so you can still Undo them. Pressing Esc again, or sending
+  a prompt while Claude is still working, does not free them: everything since the last normal end stays pending
+  until the first prompt after a turn that ends normally. This holds in other open folders the interrupted turn
+  changed too; they are kept by the first prompt after a turn that ends normally.
+  The same applies while another Claude session is mid-turn in the same folder: its changes are left pending. If
+  that session then ends a turn normally, the protection for this session's earlier changes ends too (each folder
+  keeps one marker). Running **Unlock Stale Review** also ends it: the next prompt keeps them.
   Changes are also left pending when a folder's lock stays busy or the hook runs out of time (both logged).
-
-### Where data is stored
-
-Everything lives outside your project, under `~/.claude-review/` (on Windows, `%USERPROFILE%\.claude-review\`).
-Each workspace has its own folder, named by a 16-character hash of the project directory:
-
-```
-~/.claude-review/<project-hash>/
-  baselines/<file-hash>.json   one per pending file: original content and encoding
-  state.json                   { running, updatedAt, turnStartedAt, ... }; prevTurn: the other folders the last
-                               turn changed, and when, so the next prompt can auto-keep those changes;
-                               carry: the same for a turn interrupted with Esc, moved into prevTurn at the next Stop
-  config.json                  { trackBash, snapshotBudgetSeconds }, written by the extension
-  shadow.git/                  private snapshot repo for shell tracking
-  shadow-nested/               one snapshot repo per git repo inside the folder
-  notices.json                 warnings about shell changes that may have been missed
-  user-saves.json              files you saved in the editor during a shell call
-  hook.log                     hook errors, if any
-```
-
-Baselines hold the "before" content of every pending file. This includes small gitignored files changed by a
-shell command, such as `.env` (see below). They stay on your machine and are deleted when the file is resolved.
-The private snapshot repos (`shadow.git/`, `shadow-nested/`) also keep copies of the small gitignored files they
-snapshot, including the current `.env`, after the review is resolved. They are local only: nothing is sent over the
-network. Delete `~/.claude-review/<project-hash>/` to remove them.
-
-Set the `CLAUDE_REVIEW_HOME` environment variable to use a different base folder. Nothing is written into your
-repository, and no git commits or `.gitignore` changes are made.
 
 ### Shell (Bash / PowerShell) tracking
 
@@ -303,12 +283,20 @@ Undo restores it. Turns that never run a shell pay nothing.
   until the turn ends, and every non-editor change made since it started is counted as Claude's, including your
   own terminal commands.
 - A Claude session started in a folder that is not a workspace folder, and is not inside one, gets no hooks.
+- With two Claude sessions running shell calls in the same folder at the same time, a shell change can be tagged with
+  the other session's id, so the wrong session's next prompt may keep it.
+- **After an extension update**, the hook entries of projects that are not open in the editor still point into the
+  old extension folder until the editor starts again and refreshes them (a few seconds after start). Until then, Claude
+  sessions in those projects are not recorded. The hook does nothing and shows no error.
+- Compact Storage takes a folder's lock for one repo at a time. If you start Claude during a Compact, shell changes
+  of calls made at that moment may not be recorded, and a notice says so.
 - Ignored directories (`node_modules`, `dist`, ...) and ignored files over 1 MB are not captured. Beyond 2,000
   small ignored files per snapshot, the rest are not captured until a later snapshot picks them up.
 - With `claudeReview.trackBash` off, only Write, Edit, MultiEdit and NotebookEdit are captured.
 - Added files from shell calls are found by file creation (birth) time. Where the file system does not report it
   (some Linux file systems, network drives and containers), new files made by shell commands may not show as
-  added; changes to existing files still show. Files Write and Edit create are not affected.
+  added, and a warning says: "New files created by shell commands can't be shown as added on this filesystem."
+  Changes to existing files still show. Files Write and Edit create are not affected.
 - Tools that give new files old timestamps also make them not show as added: on macOS, `tar x`, `unzip`, `cp -p`,
   `rsync -a` and npm's package extraction (setting an old modified time pulls the creation time back); on Windows,
   `robocopy /COPY:T`.
@@ -321,11 +309,87 @@ the flag can stay set and block Accept and Reject. After 30 minutes without acti
 **Claude Review: Unlock Stale Review** from the Command Palette (it is only offered while the review is stale).
 Unlock clears the running flag only; it does not change any file.
 
+## Storage
+
+Claude Review keeps its data outside your project, under `~/.claude-review/` (on Windows, `%USERPROFILE%\.claude-review\`),
+or under the folder named in `CLAUDE_REVIEW_HOME` if that is set. Nothing is written into your repository, and no git
+commits or `.gitignore` changes are made.
+
+What is there:
+
+```
+~/.claude-review/
+  enabled-projects.json        the folders Enable has turned on
+  created-settings.json        the settings files Enable created (so Disable and uninstall know which to delete)
+  fs-probe.json                per device: whether file creation times are reliable (see Limitations)
+  <project-hash>/              one per workspace folder: a 16-character hash of its path
+    baselines/<file-hash>.json one per pending file: original content and encoding
+    state.json                 { running, updatedAt, turnStartedAt, unfinishedSince, ... }; prevTurn: the other folders the
+                               last turn changed, and when; carry: the same for a turn interrupted with Esc;
+                               unfinishedSince: start of the oldest turn since the last normal Stop (auto-keep keeps
+                               nothing captured after it)
+    config.json                { trackBash, snapshotBudgetSeconds }, written by the extension
+    project.json               the workspace folder's path
+    root.json                  the windows that have this folder open (edits made from other folders are routed here)
+    last-used.json             time of the last prompt or tool call (written at most once an hour), used by auto-prune
+    shadow.git/                private snapshot repo for shell tracking
+    shadow-nested/             one snapshot repo per git repo inside the folder
+    notices.json               warnings about shell changes that may have been missed
+    user-saves.json            files you saved in the editor during a shell call
+    hook.log                   hook errors, if any
+```
+
+Baselines hold the "before" content of every pending file. This includes small gitignored files changed by a shell
+command, such as `.env` (see Shell tracking). They stay on your machine and are deleted when the file is resolved. The
+snapshot repos (`shadow.git/`, `shadow-nested/`) also keep copies of those small gitignored files, including the current
+`.env`, after the review is resolved. Nothing here is sent over the network.
+
+### Deleting it
+
+Three things delete a folder's stored data:
+
+- **Disable for this Workspace** deletes the data of each folder it disables. If changes are pending, it asks first:
+  **Delete** removes the hooks and the data, **Keep data** removes only the hooks, and **Cancel** changes nothing. If
+  nothing is pending, it deletes the data without asking. Disable does not check whether another VS Code window has
+  the folder open.
+- **Claude Review: Clean Up Storage** lists every stored folder with its size, when it was last used, its pending
+  count, and `missing` when its workspace folder no longer exists. Pick folders, then **Delete**, or **Compact**.
+  Compact runs `git gc` on the snapshot repos to make them smaller and deletes nothing. A folder with pending changes,
+  or open in a window, asks once more before it is deleted.
+- **Auto-prune** deletes folders that have not been used for `claudeReview.storage.pruneDays` days. It runs when the
+  extension starts, at most once a day, and skips folders with pending changes, a running turn or an open window.
+
+You can also delete a folder under `~/.claude-review/` by hand. Nothing checks anything in that case.
+
+Setting: **`claudeReview.storage.pruneDays`** (a number, default `30`, minimum `0`). `0` turns auto-prune off, including
+the cleanup of leftover `.deleting-*` folders from earlier deletes. Clean Up Storage and Disable are not affected.
+
+### What protects your data
+
+- **While Claude runs in the folder.** Disable refuses the whole folder ("Claude is running in this folder; try again
+  when it stops."), Clean Up Storage skips it, and auto-prune skips it. Each delete checks again under the folder's
+  lock, just before it removes anything. If Claude starts in a folder while Disable's question is open, Disable
+  leaves that folder alone (its hooks and its data stay, and a message says Claude is running); other folders in the
+  same run are still disabled. A turn that crashed leaves the folder marked as running until you run
+  **Unlock Stale Review**, and until then it is not deleted.
+- **Pending changes, by auto-prune.** Auto-prune never deletes them. Clean Up Storage and Disable can delete them,
+  but only after you confirm the prompt that gives the count.
+- **Remove Hooks From All Folders and uninstalling** never delete stored data. Remove Hooks From All Folders
+  skips folders where Claude is running (it checks again after you confirm), and names them in its summary.
+
 ## Limitations
 
 - **JSONC settings files are refused.** If `.claude/settings.local.json` contains comments or trailing commas,
   Enable stops with an error and does not modify the file. Fix the file to plain JSON, then run Enable again.
-- **Requires `node` on `PATH`.** The hooks run as `node …/dist/hook.js`.
+- **Requires `node` on `PATH`.** The hooks run as `node -e "…" -- "…/dist/hook.js" --claude-review <Event>`. If the
+  extension folder is gone (for example, the extension was deleted by hand), the hook does nothing and shows no error.
+- **Creation-time probe file.** The first time a folder needs it on a device, shell tracking creates and deletes a
+  short file named `.claude-review-probe-<pid>-<random>` in the workspace folder, to test whether file creation times
+  are reliable. The result is kept in `fs-probe.json` under the storage root, so this happens once per device (some
+  network shares are probed each time). If the hook is killed at that moment, the file can stay behind. It is never
+  tracked or shown as a change. The notice about new files is under "Known limits" above.
+- **Extension folder path with `$` or a backtick.** Not supported in Git Bash or PowerShell: an extension folder whose
+  path contains `$` or a backtick (`` ` ``) does not work there.
 - **Binary and non-UTF-8 files** get file-level Accept / Reject only, with no hunks. Binary files (images,
   databases, archives) are still tracked and can be undone. They are listed in a collapsed "Binary files (N)"
   section at the bottom of each folder, in the Review tab and the `Changes` tree, with Keep All Binaries and Undo
@@ -342,10 +406,19 @@ Unlock clears the running flag only; it does not change any file.
 ## Uninstall
 
 1. Close any open review tabs, so the two `diffEditor` settings are restored (see Limitations).
-2. Run **Claude Review: Disable for this Workspace** in each workspace where you enabled it. This removes the
-   hook entries from `.claude/settings.local.json`. Do this first, while the extension is still installed.
+2. Optional: run **Claude Review: Disable for this Workspace** in each workspace where you enabled it. This removes
+   the hook entries from `.claude/settings.local.json` and asks what to do with the Undo data (see "Storage"). Do this
+   while the extension is still installed.
 3. Uninstall the extension from the Extensions view (or `code --uninstall-extension MarqoChocolate.claude-review`).
-4. Optionally delete `~/.claude-review/`.
+   Uninstalling also removes this editor's hook entries from the folders you enabled. It deletes
+   `.claude/settings.local.json` only when Enable created it and nothing else is left in it, and the `.claude` folder
+   too if Enable created that and it is then empty. It does not delete stored Undo data. In Cursor, this removal has
+   not been confirmed yet: if hook entries stay there, run **Claude Review: Remove Hooks From All Folders** before
+   uninstalling. That command removes the hook entries of every editor, and keeps the Undo data.
+   If an older version folder of the extension is still next to the installed one in the editor's extensions folder
+   (as during an update or downgrade), the uninstall step leaves the hook entries alone. Run **Remove Hooks From All
+   Folders** first if you want them gone.
+4. Optionally delete `~/.claude-review/` (see "Storage").
 
 ## Development
 

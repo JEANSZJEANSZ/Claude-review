@@ -4,6 +4,7 @@ import os from 'node:os';
 import path, { join } from 'node:path';
 import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest';
 import { runHook, touchLastUsed } from '../../src/hook/hook';
+import { readNotices } from '../../src/hook/notices';
 import { snapshotAll } from '../../src/hook/shadow';
 import { readState, writeState } from '../../src/hook/state';
 import { baselinePath, storageDirFor } from '../../src/shared/paths';
@@ -402,6 +403,23 @@ describe('session id on baselines', () => {
     await runHook(post, JSON.stringify(call), e);
     expect(readBaseline(proj, 'sh.txt').sessionId).toBe('s-7');
   }, 60_000);
+  test('Pre that gives up on a busy snapshot lock leaves a user-visible notice', async () => {
+    const e = { ...env, CLAUDE_PROJECT_DIR: proj };
+    const sd = storageDirFor(proj, env);
+    write(proj, 'busy.txt', 'before\n');
+    await runHook(ups, JSON.stringify({ session_id: 's-9' }), e);
+    const lock = join(sd, 'snapshot.lock');
+    writeFileSync(lock, String(process.pid)); // a live holder (this process) that never lets go
+    try {
+      const call = { session_id: 's-9', cwd: proj, tool_name: 'Bash', tool_use_id: 'T9', tool_input: { command: 'x' } };
+      await runHook(pre, JSON.stringify(call), e);
+      await runHook(pre, JSON.stringify({ ...call, tool_use_id: 'T9b' }), e); // a second call: no second entry
+    } finally {
+      rmSync(lock, { force: true });
+    }
+    const busy = readNotices(sd).filter((n) => n.kind === 'fill-incomplete' && /busy/i.test(n.message));
+    expect(busy).toHaveLength(1);
+  }, 90_000);
   test('legacy fill at Stop (turn snapshot, no calls): baseline carries session_id', async () => {
     const e = { ...env, CLAUDE_PROJECT_DIR: proj };
     const sd = storageDirFor(proj, env);
@@ -449,6 +467,24 @@ describe('last-used.json', () => {
     await touchLastUsed(sd, t0 + 3_600_001);
     expect(readAt()).toBe(t0 + 3_600_001);
   });
+  test('last-used: boundary is exact (3_599_999 ms keeps the file, 3_600_000 ms updates it)', async () => {
+    const sd = storageDirFor(proj, env);
+    const t0 = 1_800_000_000_000;
+    await touchLastUsed(sd, t0);
+    await touchLastUsed(sd, t0 + 3_599_999);
+    expect(readAt()).toBe(t0);
+    await touchLastUsed(sd, t0 + 3_600_000);
+    expect(readAt()).toBe(t0 + 3_600_000);
+  });
+  test('last-used: an `at` in the future (clock moved back) is rewritten once, then stays fresh', async () => {
+    const sd = storageDirFor(proj, env);
+    const t0 = 1_800_000_000_000;
+    await touchLastUsed(sd, t0 + 10_000_000);
+    await touchLastUsed(sd, t0);
+    expect(readAt()).toBe(t0);
+    await touchLastUsed(sd, t0 + 1000);
+    expect(readAt()).toBe(t0);
+  });
   test('last-used: a corrupt file is overwritten', async () => {
     mkdirSync(storageDirFor(proj, env), { recursive: true });
     writeFileSync(lastUsedFile(), 'not json');
@@ -462,5 +498,6 @@ describe('last-used.json', () => {
     write(proj, 'ro.txt', 'v0\n');
     await expect(runHook(pre, JSON.stringify({ tool_name: 'Edit', tool_input: { file_path: join(proj, 'ro.txt') } }), e)).resolves.toBeUndefined();
     expect(readBaseline(proj, 'ro.txt').content).toBe('v0\n');
+    expect(readFileSync(join(storageDirFor(proj, env), 'hook.log'), 'utf8')).toContain('last-used write failed');
   }, 60_000);
 });

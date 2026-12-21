@@ -1349,7 +1349,8 @@ export async function withSnapshotLock<T>(storageDir: string, fn: () => Promise<
     return await fn();
   } finally {
     // Only our own token is removed. A transient read error (antivirus on Windows) is retried; a lock we cannot read
-    // is left to go stale rather than risk removing someone else's.
+    // is left to go stale rather than risk removing someone else's. That blocks hooks for this folder until the lock
+    // is stale (a dead pid at once; a live extension-host pid up to LOCK_STALE_MS) and nothing is logged here.
     for (let i = 0; i < 5; i++) {
       try {
         if ((await fsp.readFile(lock, 'utf8')) === token) await fsp.rm(lock, { force: true });

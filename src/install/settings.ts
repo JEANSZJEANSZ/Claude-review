@@ -15,8 +15,21 @@ export class SettingsParseError extends Error {
 
 type Json = Record<string, any>;
 
+/**
+ * Runs the hook file named by argv[1] when it exists and does nothing otherwise, so a deleted extension folder
+ * leaves no hook error behind. No double quote, backslash, dollar sign, exclamation mark or backtick: it sits inside
+ * double quotes in Git Bash, PowerShell and cmd. The hook path is a separate argument, so it needs no escaping here.
+ */
+export const LOADER = "var f=process.argv[1];require('fs').existsSync(f)&&(process.env.CLAUDE_REVIEW_LOADER='1',require(f))";
+
 export function hookCommand(hookJsPath: string, event: HookEvent): string {
-  return `node "${hookJsPath.replaceAll('\\', '/')}" ${MARKER} ${event}`;
+  return `node -e "${LOADER}" -- "${hookJsPath.replaceAll('\\', '/')}" ${MARKER} ${event}`;
+}
+
+/** True when we have hook entries and every one of them goes through the loader (an install from before 0.6.0 does not). */
+export function hasTolerantCommand(settings: object): boolean {
+  const all = allCommands(settings);
+  return all.length > 0 && all.every((c) => c.startsWith('node -e '));
 }
 
 const MARKER_RE = /(^|\s)--claude-review(\s|$)/;
@@ -93,6 +106,11 @@ export function allCommands(settings: object): string[] {
     }
   }
   return res;
+}
+
+/** True when every entry of ours points into `want` (already normalised with `norm`), has the current matcher and goes through the loader. Else the activation refresh rewrites it, once. */
+export function hooksUpToDate(settings: object, want: string, norm: (p: string) => string): boolean {
+  return allCommands(settings).every((c) => norm(c).includes(want)) && hasCurrentMatcher(settings) && hasTolerantCommand(settings);
 }
 
 export function isEnabled(settings: object): boolean {

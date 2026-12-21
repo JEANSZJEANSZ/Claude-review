@@ -3,10 +3,12 @@ import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { storageDirFor } from '../shared/paths';
 import { MSG_RUNNING, deleteStorage } from '../store/storageAdmin';
-import { allCommands, writeErrorHint, hasCurrentMatcher, isEnabled, mergeHooks, parseSettings, SettingsParseError } from './settings';
+import { refreshKnownProjects } from './refreshKnown';
+import { allCommands, writeErrorHint, hooksUpToDate, isEnabled, mergeHooks, parseSettings, SettingsParseError } from './settings';
 import {
   normPath as norm,
   type CreatedEntry,
+  createdRegistryReadable,
   importCreated,
   readCreated,
   updateCreated,
@@ -113,6 +115,8 @@ interface Plan {
 export interface InstallerHooks {
   beforeDisable?(folders: readonly vscode.WorkspaceFolder[]): Promise<{ proceed: vscode.WorkspaceFolder[]; deleteFor: vscode.WorkspaceFolder[] }>;
   afterDisable?(deleted: vscode.WorkspaceFolder[]): Promise<void>;
+  /** After the questions: why this folder must be left alone now (a turn started meanwhile), or undefined. */
+  recheckDisable?(folder: vscode.WorkspaceFolder): Promise<string | undefined>;
 }
 
 export function registerInstaller(ctx: vscode.ExtensionContext, out: vscode.OutputChannel, hooks: InstallerHooks = {}): void {
@@ -134,7 +138,8 @@ export function registerInstaller(ctx: vscode.ExtensionContext, out: vscode.Outp
    * a stale entry could let uninstall delete a file the user has since written.
    */
   const mirrorCreated = (key: string, entry: CreatedEntry | undefined): void => {
-    if (entry === undefined && !(key in readCreated())) return; // nothing recorded, nothing to remove or warn about
+    // Nothing recorded, nothing to remove or warn about. An unreadable registry reads as {}, so it proves nothing: go on.
+    if (entry === undefined && createdRegistryReadable() && !(key in readCreated())) return;
     for (let attempt = 1; ; attempt++) {
       try {
         updateCreated(key, entry);
@@ -153,8 +158,13 @@ export function registerInstaller(ctx: vscode.ExtensionContext, out: vscode.Outp
   };
   // One-time import (per editor install): entries recorded before 0.6.0 that the file registry lacks.
   if (!ctx.globalState.get<boolean>(IMPORTED_KEY, false)) {
-    if (importCreated(created(), false)) void ctx.globalState.update(IMPORTED_KEY, true);
-    else out.appendLine('created-settings import failed; will retry next activation');
+    let importError = '';
+    if (importCreated(created(), false, undefined, (e) => (importError = `: ${errText(e)}`))) {
+      // registerInstaller is synchronous, so the flag write cannot be awaited here; observe its failure instead.
+      Promise.resolve(ctx.globalState.update(IMPORTED_KEY, true)).catch((e) =>
+        out.appendLine(`created-settings import flag not saved (import runs again next activation): ${errText(e)}`),
+      );
+    } else out.appendLine(`created-settings import failed${importError}; will retry next activation`);
   }
 
   /** Preview, confirm once, then write each folder independently; failures are reported by folder name. */
@@ -257,9 +267,18 @@ export function registerInstaller(ctx: vscode.ExtensionContext, out: vscode.Outp
       const done: vscode.WorkspaceFolder[] = [];
       const deleted: vscode.WorkspaceFolder[] = [];
       const failures: string[] = [];
+      const refused: string[] = [];
       let last: 'disabled' | 'nofile' | 'off' = 'off';
       for (const folder of folders) {
         try {
+          // The questions can take long: a turn that started meanwhile keeps its hooks (its Stop hook must still run).
+          if (hooks.recheckDisable && folderEnabled(folder)) {
+            const why = await hooks.recheckDisable(folder);
+            if (why) {
+              refused.push(`${folder.name} (${why})`);
+              continue;
+            }
+          }
           last = await disableOne(folder);
           if (last === 'disabled') done.push(folder);
           if (deleteFor.includes(folder)) {
@@ -283,8 +302,12 @@ export function registerInstaller(ctx: vscode.ExtensionContext, out: vscode.Outp
           out.appendLine(`after-disable failed: ${errText(e)}`);
         }
       }
+      if (refused.length > 0) {
+        for (const r of refused) out.appendLine(`not disabled: ${r}`);
+        void vscode.window.showWarningMessage(`Claude Review: not disabled in ${refused.join('; ')}. Try again when Claude has finished.`);
+      }
       if (done.length > 0) void vscode.window.showInformationMessage(`Claude Review disabled in ${names(done)}.`);
-      else if (failures.length === 0) {
+      else if (failures.length === 0 && refused.length === 0) {
         void vscode.window.showInformationMessage(
           last === 'nofile'
             ? 'Claude Review: no settings file here; nothing to disable.'
@@ -342,6 +365,20 @@ export function registerInstaller(ctx: vscode.ExtensionContext, out: vscode.Outp
 
   void refreshStalePaths(ctx.extensionPath, hookJs, out);
   void offerMissing();
+  // Known projects that are not open here: after an update their hook entries point into the deleted old extension
+  // folder. Runs a little after activation, within a time budget, and never delays or breaks activation.
+  const refreshOthers = setTimeout(() => {
+    const open = new Set((vscode.workspace.workspaceFolders ?? []).map((f) => norm(f.uri.fsPath)));
+    refreshKnownProjects({
+      extensionDir: ctx.extensionPath,
+      hookJs,
+      skip: (dir) => open.has(norm(dir)),
+      deadlineMs: 15000,
+      perProjectMs: 3000,
+      log: (m) => out.appendLine(m),
+    }).catch((e) => out.appendLine(`refresh of other projects failed: ${errText(e)}`));
+  }, 3000);
+  ctx.subscriptions.push({ dispose: () => clearTimeout(refreshOthers) });
 }
 
 function reportError(e: unknown, out: vscode.OutputChannel): void {
@@ -368,9 +405,9 @@ async function refreshStalePaths(
         if (text === undefined) continue;
         const settings = parseSettings(text);
         if (!isEnabled(settings)) continue;
-        if (allCommands(settings).every((c) => norm(c).includes(want)) && hasCurrentMatcher(settings)) continue;
+        if (hooksUpToDate(settings, want, norm)) continue;
         await writeSettings(file, mergeHooks(settings, hookJs));
-        out.appendLine(`refreshed stale hook path/matcher in ${file}`);
+        out.appendLine(`refreshed stale hook path/matcher/command in ${file}`);
       } catch (e) {
         out.appendLine(`refresh failed for ${folder.uri.fsPath}: ${e instanceof Error ? e.message : String(e)}`);
       }

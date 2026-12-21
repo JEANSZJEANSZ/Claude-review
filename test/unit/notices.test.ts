@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 import { snapshotBudgetMs } from '../../src/hook/hook';
 import { readState, updateState, writeState } from '../../src/hook/state';
-import { NOTICES_CAP, appendNotice, readNotices } from '../../src/hook/notices';
+import { NOTICES_CAP, appendNotice, isRecentDuplicate, readNotices } from '../../src/hook/notices';
 import type { Notice } from '../../src/shared/types';
 import { nextTurn, noticesToShow, warningText } from '../../src/ui/noticesModel';
 
@@ -115,5 +115,22 @@ describe('birthtime-unreliable notice', () => {
   test('a stored notice of that kind is accepted by readNotices', () => {
     appendNotice(dir, { kind: 'birthtime-unreliable', folder: '/p', message: "New files created by shell commands can't be shown as added on this filesystem." }, 5);
     expect(readNotices(dir)).toEqual([{ at: 5, kind: 'birthtime-unreliable', folder: '/p', message: "New files created by shell commands can't be shown as added on this filesystem." }]);
+  });
+});
+
+describe('isRecentDuplicate', () => {
+  const add = (message: string, at: number, kind: 'fill-incomplete' | 'git-missing' = 'fill-incomplete') => appendNotice(dir, { kind, folder: 'f', message }, at);
+  test('true for the newest notice with the same kind and message under a minute old', () => {
+    add('busy', 1_000_000);
+    expect(isRecentDuplicate(dir, 'fill-incomplete', 'busy', 1_000_000 + 59_999)).toBe(true);
+  });
+  test('false at a minute, for another message or kind, when the match is not the newest, or with no notices', () => {
+    expect(isRecentDuplicate(dir, 'fill-incomplete', 'busy', 5)).toBe(false);
+    add('busy', 1_000_000);
+    expect(isRecentDuplicate(dir, 'fill-incomplete', 'busy', 1_000_000 + 60_000)).toBe(false);
+    expect(isRecentDuplicate(dir, 'fill-incomplete', 'other', 1_000_001)).toBe(false);
+    expect(isRecentDuplicate(dir, 'git-missing', 'busy', 1_000_001)).toBe(false);
+    add('other', 1_000_002);
+    expect(isRecentDuplicate(dir, 'fill-incomplete', 'busy', 1_000_003)).toBe(false);
   });
 });

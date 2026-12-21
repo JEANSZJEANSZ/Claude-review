@@ -25,8 +25,6 @@ export interface OverviewModel {
   binaryCount: number;
   /** Binary files the `showBinaryFiles` setting keeps out of the page. */
   hiddenBinaryCount: number;
-  /** Show the header's `✨ Commit message` button (the git API has at least one repository). */
-  commitButton: boolean;
   groups: { folderKey: string; folderName: string; rows: OverviewRow[]; binaries: OverviewRow[] }[];
 }
 
@@ -44,7 +42,6 @@ export function buildOverviewModel(
   running: boolean,
   files: { folderKey: string; folderName: string; file: PendingFile; baseText?: string }[],
   showBinary = true,
-  commitButton = false,
 ): OverviewModel {
   const byFolder = new Map<string, OverviewModel['groups'][number]>();
   let changeCount = 0;
@@ -84,7 +81,7 @@ export function buildOverviewModel(
     g.rows.sort(byPath);
     g.binaries.sort(byPath);
   }
-  return { running, fileCount, changeCount, binaryCount, hiddenBinaryCount, commitButton, groups };
+  return { running, fileCount, changeCount, binaryCount, hiddenBinaryCount, groups };
 }
 
 const esc = (s: string): string =>
@@ -243,7 +240,7 @@ function currentIndex() {
 }
 function send(el) {
   const d = el.dataset;
-  if (d.action !== 'open' && d.action !== 'generateCommitMessage' && !el.closest('.binaries')) after = keysAfter(el);
+  if (d.action !== 'open' && !el.closest('.binaries')) after = keysAfter(el);
   vscode.postMessage({ type: d.action, folderKey: d.folder, relPath: d.path, hunkId: d.hunk });
 }
 function act(type) {
@@ -412,11 +409,7 @@ export function renderOverviewParts(
     model.fileCount > 0 || model.hiddenBinaryCount > 0
       ? `<button class="ghost" data-action="rejectAll"${dis}>Undo All</button><button class="pill keep" data-action="acceptAll"${dis}>Keep All</button>`
       : '';
-  // Not a review action: stays enabled while Claude edits.
-  const commit = model.commitButton
-    ? '<button class="ghost" data-action="generateCommitMessage" title="Generate Commit Message with Claude">✨ Commit message</button>'
-    : '';
-  const top = `<h1>${esc(title)}</h1>${commit}${actions}`;
+  const top = `<h1>${esc(title)}</h1>${actions}`;
   const showFolders = model.groups.length > 1;
   const files =
     model.fileCount === 0

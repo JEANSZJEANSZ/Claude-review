@@ -11,6 +11,7 @@ async function persist(storageDir: string, input: Partial<ReviewState> & { runni
   const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
   const state: ReviewState = { running: input.running, updatedAt: new Date().toISOString() };
   if (input.turnStartedAt) state.turnStartedAt = input.turnStartedAt;
+  if (input.running && typeof input.unfinishedSince === 'number' && input.unfinishedSince >= 0) state.unfinishedSince = input.unfinishedSince; // only while running: any unlock drops it
   if (input.snapshot) state.snapshot = input.snapshot;
   if (input.nestedSnapshots && Object.keys(input.nestedSnapshots).length > 0) state.nestedSnapshots = input.nestedSnapshots;
   if (input.nestedRepos) state.nestedRepos = input.nestedRepos; // an explicit empty list means "scanned, none"; undefined means a 0.3.1 state
@@ -66,6 +67,7 @@ export async function readState(storageDir: string): Promise<ReviewState> {
         updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : '',
       };
       if (typeof parsed.turnStartedAt === 'number' && Number.isFinite(parsed.turnStartedAt) && parsed.turnStartedAt > 0) state.turnStartedAt = parsed.turnStartedAt;
+      if (typeof parsed.unfinishedSince === 'number' && Number.isFinite(parsed.unfinishedSince) && parsed.unfinishedSince >= 0) state.unfinishedSince = parsed.unfinishedSince;
       if (typeof parsed.snapshot === 'string' && parsed.snapshot) state.snapshot = parsed.snapshot;
       if (typeof parsed.lockedBy === 'string' && parsed.lockedBy) state.lockedBy = parsed.lockedBy;
       if (parsed.nestedSnapshots && typeof parsed.nestedSnapshots === 'object' && !Array.isArray(parsed.nestedSnapshots)) {

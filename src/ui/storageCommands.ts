@@ -192,7 +192,10 @@ export async function runCleanUp(set: StoreSet, out: vscode.OutputChannel, onDel
         continue;
       }
       repos += r.repos;
-      skipped += r.skipped;
+      if (r.stopped) {
+        // A turn started during the run: the rest of this folder was not touched.
+        refused.push(r.stopped === 'locked' ? `${nameOf(e)}: stopped, the folder is in use; ${r.skipped} repo${r.skipped === 1 ? '' : 's'} not compacted.` : `${refusalText(e, r.stopped)} Stopped; ${r.skipped} repo${r.skipped === 1 ? '' : 's'} not compacted.`);
+      } else skipped += r.skipped;
       for (const f of r.failed) {
         refused.push(`${nameOf(e)}: gc failed on ${f.repo}: ${f.message}`);
         logError(out, `compact ${e.id}: ${f.repo}`, new Error(f.message));
@@ -213,8 +216,8 @@ export async function runCleanUp(set: StoreSet, out: vscode.OutputChannel, onDel
   for (const e of picks) {
     const isRisky = risky.includes(e);
     if (isRisky && !allowed.has(e.dir)) continue;
-    // Allowances only for rows that were confirmed; deleteStorage still re-checks running and the lock under the lock.
-    const r = await deleteStorage(e.dir, { allowPending: isRisky, allowOpen: isRisky });
+    // Each allowance only for what the user was shown and confirmed for this row (a row that became pending or open since is refused); deleteStorage still re-checks running and the lock under the lock.
+    const r = await deleteStorage(e.dir, { allowPending: isRisky && e.pending > 0, allowOpen: isRisky && e.open });
     if (!r.ok) {
       refused.push(refusalText(e, r.reason));
       continue;
@@ -242,6 +245,23 @@ export function setRemoveAllConfirmForTests(fn: ((n: number) => Promise<'Remove'
   removeAllConfirm = fn;
 }
 
+/** Test seam: replace the running check (Disable's planDisable), e.g. to make it throw. */
+let planCheck: ((storageDir: string) => ReturnType<typeof planDisable>) | undefined;
+export function setPlanCheckForTests(fn: ((storageDir: string) => ReturnType<typeof planDisable>) | undefined): void {
+  planCheck = fn;
+}
+
+/** Why a folder must be left alone, or undefined. Fails closed: a check that throws keeps the folder. */
+export async function refusalOf(dir: string): Promise<string | undefined> {
+  try {
+    const plan = await (planCheck ? planCheck(storageDirFor(dir)) : planDisable(storageDirFor(dir)));
+    if (plan.kind !== 'refuse') return undefined;
+    return plan.reason === 'running' ? 'Claude is running' : 'storage is busy';
+  } catch (e) {
+    return `could not check whether Claude is running, left alone (${e instanceof Error ? e.message : String(e)})`;
+  }
+}
+
 /**
  * Remove Hooks From All Folders. Never throws. Stored Undo data is never touched.
  * `budgetMs` bounds the walk over the folders; the default is the command's budget (tests pass 0 to hit it).
@@ -260,10 +280,10 @@ export async function runRemoveAllHooks(out: vscode.OutputChannel, budgetMs: num
     });
     // Like Disable: a folder where Claude is running (or whose storage is locked) is left alone and named.
     const skipped: { projectDir: string; reason: string }[] = [];
-    const folders: string[] = [];
+    let folders: string[] = [];
     for (const dir of candidates) {
-      const plan = await planDisable(storageDirFor(dir)).catch(() => undefined);
-      if (plan?.kind === 'refuse') skipped.push({ projectDir: dir, reason: plan.reason === 'running' ? 'Claude is running' : 'storage is busy' });
+      const why = await refusalOf(dir);
+      if (why) skipped.push({ projectDir: dir, reason: why });
       else folders.push(dir);
     }
     if (folders.length === 0 && skipped.length === 0) {
@@ -284,6 +304,14 @@ export async function runRemoveAllHooks(out: vscode.OutputChannel, budgetMs: num
         );
     if (answer !== 'Remove') return;
 
+    // The modal can wait a long time: check again per folder, so a turn that started meanwhile keeps its hooks.
+    const kept: string[] = [];
+    for (const dir of folders) {
+      const why = await refusalOf(dir);
+      if (why) skipped.push({ projectDir: dir, reason: why });
+      else kept.push(dir);
+    }
+    folders = kept;
     const r = await removeHooksEverywhere({ root, projects: folders, deadlineMs: budgetMs, log: (m) => out.appendLine(m) });
     skipped.push(...r.skipped);
     // A cleaned folder whose record is still present and whose settings file is left as `{}` means the record update failed.
@@ -296,7 +324,11 @@ export async function runRemoveAllHooks(out: vscode.OutputChannel, budgetMs: num
         return false;
       }
     });
-    const parts = [`Claude Review: hooks removed from ${r.cleaned.length} folder${r.cleaned.length === 1 ? '' : 's'}. Stored Undo data was kept.`];
+    const parts = [
+      r.cleaned.length === 0
+        ? 'Claude Review: no hooks removed. Stored Undo data was kept.'
+        : `Claude Review: hooks removed from ${r.cleaned.length} folder${r.cleaned.length === 1 ? '' : 's'}. Stored Undo data was kept.`,
+    ];
     if (skipped.length > 0) parts.push(`${skipped.length} skipped: ${skipped.map((s) => `${s.projectDir} (${s.reason})`).join('; ')}.`);
     if (r.timedOut > 0) parts.push(`${r.timedOut} not reached in time; run the command again.`);
     if (staleRecord.length > 0) {

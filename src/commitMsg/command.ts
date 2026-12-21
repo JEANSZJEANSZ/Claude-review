@@ -26,8 +26,6 @@ export interface GitRepository {
 }
 export interface GitApi {
   readonly repositories: GitRepository[];
-  readonly onDidOpenRepository: vscode.Event<GitRepository>;
-  readonly onDidCloseRepository: vscode.Event<GitRepository>;
 }
 
 export type Generator = (
@@ -77,7 +75,6 @@ function readText(p: string): string | undefined {
   }
 }
 
-/** The real pipeline: find the Claude Code CLI, then run generateMessage. */
 function isFile(p: string): boolean {
   try {
     return fs.statSync(p).isFile();
@@ -108,17 +105,6 @@ export async function generateWithCli(repoRoot: string, opts: Parameters<Generat
   return generateMessage(repoRoot, { bin, ...opts });
 }
 
-/** The git API when the git extension is already active; undefined otherwise (no activation). */
-function gitApiNow(): GitApi | undefined {
-  const ext = vscode.extensions.getExtension<{ getAPI(v: 1): GitApi }>('vscode.git');
-  if (!ext?.isActive) return undefined;
-  try {
-    return ext.exports?.getAPI(1);
-  } catch {
-    return undefined;
-  }
-}
-
 /** The git API, activating the git extension if needed; undefined when it is missing or disabled. */
 export async function getGitApi(): Promise<GitApi | undefined> {
   const ext = vscode.extensions.getExtension<{ getAPI(v: 1): GitApi }>('vscode.git');
@@ -129,26 +115,6 @@ export async function getGitApi(): Promise<GitApi | undefined> {
   } catch {
     return undefined;
   }
-}
-
-/** True when the git API has at least one repository (the Review tab's Commit message button). */
-export function hasGitRepository(): boolean {
-  return (gitApiNow()?.repositories.length ?? 0) > 0;
-}
-
-/** Calls onChange whenever git opens or closes a repository. */
-export function watchGitRepositories(onChange: () => void): vscode.Disposable {
-  const subs: vscode.Disposable[] = [];
-  let disposed = false;
-  void getGitApi().then((api) => {
-    if (!api || disposed) return;
-    subs.push(api.onDidOpenRepository(onChange), api.onDidCloseRepository(onChange));
-    onChange();
-  });
-  return new vscode.Disposable(() => {
-    disposed = true;
-    for (const s of subs) s.dispose();
-  });
 }
 
 /** The SCM title menu passes the SourceControl, whose `rootUri` is its repo. */
@@ -214,7 +180,7 @@ export async function runGenerateCommitMessage(set: StoreSet, out: vscode.Output
     fs.mkdirSync(cwd, { recursive: true });
 
     // SourceControl progress cannot show a Cancel button, so it only spins the SCM view. A
-    // cancellable notification nested inside it (also visible from the Review tab) shares
+    // cancellable notification nested inside it (visible from any view) shares
     // one AbortController: cancelling it kills the CLI run.
     const abort = new AbortController();
     const cancel = (): void => abort.abort();

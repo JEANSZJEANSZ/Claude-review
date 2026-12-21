@@ -4,6 +4,7 @@
 // hooks.<Event>[].matcher + .hooks[].{type:"command",command}. matcher is ignored
 // for UserPromptSubmit/Stop. tool_input.notebook_path (NotebookEdit) could not be
 // confirmed from the fetched part of the page; handled defensively.
+import * as nodeFs from 'node:fs';
 import { promises as fsp } from 'node:fs';
 import path from 'node:path';
 import { liveRoot, normalizeProjectDir, readRootMarker, storageDirFor } from '../shared/paths';
@@ -12,7 +13,7 @@ import { captureBaseline, routeFor } from './capture';
 import type { CallWindow, ReviewState } from '../shared/types';
 import { keepPendingBaselines } from '../shared/keep';
 import { plural } from '../shared/plural';
-import { appendNotice } from './notices';
+import { appendNotice, isRecentDuplicate } from './notices';
 import type { ShadowOptions } from './shadow';
 import { SNAPSHOT_BUDGET_MS, diffSinceSnapshot, fillBaselinesFromSnapshot, maybeGc, noteAddSkips, scanNestedRepos, snapshotAll, withSnapshotLock } from './shadow';
 import { readState, updateState, writeState } from './state';
@@ -214,7 +215,12 @@ async function openWindows(projectDir: string, sd: string, key: string, backgrou
     shadowLog(`window ${key} opened in ${Date.now() - t0} ms; ${Object.keys((await readState(sd)).calls ?? {}).length} open`);
     return true;
   }, callWait(ctx.deadline));
-  if (linkedOk === undefined) shadowLog('snapshot lock busy; call not windowed');
+  if (linkedOk === undefined) {
+    shadowLog('snapshot lock busy; call not windowed');
+    // No window means Post and Stop have nothing to diff against: tell the user instead of missing the changes silently.
+    const msg = 'the folder was busy (for example Compact Storage); shell changes of a call may not be recorded';
+    if (!isRecentDuplicate(sd, 'fill-incomplete', msg)) noticeWriter(projectDir, sd, shadowLog)('fill-incomplete', msg); // one per minute, not one per call
+  }
   if (!linkedOk) return;
   for (let i = 0; i < sibs.length; i++) {
     const s = sibs[i];
@@ -395,8 +401,10 @@ async function lockedOrAnyway(dir: string, what: string, shadowLog: (m: string) 
   }
 }
 
-/** Capture-time span (epoch ms, inclusive) of this session's changes in one other folder. */
-// remove in 0.8.0 (copies without sessionId): KeepWindow.own, prevTurn windows and carry below.
+/**
+ * Capture-time span (epoch ms, inclusive) of this session's changes in one other folder.
+ * Remove in 0.8.0 (copies without sessionId): KeepWindow.own, prevTurn windows and carry below.
+ */
 interface KeepWindow {
   from: number;
   to: number;
@@ -408,8 +416,8 @@ interface KeepWindow {
  * Other folders whose pending changes this session made in its previous, finished turn, with when: only `prevTurn`
  * (recorded at Stop; `starts` widens a folder carried over from an interrupted turn). `linked` left over at
  * UserPromptSubmit means that turn never reached Stop (Esc): those folders get no window here (unlock only, see `carry`).
+ * Remove in 0.8.0 (copies without sessionId).
  */
-// remove in 0.8.0 (copies without sessionId)
 export function linkedKeepWindows(st: ReviewState): Map<string, KeepWindow> {
   const out = new Map<string, KeepWindow>();
   const pt = st.prevTurn;
@@ -420,8 +428,8 @@ export function linkedKeepWindows(st: ReviewState): Map<string, KeepWindow> {
 /**
  * At UserPromptSubmit: the interrupted turn's leftover links (and any older carry) to remember until the next Stop.
  * Undefined when nothing is left over, or when the interrupted turn has no recorded start (then unlock only).
+ * Remove in 0.8.0 (copies without sessionId).
  */
-// remove in 0.8.0 (copies without sessionId)
 export function nextCarry(st: ReviewState): ReviewState['carry'] {
   const stale = st.turnStartedAt ? st.linked ?? [] : [];
   const dirs = [...new Set([...(st.carry?.linked ?? []), ...stale])];
@@ -435,28 +443,27 @@ function autoKeptLine(n: number): string {
 }
 
 /**
- * UserPromptSubmit, under the session folder's lock: keep every pending change of the session folder. If a turn is
- * still marked running there, only baselines captured before that turn began.
+ * UserPromptSubmit, under the session folder's lock. Not running (the last turn ended normally): keep every pending
+ * change of this session (id) and of id-less 0.4.x copies; another session's copies stay. A turn still marked running
+ * (Esc fires no Stop, a prompt during this session's turn, or another session mid-turn): its changes stay pending
+ * (they roll into the new review); only copies captured before the oldest unfinished turn began are kept (`unfinishedSince`,
+ * else `turnStartedAt`). No recorded start: keep nothing.
  */
 async function autoKeepSession(sd: string, deadline: number, shadowLog: (m: string) => void, sessionId?: string): Promise<void> {
   try {
     const st = await readState(sd);
     let capturedIn: ((t: number | undefined) => boolean) | undefined;
     if (st.running) {
-      // A turn is still marked running: an interrupted turn (Esc fires no Stop), another session mid-turn in this same
-      // folder, or another session's routed edits/snapshot here (lockedBy). Its changes stay pending (they roll into the
-      // new review); only what was captured before it began is kept.
-      const before = st.turnStartedAt;
+      // The oldest turn start since the last normal Stop (0: unknown), so a second interruption cannot free the first's changes.
+      const before = st.unfinishedSince ?? st.turnStartedAt;
       if (!before) {
         shadowLog(`a turn is still running here${st.lockedBy ? ` (session ${st.lockedBy})` : ''} with no recorded start; pending changes were not auto-kept`);
-        if (!sessionId) return;
-        capturedIn = () => false; // only this session's own copies (by id) are kept
-      } else {
-        shadowLog(`a turn is still running here${st.lockedBy ? ` (session ${st.lockedBy})` : ''}; its changes stay pending`);
-        capturedIn = (t) => t !== undefined && t < before; // remove in 0.8.0 (copies without sessionId)
+        return;
       }
+      shadowLog(`a turn is still running here${st.lockedBy ? ` (session ${st.lockedBy})` : ''}; its changes stay pending`);
+      capturedIn = (t) => t !== undefined && t < before; // applies to own copies and, remove in 0.8.0, to copies without sessionId
     }
-    const r = await keepPendingBaselines(sd, { capturedIn, deadline, log: shadowLog, sessionId });
+    const r = await keepPendingBaselines(sd, { capturedIn, ownCapturedIn: capturedIn, deadline, log: shadowLog, sessionId });
     if (r.kept > 0 || r.failed > 0) shadowLog(autoKeptLine(r.kept) + (r.failed > 0 ? `; ${r.failed} could not be kept` : ''));
   } catch (e) {
     shadowLog(`auto-keep failed (${sd}): ${(e as Error)?.message ?? String(e)}`);
@@ -563,16 +570,18 @@ export async function runHook(argv: string[], stdinText: string, env: NodeJS.Pro
         }
       }
       // Under its own lock: a linked session's read-modify-write must not restore old lock fields over the reset.
-      const reset = () => writeState(sd, { running: true, turnStartedAt: Date.now(), carry }); // also clears any old snapshot, windows, links and prevTurn
+      // A folder still running here means the previous turn never ended normally: remember the oldest such start (0: unknown).
+      const reset = (prior: ReviewState) => writeState(sd, { running: true, turnStartedAt: Date.now(), carry, ...(prior.running ? { unfinishedSince: prior.unfinishedSince ?? prior.turnStartedAt ?? 0 } : {}) }); // also clears any old snapshot, windows, links and prevTurn
       const resetDone = await withSnapshotLock(sd, async () => {
+        const prior = await readState(sd);
         await autoKeepSession(sd, keepBy, shadowLog, sessionId); // before the reset: the extension never sees this turn lock up with old changes
-        await reset();
+        await reset(prior);
         return true;
       }, LOCK_WAIT_MS);
       if (resetDone === undefined) {
         // Never delete baselines without the folder's lock: the fallback only resets.
         shadowLog('snapshot lock busy; reset without it; pending changes were not auto-kept');
-        await reset();
+        await reset(await readState(sd));
       }
       await flush();
       return;
@@ -688,7 +697,34 @@ async function readStdin(): Promise<string> {
   return Buffer.concat(chunks).toString('utf8');
 }
 
-if (typeof require !== 'undefined' && require.main === module) {
+/**
+ * True when the tolerant loader (`node -e` in the hook command) required this very file: the loader sets
+ * CLAUDE_REVIEW_LOADER and passes our path as argv[1]. The flag alone is not enough, because child processes inherit
+ * it and other bundles (uninstall.js) contain this code: the running file must be hook.js and be the one named in argv.
+ * The flag is removed before the hook starts, so git and other children never see it.
+ */
+function startedByLoader(): boolean {
+  if (process.env.CLAUDE_REVIEW_LOADER !== '1' || typeof __filename !== 'string' || !process.argv[1]) return false;
+  try {
+    // require() reports the real path, argv[1] may go through a junction or symlink: compare real paths
+    const real = (p: string): string => {
+      try {
+        return nodeFs.realpathSync.native(p);
+      } catch {
+        return path.resolve(p);
+      }
+    };
+    const same = (a: string, b: string): boolean => (process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b);
+    if (path.basename(__filename).toLowerCase() !== 'hook.js' || !same(real(process.argv[1]), real(__filename))) return false;
+  } catch {
+    // the comparison itself failed: the flag, the name and require() by the loader are enough
+    if (path.basename(__filename).toLowerCase() !== 'hook.js') return false;
+  }
+  delete process.env.CLAUDE_REVIEW_LOADER;
+  return true;
+}
+
+if (typeof require !== 'undefined' && (require.main === module || startedByLoader())) {
   (async () => {
     try {
       await runHook(process.argv.slice(2), await readStdin(), process.env);
