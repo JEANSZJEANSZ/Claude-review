@@ -117,6 +117,7 @@ export async function readState(storageDir: string): Promise<ReviewState> {
             scan: sc && typeof sc.truncated === 'boolean' && typeof sc.at === 'number' ? { truncated: sc.truncated, at: sc.at } : { truncated: false, at: w.startedAt },
             startedAt: w.startedAt,
             background: w.background === true,
+            ...(typeof w.sessionId === 'string' && w.sessionId ? { sessionId: w.sessionId } : {}),
           };
         }
         if (Object.keys(calls).length > 0) state.calls = calls;

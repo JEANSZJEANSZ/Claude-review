@@ -19,7 +19,10 @@ import { appendNotice, isRecentDuplicate } from './notices';
 import type { ShadowOptions } from './shadow';
 import { SNAPSHOT_BUDGET_MS, diffSinceSnapshot, fillBaselinesFromSnapshot, maybeGc, noteAddSkips, scanNestedRepos, snapshotAll, withSnapshotLock } from './shadow';
 import { readState, updateState, writeState } from './state';
-import { dropDeadTurns, endAllTurns, endTurn, openTurn, pendingSince, releaseLock, touchTurn, turnStart } from './turns';
+import {
+  addLink, callsAfter, claimedLinks, dropDeadTurns, dropLinks, endAllTurns, endTurn, filterCalls, linkedByOther, linksOf, openTurn, othersCalls, pendingSince, releaseLock, rivalCall,
+  touchTurn, turnStart,
+} from './turns';
 import { clearUserSaves, editorSaveSkip, readUserSaves } from './userSaves';
 
 const TRACKED_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
@@ -121,12 +124,13 @@ export async function snapshotBudgetMs(storageDir: string): Promise<number> {
 }
 
 /** Record `linkedDir` in the session folder's state. Caller holds the session folder's snapshot lock. */
-async function addLinked(sessionDir: string, linkedDir: string): Promise<void> {
-  await updateState(sessionDir, (st) => {
-    const linked = st.linked ?? [];
-    if (linked.includes(linkedDir)) return false;
-    st.linked = [...linked, linkedDir];
-  });
+async function addLinked(sessionDir: string, linkedDir: string, sessionId: string | undefined): Promise<void> {
+  await updateState(sessionDir, (st) => addLink(st, linkedDir, sessionId));
+}
+
+/** Start of this session's turn as recorded in its session folder; without an entry the folder's latest prompt. */
+function startOf(st: ReviewState, sessionId: string | undefined): number | undefined {
+  return (sessionId && turnStart(st, sessionId)) || st.turnStartedAt;
 }
 
 /** Other open folders (from root.json) that are tracked and not busy with a session of their own. Unlocked peek; rechecked under each folder's lock. */
@@ -149,9 +153,9 @@ async function siblingTargets(projectDir: string, sessionDir: string, env: NodeJ
 }
 
 /** The window with the smallest startedAt; every change since it happened inside some open call. */
-function oldestOf(calls: Record<string, CallWindow> | undefined): CallWindow | undefined {
+function oldestOf(calls: CallWindow[]): CallWindow | undefined {
   let best: CallWindow | undefined;
-  for (const w of Object.values(calls ?? {})) if (!best || w.startedAt < best.startedAt) best = w;
+  for (const w of calls) if (!best || w.startedAt < best.startedAt) best = w;
   return best;
 }
 
@@ -214,7 +218,7 @@ async function openWindows(projectDir: string, sd: string, key: string, backgrou
     const snap = await snapshotAll(projectDir, sd, await snapshotOpts(projectDir, sd, ctx, share(ctx.deadline, 1 + sibs.length)));
     if (!snap) return false;
     // startedAt right after the snapshot, inside the lock: window order then equals snapshot order.
-    const win: CallWindow = { ...(snap.tree ? { tree: snap.tree } : {}), nested: snap.nested, repos: snap.repos, scan: snap.scan, startedAt: Date.now(), background };
+    const win: CallWindow = { ...(snap.tree ? { tree: snap.tree } : {}), nested: snap.nested, repos: snap.repos, scan: snap.scan, startedAt: Date.now(), background, sessionId: ctx.sessionId };
     let wrote = false;
     await updateState(sd, (st) => {
       if (!st.running) return false; // a late Pre (Stop already ran) writes nothing
@@ -222,7 +226,7 @@ async function openWindows(projectDir: string, sd: string, key: string, backgrou
       wrote = true;
     });
     if (!wrote) return false;
-    for (const s of sibs) await addLinked(sd, s.dir); // before locking them, so Stop always finds them
+    for (const s of sibs) await addLinked(sd, s.dir, ctx.sessionId); // before locking them, so Stop always finds them
     shadowLog(`window ${key} opened in ${Date.now() - t0} ms; ${Object.keys((await readState(sd)).calls ?? {}).length} open`);
     return true;
   }, callWait(ctx.deadline));
@@ -246,8 +250,8 @@ async function openWindows(projectDir: string, sd: string, key: string, backgrou
         if (!(await readState(sd)).running) return false; // the session already stopped: lock nothing
         const snap = await snapshotAll(s.proj, s.dir, await snapshotOpts(s.proj, s.dir, ctx, share(ctx.deadline, sibs.length - i)));
         if (!snap) return false;
-        const turnStartedAt = (await readState(sd)).turnStartedAt;
-        const win: CallWindow = { ...(snap.tree ? { tree: snap.tree } : {}), nested: snap.nested, repos: snap.repos, scan: snap.scan, startedAt: Date.now(), background };
+        const turnStartedAt = startOf(await readState(sd), ctx.sessionId);
+        const win: CallWindow = { ...(snap.tree ? { tree: snap.tree } : {}), nested: snap.nested, repos: snap.repos, scan: snap.scan, startedAt: Date.now(), background, sessionId: ctx.sessionId };
         await updateState(s.dir, (cur) => {
           cur.running = true;
           cur.lockedBy = sd;
@@ -264,8 +268,18 @@ async function openWindows(projectDir: string, sd: string, key: string, backgrou
 }
 
 /**
+ * The windows of one folder that this session closes: its own, and those without an id (0.6.0) unless the folder is
+ * locked by another session (`foreign`).
+ */
+function ownCalls(st: ReviewState, sessionId: string | undefined, foreign: boolean): Record<string, CallWindow> {
+  return filterCalls(st.calls, (w) => (w.sessionId ? w.sessionId === sessionId : !foreign));
+}
+
+/**
  * Close window `key` of one folder under that folder's lock: diff against the OLDEST open window there (changes since
  * then all happened inside some open call), then delete only this call's own window. A background window stays open.
+ * The oldest window can be another session's: what changed since then gets that session's id, because its call began
+ * first and may have made the change. So a change inside the calls of both has one copy, from before both calls.
  * Two passes when this call's own window is newer than the oldest: the first skips editor saves since the oldest
  * window's start, the second diffs against this call's own pre-call tree and skips only saves since its own start. A
  * file you saved after the oldest window opened and this call then changed gets your saved content as its baseline.
@@ -275,11 +289,15 @@ async function closeWindowIn(dir: string, projectDir: string, key: string, ctx: 
   try {
     const r = await withSnapshotLock(dir, async () => {
       const st = await readState(dir);
-      if (expectLockedBy !== undefined && st.lockedBy !== expectLockedBy) return true;
-      const win = st.calls?.[key];
+      const foreign = expectLockedBy !== undefined && st.lockedBy !== expectLockedBy;
+      const mine = ownCalls(st, ctx.sessionId, foreign);
+      const win = mine[key];
+      if (foreign && !win) return true; // the folder's own session took over; a call that was open then still closes here
       if (win?.background) return true; // closed at Stop
+      const turns = expectLockedBy === undefined ? st.turns : { ...st.turns, ...(await readState(expectLockedBy)).turns };
+      const rival = rivalCall(st.calls, turns, ctx.sessionId, Date.now());
       // A call without a window of its own (its Pre was not windowed) still diffs against the oldest open window.
-      const base = oldestOf(st.calls);
+      const base = oldestOf([...Object.values(mine), ...(rival ? [rival] : [])]);
       if (!base) {
         shadowLog(`no open window for ${key} in ${dir}${st.running ? '' : ' (not running)'}`);
         return true;
@@ -295,7 +313,7 @@ async function closeWindowIn(dir: string, projectDir: string, key: string, ctx: 
         const own = win && win !== base && win.startedAt > base.startedAt ? win : undefined;
         const skip = editorSaveSkip(saves, base.startedAt, shadowLog);
         const addSkips = new Set<string>(); // shared by both passes: one notice for the run
-        complete = (await diffSinceSnapshot(projectDir, dir, base, { ...(await snapshotOpts(projectDir, dir, ctx, own ? share(ctx.deadline, 2) : ctx.deadline)), skip, addSkips })).complete;
+        complete = (await diffSinceSnapshot(projectDir, dir, base, { ...(await snapshotOpts(projectDir, dir, ctx, own ? share(ctx.deadline, 2) : ctx.deadline)), sessionId: base.sessionId ?? ctx.sessionId, skip, addSkips })).complete;
         if (own) {
           // Existing baselines win, so this only adds paths the first pass skipped as saved since the oldest window.
           const ownSkip = editorSaveSkip(saves, own.startedAt, shadowLog);
@@ -357,21 +375,44 @@ function interruptReported(projectDir: string): boolean {
  * other turn does when interrupted turns are not reported (older Claude Code): it may have ended with Esc long ago.
  */
 function closeTurn(st: ReviewState, end: Ending): ReviewState {
-  const next = end.sessionId ? dropDeadTurns(endTurn(st, end.sessionId, end.startedAt, end.how), Date.now(), end.sessionId) : releaseLock(st);
-  if (end.how !== 'finished' || !Object.values(next.turns ?? {}).some((t) => t.open) || interruptReported(end.projectDir)) return next;
-  return endAllTurns(next);
-}
-
-/** Unlock `dir` when the session folder `sd` still holds its lock. Call under `dir`'s lock, or as the fallback that must unlock. */
-async function releaseFrom(dir: string, sd: string): Promise<void> {
-  await updateState(dir, (cur) => (cur.lockedBy === sd ? releaseLock(cur) : false));
+  const now = Date.now();
+  let next = end.sessionId ? dropDeadTurns(endTurn(st, end.sessionId, end.startedAt, end.how), now, end.sessionId) : releaseLock(st);
+  if (end.how === 'finished' && Object.values(next.turns ?? {}).some((t) => t.open) && !interruptReported(end.projectDir)) next = endAllTurns(next);
+  return { ...next, calls: callsAfter(st.calls, next, end.sessionId, now) }; // such a turn may be alive after all: its windows stay
 }
 
 /**
- * Work at the end of a turn for one folder: close its open windows oldest-first, then a 0.3.x turn snapshot if present,
- * then always unlock it. A folder other than the session folder is only touched while it is locked by that session, and
- * nothing is touched once the session has begun a new turn (Claude Code does not wait for the Interrupt hook). `deadline`
- * bounds the closing work; the unlock does not depend on it.
+ * Unlock `dir` when the session folder `sd` still holds its lock and no other open turn there links it, and drop the
+ * windows this session left in it. Call under `dir`'s lock, or as the fallback that must unlock.
+ */
+async function releaseFrom(dir: string, sd: string, sessionId?: string): Promise<void> {
+  const s = await readState(sd);
+  await updateState(dir, (cur) => {
+    if (cur.lockedBy === sd && !linkedByOther(s, dir, sessionId)) return { ...releaseLock(cur), calls: othersCalls(cur.calls, { ...cur.turns, ...s.turns }, sessionId, Date.now()) };
+    const calls = filterCalls(cur.calls, (w) => !sessionId || w.sessionId !== sessionId);
+    return Object.keys(calls).length === Object.keys(cur.calls ?? {}).length ? false : { ...cur, calls };
+  });
+}
+
+/** Unlock the folders linked only by turns that are over without having unlocked them: a crash, or Esc in an older Claude Code. */
+async function releaseStrays(sd: string, ctx: Ctx, until: number): Promise<void> {
+  for (const dir of claimedLinks((await readState(sd)).turns)) {
+    try {
+      if (linkedByOther(await readState(sd), dir, undefined) || (await readState(dir)).lockedBy !== sd) continue;
+      const wait = Math.max(0, Math.min(LOCK_WAIT_MS, until - Date.now()));
+      if ((await withSnapshotLock(dir, async () => (await releaseFrom(dir, sd), true), wait)) === undefined) await releaseFrom(dir, sd);
+    } catch (e) {
+      ctx.shadowLog(`unlock failed (${dir}): ${(e as Error)?.message ?? String(e)}`);
+    }
+  }
+}
+
+/**
+ * Work at the end of a turn for one folder: close this session's open windows oldest-first, then a 0.3.x turn snapshot
+ * if present, then always unlock it, unless another turn is still open in it. A folder other than the session folder is
+ * only touched while the session folder locks it or it holds windows of this session, and nothing is touched once the
+ * session has begun a new turn (Claude Code does not wait for the Interrupt hook). `deadline` bounds the closing work;
+ * the unlock does not depend on it.
  */
 async function finishFolder(dir: string, projectDir: string | undefined, fill: boolean, ctx: Ctx, deadline: number, end: Ending): Promise<boolean> {
   const { shadowLog, sessionId } = ctx;
@@ -379,16 +420,20 @@ async function finishFolder(dir: string, projectDir: string | undefined, fill: b
   let had = false;
   /** The windows this run closed (or ran out of time for): the unlock write removes exactly these. */
   let closed: string[] = [];
-  /** The session folder's state decides whether the turn is still the same one, also for a linked folder. */
-  const stillOurs = async (st: ReviewState): Promise<boolean> => (own ? sameTurn(st, end) : st.lockedBy === end.sd && sameTurn(await readState(end.sd), end));
   const work = async (): Promise<void> => {
     const st = await readState(dir);
-    if (!(await stillOurs(st))) return; // someone else's lock or session, or a new turn
-    const windows = Object.entries(st.calls ?? {}).sort((x, y) => x[1].startedAt - y[1].startedAt);
+    const s = own ? st : await readState(end.sd);
+    if (!sameTurn(s, end)) return; // a new turn: the session folder's state decides, also for a linked folder
+    const foreign = !own && st.lockedBy !== end.sd;
+    const windows = Object.entries(ownCalls(st, sessionId, foreign)).sort((x, y) => x[1].startedAt - y[1].startedAt);
     closed = windows.map(([key]) => key);
-    const legacy = !!(st.snapshot || st.nestedSnapshots);
+    const legacy = !foreign && !!(st.snapshot || st.nestedSnapshots);
     had = windows.length > 0 || legacy;
     if (!fill || !projectDir || !had) return;
+    // Another session's call that began before ours stays open, but what changed since then is recorded first, for that
+    // session (see closeWindowIn): our windows' trees may already hold its changes.
+    const rival = rivalCall(st.calls, { ...st.turns, ...s.turns }, sessionId, Date.now());
+    if (rival && windows.length > 0 && rival.startedAt < windows[0][1].startedAt) windows.unshift([`of session ${rival.sessionId}`, rival]);
     let left = windows.length + (legacy ? 1 : 0);
     const saves = readUserSaves(dir);
     const addSkips = new Set<string>(); // shared by every window and the legacy fill: one guard notice per Stop run
@@ -399,7 +444,7 @@ async function finishFolder(dir: string, projectDir: string | undefined, fill: b
       } else {
         try {
           const skip = editorSaveSkip(saves, w.startedAt, shadowLog);
-          const r = await diffSinceSnapshot(projectDir, dir, w, { log: shadowLog, sessionId, birthtimeReliable: reliable, deadline: share(deadline, left), skip, notice: noticeWriter(projectDir, dir, shadowLog), addSkips });
+          const r = await diffSinceSnapshot(projectDir, dir, w, { log: shadowLog, sessionId: w.sessionId ?? sessionId, birthtimeReliable: reliable, deadline: share(deadline, left), skip, notice: noticeWriter(projectDir, dir, shadowLog), addSkips });
           if (!r.complete) {
             shadowLog(`stop: window ${key} closed incomplete`); // the turn is over: dropped either way
             noticeWriter(projectDir, dir, shadowLog)('fill-incomplete', 'some shell changes could not be recorded before the turn ended');
@@ -428,16 +473,21 @@ async function finishFolder(dir: string, projectDir: string | undefined, fill: b
   const unlock = async (): Promise<void> => {
     unlocked = true;
     try {
-      const same = own || sameTurn(await readState(end.sd), end);
+      const s = own ? undefined : await readState(end.sd);
+      const same = !s || sameTurn(s, end);
       await updateState(dir, (cur) => {
         // Read again here: a prompt that found the lock busy has reset the state while the windows were being closed.
         if (!same || (own && !sameTurn(cur, end))) {
           shadowLog(`a new turn has begun; ${dir} is left as it is`);
           return false;
         }
-        if (!own) return cur.lockedBy === end.sd ? releaseLock(cur) : false;
+        if (s) {
+          const calls = filterCalls(cur.calls, (_, key) => !closed.includes(key));
+          if (cur.lockedBy === end.sd && !linkedByOther(s, dir, sessionId)) return { ...releaseLock(cur), calls: othersCalls(calls, { ...cur.turns, ...s.turns }, sessionId, Date.now()) };
+          return closed.length > 0 ? { ...cur, calls } : false;
+        }
         const next = closeTurn(cur, end);
-        const calls = Object.fromEntries(Object.entries(next.calls ?? {}).filter(([key]) => !closed.includes(key)));
+        const calls = filterCalls(next.calls, (_, key) => !closed.includes(key));
         return { ...next, calls, snapshot: undefined, nestedSnapshots: undefined, nestedRepos: undefined, nestedScan: undefined };
       });
     } catch (e) {
@@ -482,16 +532,17 @@ async function endSession(sd: string, projectDir: string, ctx: Ctx): Promise<voi
     updateState(sd, (cur) => {
       if (!cur.turns?.[sessionId]?.open) return false;
       const next = closeTurn(cur, { sd, projectDir, sessionId, startedAt: turnStart(cur, sessionId), how: 'interrupted' });
-      if (!next.running) linked = cur.linked ?? []; // stay recorded: the next prompt treats them as after Esc
-      const calls = next.running ? 0 : Object.keys(cur.calls ?? {}).length;
-      shadowLog(`the session ended during a turn${next.running ? '; another turn is still open' : ''}${calls > 0 ? `; shell changes of ${plural(calls, 'open call')} were not recorded` : ''}`);
-      return next;
+      linked = linksOf(cur, sessionId); // stay recorded: the session's next prompt (it can be resumed) treats them as after Esc
+      const calls = filterCalls(next.calls, (w) => w.sessionId !== sessionId);
+      const lost = Object.keys(cur.calls ?? {}).length - Object.keys(calls).length;
+      shadowLog(`the session ended during a turn${next.running ? '; another turn is still open' : ''}${lost > 0 ? `; shell changes of ${plural(lost, 'open call')} were not recorded` : ''}`);
+      return { ...next, calls };
     }),
   );
   for (const dir of linked) {
     try {
       const wait = Math.max(0, Math.min(LOCK_WAIT_MS, ctx.deadline - Date.now()));
-      if ((await withSnapshotLock(dir, async () => (await releaseFrom(dir, sd), true), wait)) === undefined) await releaseFrom(dir, sd);
+      if ((await withSnapshotLock(dir, async () => (await releaseFrom(dir, sd, sessionId), true), wait)) === undefined) await releaseFrom(dir, sd, sessionId);
     } catch (e) {
       shadowLog(`unlock failed (${dir}): ${(e as Error)?.message ?? String(e)}`);
     }
@@ -546,12 +597,18 @@ export function linkedKeepWindows(st: ReviewState): Map<string, KeepWindow> {
  * Undefined when nothing is left over, or when the interrupted turn has no recorded start (then unlock only).
  * Remove in 0.8.0 (copies without sessionId).
  */
-export function nextCarry(st: ReviewState): ReviewState['carry'] {
-  const stale = st.turnStartedAt ? st.linked ?? [] : [];
+export function nextCarry(st: ReviewState, sessionId?: string): ReviewState['carry'] {
+  const begun = startOf(st, sessionId);
+  const stale = begun ? linksOf(st, sessionId) : [];
   const dirs = [...new Set([...(st.carry?.linked ?? []), ...stale])];
   if (dirs.length === 0) return undefined;
-  const starts = [st.carry?.startedAt, stale.length > 0 ? st.turnStartedAt : undefined].filter((t): t is number => typeof t === 'number');
+  const starts = [st.carry?.startedAt, stale.length > 0 ? begun : undefined].filter((t): t is number => typeof t === 'number');
   return { linked: dirs, startedAt: Math.min(...starts) };
+}
+
+/** The earlier of two capture-time limits (undefined: no limit). */
+function earlier(a: number | undefined, b: number | undefined): number | undefined {
+  return a === undefined ? b : b === undefined ? a : Math.min(a, b);
 }
 
 function autoKeptLine(n: number): string {
@@ -563,6 +620,8 @@ function autoKeptLine(n: number): string {
  * unfinished turn of its own (Esc, an API error, a crash, a prompt during the turn): those stay pending and roll into
  * the new review until a turn ends normally. Another session's copies stay. Copies without an id (0.4.x) also stay when
  * captured after a turn began that is still marked running here. No recorded start: keep nothing.
+ * While a shell call of another session is open, what was captured since it began waits for a later prompt: that call's
+ * diff would only find those files again and show them as the other session's changes.
  */
 async function autoKeepSession(sd: string, deadline: number, shadowLog: (m: string) => void, sessionId?: string): Promise<void> {
   try {
@@ -570,7 +629,7 @@ async function autoKeepSession(sd: string, deadline: number, shadowLog: (m: stri
     const own = pendingSince(st, sessionId);
     const folder = pendingSince(st);
     // Remove in 0.8.0 (copies without sessionId): they stay pending by either rule.
-    const noId = own === undefined || folder === undefined ? own ?? folder : Math.min(own, folder);
+    const noId = earlier(own, folder);
     if (folder !== undefined) {
       const who = st.lockedBy ? ` (session ${st.lockedBy})` : '';
       if (own === 0 && noId === 0) {
@@ -579,8 +638,10 @@ async function autoKeepSession(sd: string, deadline: number, shadowLog: (m: stri
       }
       shadowLog(`a turn is still running here${who}; its changes stay pending`);
     } else if (own !== undefined) shadowLog('the previous turn did not end normally; its changes stay pending');
+    const rival = rivalCall(st.calls, st.turns, sessionId, Date.now())?.startedAt;
+    if (rival !== undefined) shadowLog('a shell call of another session is open; changes since it began stay pending for now');
     const before = (since: number | undefined) => (since === undefined ? undefined : (t: number | undefined) => t !== undefined && t < since);
-    const r = await keepPendingBaselines(sd, { capturedIn: before(noId), ownCapturedIn: before(own), deadline, log: shadowLog, sessionId });
+    const r = await keepPendingBaselines(sd, { capturedIn: before(earlier(noId, rival)), ownCapturedIn: before(earlier(own, rival)), deadline, log: shadowLog, sessionId });
     if (r.kept > 0 || r.failed > 0) shadowLog(autoKeptLine(r.kept) + (r.failed > 0 ? `; ${r.failed} could not be kept` : ''));
   } catch (e) {
     shadowLog(`auto-keep failed (${sd}): ${(e as Error)?.message ?? String(e)}`);
@@ -591,32 +652,37 @@ async function autoKeepSession(sd: string, deadline: number, shadowLog: (m: stri
  * UserPromptSubmit, under `dir`'s lock: keep the baselines this session captured in another folder during `win`. A
  * folder now running a session other than this one is left alone; a turn of the folder's own that began inside the
  * window ends it (its changes are its own). `ownSince`: this session's own copies captured at or after it are from an
- * unfinished turn and stay pending.
+ * unfinished turn and stay pending. Returns true when a shell call of another session that is open there makes some wait
+ * (see autoKeepSession): the folder has to be looked at again.
  */
-async function autoKeepLinked(dir: string, sd: string, win: KeepWindow, deadline: number, shadowLog: (m: string) => void, sessionId?: string, ownSince?: number): Promise<void> {
+async function autoKeepLinked(dir: string, sd: string, win: KeepWindow, deadline: number, shadowLog: (m: string) => void, sessionId?: string, ownSince?: number): Promise<boolean> {
   try {
     const st = await readState(dir);
     if (st.running && st.lockedBy !== sd) {
       shadowLog(`auto-keep skipped for ${dir}: in use by another session`);
-      return;
+      return false;
     }
-    let to = win.to;
+    const rival = rivalCall(st.calls, { ...st.turns, ...(await readState(sd)).turns }, sessionId, Date.now())?.startedAt;
+    const since = earlier(ownSince, rival);
+    let to = rival === undefined ? win.to : Math.min(win.to, rival - 1);
     // A later turn start here ends the window, unless it is this session's own turn (a carried folder edited again).
     if (st.lockedBy !== sd && st.turnStartedAt && st.turnStartedAt > win.from && st.turnStartedAt !== win.own) to = Math.min(to, st.turnStartedAt - 1);
     let capturedIn = (t: number | undefined) => t !== undefined && t >= win.from && t <= to; // remove in 0.8.0 (copies without sessionId)
     if (to < win.from) {
-      if (!sessionId) return;
+      if (!sessionId) return rival !== undefined;
       capturedIn = () => false; // empty window: only this session's own copies (by id)
     }
-    const ownCapturedIn = ownSince === undefined ? undefined : (t: number | undefined) => t !== undefined && t < ownSince;
+    const ownCapturedIn = since === undefined ? undefined : (t: number | undefined) => t !== undefined && t < since;
     const r = await keepPendingBaselines(dir, { capturedIn, ownCapturedIn, deadline, log: shadowLog, sessionId });
     if (r.kept > 0 || r.failed > 0) {
       const tail = r.failed > 0 ? `; ${r.failed} could not be kept` : '';
       shadowLog(`${autoKeptLine(r.kept)} in ${readRootMarker(dir).projectDir ?? dir}${tail}`);
       await log(dir, 'UserPromptSubmit', `${autoKeptLine(r.kept)} (session ${sd})${tail}`); // also in that folder's own log
     }
+    return rival !== undefined;
   } catch (e) {
     shadowLog(`auto-keep failed (${dir}): ${(e as Error)?.message ?? String(e)}`);
+    return false;
   }
 }
 
@@ -661,24 +727,28 @@ export async function runHook(argv: string[], stdinText: string, env: NodeJS.Pro
 
     if (event === 'UserPromptSubmit') {
       shadowLog(`projectDir=${projectDir}`);
+      const st0 = await readState(sd);
       try {
-        clearUserSaves(sd); // editor saves belong to the call that is about to run
+        // Editor saves belong to the call that is about to run, or to one of another session that still runs.
+        if (Object.keys(othersCalls(st0.calls, st0.turns, sessionId, Date.now())).length === 0) clearUserSaves(sd);
       } catch (e) {
         shadowLog(`clearing user saves failed: ${(e as Error)?.message ?? String(e)}`);
       }
-      const st0 = await readState(sd);
       const keepBy = Math.min(runDeadline - UNLOCK_RESERVE_MS, Date.now() + AUTO_KEEP_BUDGET_MS);
       // Auto-keep (always on, like Cursor): every change still pending from earlier prompts is kept, so the review shows
       // only this prompt's changes. Other folders: only what this session captured there in its previous turn.
       const windows = linkedKeepWindows(st0);
-      const carry = nextCarry(st0);
-      if (carry && (st0.linked?.length ?? 0) > 0) shadowLog(`the previous turn did not reach Stop; changes it made in ${plural(st0.linked!.length, 'other folder')} stay pending until the next prompt after a normal Stop`);
-      for (const dir of new Set([...windows.keys(), ...(st0.linked ?? [])])) {
+      let carry = nextCarry(st0, sessionId);
+      const leftover = linksOf(st0, sessionId);
+      if (carry && leftover.length > 0) shadowLog(`the previous turn did not reach Stop; changes it made in ${plural(leftover.length, 'other folder')} stay pending until the next prompt after a normal Stop`);
+      for (const dir of new Set([...windows.keys(), ...leftover])) {
         const win = windows.get(dir);
         try {
-          const unlock = () => releaseFrom(dir, sd); // left over from a turn whose Stop never ran
+          const unlock = () => releaseFrom(dir, sd, sessionId); // left over from a turn whose Stop never ran
           const done = await withSnapshotLock(dir, async () => {
-            if (win) await autoKeepLinked(dir, sd, win, keepBy, shadowLog, sessionId, sessionId ? pendingSince(st0, sessionId) : undefined);
+            if (win && (await autoKeepLinked(dir, sd, win, keepBy, shadowLog, sessionId, sessionId ? pendingSince(st0, sessionId) : undefined))) {
+              carry = { linked: [...new Set([...(carry?.linked ?? []), dir])], startedAt: Math.min(carry?.startedAt ?? win.from, win.from) };
+            }
             await unlock();
             return true;
           }, Math.max(0, Math.min(LOCK_WAIT_MS, keepBy - Date.now()))); // all folders' waits stay inside the keep budget
@@ -692,11 +762,12 @@ export async function runHook(argv: string[], stdinText: string, env: NodeJS.Pro
       }
       // Under its own lock: a linked session's read-modify-write must not restore old lock fields over the reset.
       // openTurn: a turn of this session that is still open never ended normally, so its start is remembered. The turns of
-      // other sessions stay; a crashed one becomes interrupted.
+      // other sessions stay, with their windows and links; a crashed one becomes interrupted.
       const reset = async (prior: ReviewState): Promise<number> => {
         const now = Date.now();
         const { turns, unfinishedSince } = sessionId ? dropDeadTurns(openTurn(prior, sessionId, now), now, sessionId) : { turns: prior.turns, unfinishedSince: pendingSince(prior) };
-        await writeState(sd, { running: true, turnStartedAt: now, carry, turns, unfinishedSince }); // also clears any old snapshot, windows, links and prevTurn
+        const calls = othersCalls(prior.calls, turns, sessionId, now);
+        await writeState(sd, { running: true, turnStartedAt: now, carry, turns, unfinishedSince, calls, linked: claimedLinks(turns) }); // also clears any old snapshot, own windows and links, and prevTurn
         return now;
       };
       const resetDone = await withSnapshotLock(sd, async () => {
@@ -739,7 +810,7 @@ export async function runHook(argv: string[], stdinText: string, env: NodeJS.Pro
           return;
         }
       }
-      const linked = stopState.linked ?? [];
+      const linked = linksOf(stopState, sessionId);
       const stopBy = runDeadline - UNLOCK_RESERVE_MS;
       // The session's linked list stays recorded until every linked folder is done, so a hook killed mid-way
       // leaves it for the next UserPromptSubmit to clean up.
@@ -753,7 +824,7 @@ export async function runHook(argv: string[], stdinText: string, env: NodeJS.Pro
         try {
           // The links (plus folders carried over from an interrupted turn) become prevTurn: the next UserPromptSubmit
           // auto-keeps what was captured in those folders. After an interrupted turn they are carried on instead.
-          const startedAt = stopState.turnStartedAt ?? carried?.startedAt;
+          const startedAt = startOf(stopState, sessionId) ?? carried?.startedAt;
           let prevTurn: ReviewState['prevTurn'];
           if (end.how === 'interrupted') {
             // nothing to keep yet
@@ -765,15 +836,17 @@ export async function runHook(argv: string[], stdinText: string, env: NodeJS.Pro
             updateState(sd, (cur) => {
               if (!sameTurn(cur, end)) return false; // the new prompt has read the links itself
               const st = cur.lockedBy && cur.running ? cur : closeTurn(cur, end); // another session locked this folder meanwhile: keep its lock
-              return { ...st, linked: undefined, ...(end.how === 'interrupted' ? { carry: nextCarry(stopState) } : { carry: undefined, prevTurn }) };
+              return { ...dropLinks(st, sessionId), ...(end.how === 'interrupted' ? { carry: nextCarry(stopState, sessionId) } : { carry: undefined, prevTurn }) };
             }),
           );
         } catch (e) {
           shadowLog(`clearing links failed: ${(e as Error)?.message ?? String(e)}`);
         }
       }
+      await releaseStrays(sd, ctx, stopBy);
       // Only when nothing runs here; not after an interruption: the next prompt may come at any moment.
-      if (had && end.how === 'finished' && !(await readState(sd)).running) await maybeGc(projectDir, sd, { log: shadowLog }).catch(() => {});
+      const st = await readState(sd);
+      if (had && end.how === 'finished' && !st.running && !st.calls) await maybeGc(projectDir, sd, { log: shadowLog }).catch(() => {});
       await flush();
       return;
     }
@@ -794,7 +867,7 @@ export async function runHook(argv: string[], stdinText: string, env: NodeJS.Pro
         // PostToolUse, or PostToolUseFailure (a failed, interrupted or timed-out call): handled the same, so a failed call
         // does not leave its window open until Stop. Closed even when trackBash was switched off meanwhile: no window
         // should wait for Stop for nothing.
-        const linked = (await readState(sd)).linked ?? [];
+        const linked = linksOf(await readState(sd), sessionId);
         await closeWindowIn(sd, projectDir, key, { ...ctx, deadline: share(runDeadline, 1 + linked.length) });
         for (let i = 0; i < linked.length; i++) {
           const dir = linked[i];
@@ -820,14 +893,14 @@ export async function runHook(argv: string[], stdinText: string, env: NodeJS.Pro
       const ownerDir = storageDirFor(route.root, env);
       const o0 = await readState(ownerDir);
       if (!(o0.running && o0.lockedBy !== sd)) {
-        const linked = await withSnapshotLock(sd, async () => (await addLinked(sd, ownerDir), true)); // link first, so Stop always finds it
+        const linked = await withSnapshotLock(sd, async () => (await addLinked(sd, ownerDir, sessionId), true)); // link first, so Stop always finds it
         if (linked === undefined) shadowLog('snapshot lock busy; routed edit not linked');
         else {
           const locked = await withSnapshotLock(ownerDir, async () => {
             const o = await readState(ownerDir);
             if (o.running && o.lockedBy !== sd) return; // its own live session (or another's): leave its state alone
             if (!(await readState(sd)).running) return; // late: the session already stopped
-            const turnStartedAt = (await readState(sd)).turnStartedAt;
+            const turnStartedAt = startOf(await readState(sd), sessionId);
             await updateState(ownerDir, (cur) => {
               cur.running = true;
               cur.lockedBy = sd;
