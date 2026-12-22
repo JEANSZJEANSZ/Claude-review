@@ -1,0 +1,114 @@
+// Turns per Claude session in one folder: pure functions on a ReviewState, no file access. Callers hold the folder's
+// snapshot lock and write the result (state.ts). `running` is the summary that the extension, the storage admin and
+// older versions read; every function here returns it recomputed.
+import type { ReviewState, TurnEntry } from '../shared/types';
+
+/** An open turn without any hook activity for this long counts as crashed. */
+export const TURN_DEAD_MS = 30 * 60_000;
+/** `seenAt` is written at most this often. */
+const SEEN_EVERY_MS = 60_000;
+const DAY_MS = 86_400_000;
+
+/**
+ * `running`: any open turn, or a running folder that another session locked. A folder that is no longer running drops
+ * what belongs to a running one: that lock, the windows and snapshots, and the folder-wide `unfinishedSince`.
+ */
+function settle(st: ReviewState): ReviewState {
+  if (Object.values(st.turns ?? {}).some((t) => t.open) || (st.running && st.lockedBy)) return { ...st, running: true };
+  return {
+    ...st,
+    running: false,
+    lockedBy: undefined,
+    unfinishedSince: undefined,
+    calls: undefined,
+    snapshot: undefined,
+    nestedSnapshots: undefined,
+    nestedRepos: undefined,
+    nestedScan: undefined,
+  };
+}
+
+/** Unseen for TURN_DEAD_MS. A `seenAt` in the future (the clock was set back) counts too, except a small clock correction. */
+const unseenTooLong = (t: TurnEntry, now: number): boolean => now - t.seenAt >= TURN_DEAD_MS || t.seenAt - now > SEEN_EVERY_MS;
+
+const interrupted = (t: TurnEntry): TurnEntry => ({ ...t, open: false, unfinishedSince: t.unfinishedSince ?? t.startedAt });
+
+/** Start of the session's latest turn here; 0 when none is recorded. It also identifies that turn. */
+export function turnStart(st: ReviewState, sessionId: string): number {
+  return st.turns?.[sessionId]?.startedAt ?? 0;
+}
+
+/**
+ * The next prompt leaves copies captured at or after this time pending (0: all of them); undefined: it keeps all. With
+ * an entry for the session: its own unfinished turns. Without one, or without a session: the 0.6.0 rule, by folder.
+ */
+export function pendingSince(st: ReviewState, sessionId?: string): number | undefined {
+  const t = sessionId ? st.turns?.[sessionId] : undefined;
+  if (t) return t.unfinishedSince ?? (t.open ? t.startedAt : undefined);
+  return st.running ? st.unfinishedSince ?? st.turnStartedAt ?? 0 : undefined;
+}
+
+/**
+ * UserPromptSubmit. A turn of this session that is still open never reached its end: it counts as unfinished. Finished
+ * entries are dropped after a day; unfinished ones after 90 days, when Claude Code has long deleted the session.
+ */
+export function openTurn(st: ReviewState, sessionId: string, now: number): ReviewState {
+  const own = pendingSince(st, sessionId);
+  const marks = [pendingSince(st), own].filter((t): t is number => t !== undefined);
+  const others = Object.entries(st.turns ?? {}).filter(([, t]) => t.open || now - t.seenAt < (t.unfinishedSince === undefined ? DAY_MS : 90 * DAY_MS));
+  const entry: TurnEntry = { startedAt: now, seenAt: now, open: true, ...(own !== undefined ? { unfinishedSince: own } : {}) };
+  return settle({
+    ...st,
+    turnStartedAt: now,
+    unfinishedSince: marks.length > 0 ? Math.min(...marks) : undefined,
+    turns: { ...Object.fromEntries(others), [sessionId]: entry },
+  });
+}
+
+/**
+ * End the turn that began at `startedAt` (0: no turn was recorded, it began under an older version). Changes nothing when
+ * the session's entry is another turn by now. 'finished' frees its changes for the next prompt; 'interrupted' keeps
+ * them, and those of earlier unfinished turns, pending.
+ */
+export function endTurn(st: ReviewState, sessionId: string, startedAt: number, how: 'finished' | 'interrupted', now: number = Date.now()): ReviewState {
+  if (turnStart(st, sessionId) !== startedAt) return st;
+  const cur = st.turns?.[sessionId];
+  if (!cur && how === 'finished') return settle(st);
+  const { unfinishedSince: _, ...rest } = cur ?? { startedAt: 0 };
+  const since = cur ? interrupted(cur).unfinishedSince : pendingSince(st) ?? 0;
+  const entry: TurnEntry = { ...rest, seenAt: now, open: false, ...(how === 'interrupted' ? { unfinishedSince: since } : {}) };
+  return settle({ ...st, turns: { ...st.turns, [sessionId]: entry } });
+}
+
+/**
+ * A tool call: the session is alive. Returns false when there is nothing to write: no entry, seen under a minute ago, or
+ * the turn finished normally. A turn that was only taken for dead (dropDeadTurns, Unlock: `seenAt` is old) is open
+ * again, because Claude was busy with one very long call. A turn that a hook ended has a fresh `seenAt`, so a late
+ * PostToolUse or a background agent does not reopen it.
+ */
+export function touchTurn(st: ReviewState, sessionId: string, now: number): ReviewState | false {
+  const t = st.turns?.[sessionId];
+  if (!t || (!t.open && t.unfinishedSince === undefined)) return false;
+  const unseen = now - t.seenAt;
+  if (unseen >= 0 && unseen < SEEN_EVERY_MS) return false;
+  const open = t.open || unseenTooLong(t, now);
+  return { ...st, running: st.running || open, turns: { ...st.turns, [sessionId]: { ...t, open, seenAt: now } } };
+}
+
+/** Open turns (except session `except`) unseen for TURN_DEAD_MS become interrupted, so a crashed session never holds the lock. */
+export function dropDeadTurns(st: ReviewState, now: number, except?: string): ReviewState {
+  const dead = Object.entries(st.turns ?? {}).filter(([id, t]) => id !== except && t.open && unseenTooLong(t, now));
+  if (dead.length === 0) return st;
+  return settle({ ...st, turns: { ...st.turns, ...Object.fromEntries(dead.map(([id, t]) => [id, interrupted(t)])) } });
+}
+
+/** Unlock, or a Stop where nobody reports interrupted turns: every open turn becomes interrupted. `linked` stays, so the next prompt treats those folders as after Esc. */
+export function endAllTurns(st: ReviewState): ReviewState {
+  const turns = st.turns && Object.fromEntries(Object.entries(st.turns).map(([id, t]) => [id, t.open ? interrupted(t) : t]));
+  return settle({ ...st, running: false, turns });
+}
+
+/** Give up the lock of another folder's session (`lockedBy`) or of a turn without an entry; the folder's own open turns stay. */
+export function releaseLock(st: ReviewState): ReviewState {
+  return settle({ ...st, running: false, lockedBy: undefined, calls: undefined });
+}

@@ -24,7 +24,7 @@ export interface AutoKeepOptions {
    * rule in 0.8.0, copies without sessionId). Unset: every copy follows `capturedIn` (the 0.5.0 rule).
    */
   sessionId?: string;
-  /** Like `capturedIn`, but for copies carrying this session's id (used while a turn is still marked running). Absent: own copies are always kept. */
+  /** Like `capturedIn`, but for copies carrying this session's id (used when this session has an unfinished turn). Absent: own copies are always kept. */
   ownCapturedIn?: (capturedAt: number | undefined) => boolean;
 }
 

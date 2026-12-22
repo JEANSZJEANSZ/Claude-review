@@ -38,6 +38,7 @@ const diffTabs = () =>
 suite('turn lifecycle', () => {
   const w = vscode.window as any;
   const realWarn = w.showWarningMessage;
+  const realInfo = w.showInformationMessage;
 
   setup(async () => {
     await vscode.commands.executeCommand('workbench.action.closeAllEditors');
@@ -55,6 +56,7 @@ suite('turn lifecycle', () => {
 
   teardown(async () => {
     w.showWarningMessage = realWarn;
+    w.showInformationMessage = realInfo;
     (await testApi()).lifecycle.setNow(Date.now);
     await writeState(storage(), false);
     await vscode.commands.executeCommand('workbench.action.closeAllEditors');
@@ -84,6 +86,44 @@ suite('turn lifecycle', () => {
     assert.strictEqual(fs.readFileSync(path.join(wsDir(), 'a.txt'), 'utf8'), 'changed by claude\n');
   });
 
+  test('after an interrupted turn the actions work at once', async () => {
+    const api = await testApi();
+    const file = path.join(wsDir(), 'a.txt');
+    const env = { ...process.env, CLAUDE_PROJECT_DIR: wsDir() };
+    const run = (event: string, extra: object = {}) => runHook(['--claude-review', event], JSON.stringify({ session_id: 'esc', ...extra }), env);
+    await run('UserPromptSubmit');
+    await run('PreToolUse', { tool_name: 'Edit', tool_input: { file_path: file } });
+    fs.writeFileSync(file, 'changed by claude\n');
+    await allRunning(true);
+    await run('Interrupt'); // Esc
+    await allRunning(false);
+    await waitFor(() => [...api.stores.values()].some((s: any) => s.files.length === 1));
+    w.showWarningMessage = async () => 'Reject All';
+    await vscode.commands.executeCommand('claudeReview.rejectAll');
+    await waitFor(() => fs.readFileSync(file, 'utf8') === 'original\n');
+    await waitFor(() => !fs.existsSync(baselinePath(storage(), 'a.txt')));
+  });
+
+  test("Unlock leaves a crashed turn's changes pending at the next prompt", async () => {
+    const api = await testApi();
+    const file = path.join(wsDir(), 'a.txt');
+    const env = { ...process.env, CLAUDE_PROJECT_DIR: wsDir() };
+    const run = (event: string, extra: object = {}) => runHook(['--claude-review', event], JSON.stringify({ session_id: 'crash', ...extra }), env);
+    let clock = Date.now();
+    api.lifecycle.setNow(() => clock);
+    await run('UserPromptSubmit');
+    await run('PreToolUse', { tool_name: 'Edit', tool_input: { file_path: file } });
+    fs.writeFileSync(file, 'changed by claude\n');
+    await allRunning(true);
+    await waitFor(() => [...api.stores.values()].some((s: any) => s.files.length === 1));
+    clock = Date.now() + 31 * 60_000;
+    w.showWarningMessage = async () => 'Unlock';
+    await vscode.commands.executeCommand('claudeReview.unlock');
+    await allRunning(false);
+    await run('UserPromptSubmit');
+    assert.ok(fs.existsSync(baselinePath(storage(), 'a.txt')), 'the crashed turn is not auto-kept');
+  });
+
   test('stale running offers unlock', async () => {
     const api = await testApi();
     let clock = Date.now();
@@ -111,6 +151,21 @@ suite('turn lifecycle', () => {
     await waitFor(() => !api.statusBar.text.includes('stale'));
     assert.strictEqual(api.statusBar.command, 'claudeReview.openOverview');
     assert.strictEqual(api.lifecycle.contextValues().running, false);
+  });
+
+  test('Unlock works after the clock was set back', async () => {
+    const api = await testApi();
+    await writeState(storage(), true); // the last sign of life: two hours in the future from here on
+    await allRunning(true);
+    let clock = Date.now() - 2 * 3_600_000;
+    api.lifecycle.now = () => clock; // not setNow: the window was open meanwhile, so its last activity is in the future too
+    api.lifecycle.check();
+    clock += 31 * 60_000;
+    api.lifecycle.check();
+    assert.strictEqual(api.statusBar.text, 'Claude Review: locked (stale)');
+    w.showWarningMessage = async () => 'Unlock';
+    await vscode.commands.executeCommand('claudeReview.unlock');
+    await allRunning(false);
   });
 
   test('declining unlock keeps the lock', async () => {
@@ -176,7 +231,10 @@ suite('turn lifecycle', () => {
       await waitFor(() => [...api.stores.values()].some((s: any) => s.files.length === 1));
       return 'Unlock';
     };
+    const infos: string[] = [];
+    w.showInformationMessage = async (m: string) => void infos.push(m);
     await vscode.commands.executeCommand('claudeReview.unlock');
+    assert.deepStrictEqual(infos, ['Claude Review: still locked, because Claude is active.']);
     assert.ok([...api.stores.values()].every((s: any) => s.running));
     assert.ok(api.statusBar.text.includes('editing'), api.statusBar.text);
   });

@@ -2,7 +2,26 @@ import crypto from 'node:crypto';
 import { promises as fsp } from 'node:fs';
 import { statePath } from '../shared/paths';
 import { retryTransient } from '../shared/retry';
-import type { CallWindow, ReviewState } from '../shared/types';
+import type { CallWindow, ReviewState, TurnEntry } from '../shared/types';
+
+/** The valid entries of a parsed `turns` object; undefined when there are none. `startedAt` 0 means an unknown start. */
+function readTurns(raw: unknown): Record<string, TurnEntry> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const time = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0;
+  const turns: Record<string, TurnEntry> = {};
+  for (const [id, t] of Object.entries<any>(raw)) {
+    if (!id || !t || typeof t !== 'object' || !time(t.startedAt)) continue;
+    const linked = Array.isArray(t.linked) ? t.linked.filter((d: unknown): d is string => typeof d === 'string' && d.length > 0) : [];
+    turns[id] = {
+      startedAt: t.startedAt,
+      seenAt: time(t.seenAt) ? t.seenAt : t.startedAt,
+      open: t.open === true,
+      ...(time(t.unfinishedSince) ? { unfinishedSince: t.unfinishedSince } : {}),
+      ...(linked.length > 0 ? { linked } : {}),
+    };
+  }
+  return Object.keys(turns).length > 0 ? turns : undefined;
+}
 
 /** Serialise `state` (empty collections dropped) to state.json through a uniquely named temp file, so concurrent writers never share one. */
 async function persist(storageDir: string, input: Partial<ReviewState> & { running: boolean }): Promise<void> {
@@ -11,7 +30,8 @@ async function persist(storageDir: string, input: Partial<ReviewState> & { runni
   const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
   const state: ReviewState = { running: input.running, updatedAt: new Date().toISOString() };
   if (input.turnStartedAt) state.turnStartedAt = input.turnStartedAt;
-  if (input.running && typeof input.unfinishedSince === 'number' && input.unfinishedSince >= 0) state.unfinishedSince = input.unfinishedSince; // only while running: any unlock drops it
+  if (input.running && typeof input.unfinishedSince === 'number' && input.unfinishedSince >= 0) state.unfinishedSince = input.unfinishedSince; // only while running: any unlock drops it (each turn entry keeps its own)
+  if (input.turns && Object.keys(input.turns).length > 0) state.turns = input.turns;
   if (input.snapshot) state.snapshot = input.snapshot;
   if (input.nestedSnapshots && Object.keys(input.nestedSnapshots).length > 0) state.nestedSnapshots = input.nestedSnapshots;
   if (input.nestedRepos) state.nestedRepos = input.nestedRepos; // an explicit empty list means "scanned, none"; undefined means a 0.3.1 state
@@ -68,6 +88,8 @@ export async function readState(storageDir: string): Promise<ReviewState> {
       };
       if (typeof parsed.turnStartedAt === 'number' && Number.isFinite(parsed.turnStartedAt) && parsed.turnStartedAt > 0) state.turnStartedAt = parsed.turnStartedAt;
       if (typeof parsed.unfinishedSince === 'number' && Number.isFinite(parsed.unfinishedSince) && parsed.unfinishedSince >= 0) state.unfinishedSince = parsed.unfinishedSince;
+      const turns = readTurns(parsed.turns);
+      if (turns) state.turns = turns;
       if (typeof parsed.snapshot === 'string' && parsed.snapshot) state.snapshot = parsed.snapshot;
       if (typeof parsed.lockedBy === 'string' && parsed.lockedBy) state.lockedBy = parsed.lockedBy;
       if (parsed.nestedSnapshots && typeof parsed.nestedSnapshots === 'object' && !Array.isArray(parsed.nestedSnapshots)) {

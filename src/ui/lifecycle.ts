@@ -1,5 +1,7 @@
 import * as vscode from 'vscode';
-import { writeState } from '../hook/state';
+import { withSnapshotLock } from '../hook/shadow';
+import { updateState } from '../hook/state';
+import { endAllTurns } from '../hook/turns';
 import { storageDirFor } from '../shared/paths';
 import type { ReviewStatusBar } from './statusBar';
 import type { StoreSet } from './stores';
@@ -46,6 +48,7 @@ export class Lifecycle implements vscode.Disposable {
 
   /** Re-evaluate the stale rule against the clock. */
   check(): void {
+    if (this.now() < this.lastActivity) this.lastActivity = this.now(); // the clock was set back
     const stale = this.set.running && this.now() - this.lastActivity > STALE_MS;
     if (stale === this.stale) return;
     this.stale = stale;
@@ -76,8 +79,12 @@ export class Lifecycle implements vscode.Disposable {
   }
 
   private async unlock(): Promise<void> {
+    const refused = () => void vscode.window.showInformationMessage('Claude Review: still locked, because Claude is active.');
     this.check();
-    if (!this.stale) return;
+    if (!this.stale) {
+      if (this.set.running) refused();
+      return;
+    }
     const ok = await vscode.window.showWarningMessage(
       'Claude has been running for over 30 minutes without activity; it may have crashed. Unlock the review?',
       { modal: true },
@@ -85,13 +92,32 @@ export class Lifecycle implements vscode.Disposable {
     );
     // Activity or a new turn may have happened while the modal was open.
     this.check();
-    if (ok !== 'Unlock' || !this.stale) return;
+    if (ok !== 'Unlock') return;
+    if (!this.stale) {
+      if (this.set.running) refused();
+      return;
+    }
+    let active = false;
     try {
       for (const folder of this.set.folders()) {
-        if (this.set.storeFor(folder)?.running) await writeState(storageDirFor(folder.uri.fsPath, process.env), false);
+        if (!this.set.storeFor(folder)?.running) continue;
+        const dir = storageDirFor(folder.uri.fsPath, process.env);
+        const unlock = async () => {
+          await updateState(dir, (st) => {
+            // A hook that wrote while we waited for the lock means Claude is alive. No readable time, or one in the
+            // future (the clock was set back), says nothing: unlock.
+            const age = this.now() - Date.parse(st.updatedAt);
+            if (!(age >= 0 && age <= STALE_MS)) return endAllTurns(st);
+            active = true;
+            return false;
+          });
+          return true;
+        };
+        if ((await withSnapshotLock(dir, unlock)) === undefined) await unlock(); // the user asked: a stuck lock does not stop it
       }
     } catch (e) {
       void vscode.window.showErrorMessage(`Claude Review: could not unlock: ${e instanceof Error ? e.message : String(e)}`);
     }
+    if (active) refused();
   }
 }

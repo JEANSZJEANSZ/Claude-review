@@ -3,6 +3,7 @@ import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { storageDirFor } from '../shared/paths';
 import { MSG_RUNNING, deleteStorage } from '../store/storageAdmin';
+import { turnEndSupported } from './claudeVersion';
 import { refreshWithRetry } from './refreshKnown';
 import { allCommands, writeErrorHint, hooksUpToDate, isEnabled, mergeHooks, parseSettings, SettingsParseError } from './settings';
 import {
@@ -37,6 +38,9 @@ class PreviewProvider implements vscode.TextDocumentContentProvider {
     return this.docs.get(uri.toString()) ?? '';
   }
 }
+
+/** Whether the installed Claude Code extension knows the hook events that end a turn without Stop. */
+const turnEnd = (): boolean => turnEndSupported(vscode.extensions.getExtension('anthropic.claude-code')?.packageJSON?.version);
 
 const settingsFile = (folder: vscode.WorkspaceFolder): string => settingsFilePath(folder.uri.fsPath);
 
@@ -176,7 +180,7 @@ export function registerInstaller(ctx: vscode.ExtensionContext, out: vscode.Outp
       try {
         const file = settingsFile(folder);
         const oldText = readText(file);
-        const newText = serialize(mergeHooks(parseSettings(oldText ?? ''), hookJs));
+        const newText = serialize(mergeHooks(parseSettings(oldText ?? ''), hookJs, { turnEnd: turnEnd() }));
         plans.push({ folder, file, oldText, newText });
       } catch (e) {
         failures.push(`${folder.name}: ${errText(e)}`);
@@ -375,6 +379,7 @@ export function registerInstaller(ctx: vscode.ExtensionContext, out: vscode.Outp
     refreshOthers = refreshWithRetry({
       extensionDir: ctx.extensionPath,
       hookJs,
+      turnEnd: turnEnd(),
       // Read at call time: a project opened since the first run is the open-folder refresh's job.
       skip: (dir) => (vscode.workspace.workspaceFolders ?? []).some((f) => norm(f.uri.fsPath) === norm(dir)),
       deadlineMs: 60000,
@@ -416,9 +421,9 @@ async function refreshStalePaths(
         if (text === undefined) continue;
         const settings = parseSettings(text);
         if (!isEnabled(settings)) continue;
-        if (hooksUpToDate(settings, want, norm)) continue;
-        await writeSettings(file, mergeHooks(settings, hookJs));
-        out.appendLine(`refreshed stale hook path/matcher/command in ${file}`);
+        if (hooksUpToDate(settings, want, norm, { turnEnd: turnEnd() })) continue;
+        await writeSettings(file, mergeHooks(settings, hookJs, { turnEnd: turnEnd() }));
+        out.appendLine(`refreshed stale hook path/matcher/command/events in ${file}`);
       } catch (e) {
         out.appendLine(`refresh failed for ${folder.uri.fsPath}: ${e instanceof Error ? e.message : String(e)}`);
       }

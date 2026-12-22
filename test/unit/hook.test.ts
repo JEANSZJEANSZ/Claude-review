@@ -443,6 +443,59 @@ describe('session id on baselines', () => {
   }, 60_000);
 });
 
+describe('Interrupt and StopFailure with real snapshots', () => {
+  test.each(['Interrupt', 'StopFailure'])('%s: unlocks the folder and records shell changes; the next prompt keeps nothing of that turn', async (event) => {
+    const e = { ...env, CLAUDE_PROJECT_DIR: proj };
+    const sd = storageDirFor(proj, env);
+    write(proj, 'sh.txt', 'before\n');
+    const run = (ev: string, extra: object = {}) => runHook(['--claude-review', ev], JSON.stringify({ session_id: 's-1', cwd: proj, ...extra }), e);
+    await run('UserPromptSubmit');
+    await run('PreToolUse', { tool_name: 'Bash', tool_use_id: 'T1', tool_input: { command: 'x' } });
+    write(proj, 'sh.txt', 'half done\n'); // Esc: no PostToolUse
+    await run(event);
+    const st = await readState(sd);
+    expect(st.running).toBe(false);
+    expect(st.calls).toBeUndefined();
+    expect(readBaseline(proj, 'sh.txt')).toMatchObject({ content: 'before\n', sessionId: 's-1' });
+    await run('UserPromptSubmit');
+    expect(existsSync(baselinePath(sd, 'sh.txt'))).toBe(true);
+    expect((await readState(sd)).running).toBe(true);
+  }, 60_000);
+  test.each(['Interrupt', 'StopFailure', 'SessionEnd'])('built dist/hook.js: %s exits 0, prints nothing and unlocks', async (event) => {
+    const sd = storageDirFor(proj, env);
+    mkdirSync(sd, { recursive: true });
+    writeFileSync(join(sd, 'config.json'), JSON.stringify({ trackBash: false }));
+    for (const ev of ['UserPromptSubmit', event]) {
+      const r = spawnSync('node', ['dist/hook.js', '--claude-review', ev], { input: JSON.stringify({ session_id: 's-1' }), env: { ...env, CLAUDE_PROJECT_DIR: proj }, timeout: 60_000 });
+      expect(r.status).toBe(0);
+      expect(r.stdout.toString()).toBe('');
+      expect((await readState(sd)).running).toBe(ev === 'UserPromptSubmit');
+    }
+  }, 60_000);
+});
+
+describe('file-time probe', () => {
+  test('its answer goes under the storage root of the env runHook received, not the one of the process', async () => {
+    const e = { ...env, CLAUDE_PROJECT_DIR: proj };
+    const other = await fsp.mkdtemp(join(os.tmpdir(), 'cr-home2-')); // stands in for the real ~/.claude-review
+    vi.stubEnv('CLAUDE_REVIEW_HOME', other);
+    try {
+      write(proj, 'p.txt', 'x\n');
+      await runHook(['--claude-review', 'UserPromptSubmit'], '{}', e);
+      await runHook(pre, JSON.stringify({ tool_name: 'Bash', tool_use_id: 'T1', tool_input: { command: 'x' } }), e);
+      const probe = join(home, 'fs-probe.json');
+      expect(existsSync(probe)).toBe(true);
+      rmSync(probe);
+      await runHook(['--claude-review', 'Stop'], '{}', e); // closes the window: the second place that asks
+      expect(existsSync(probe)).toBe(true);
+      expect(existsSync(join(other, 'fs-probe.json'))).toBe(false);
+    } finally {
+      vi.unstubAllEnvs();
+      await fsp.rm(other, { recursive: true, force: true });
+    }
+  }, 60_000);
+});
+
 describe('last-used.json', () => {
   const ups = ['--claude-review', 'UserPromptSubmit'];
   const lastUsedFile = () => join(storageDirFor(proj, env), 'last-used.json');
