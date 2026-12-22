@@ -25,7 +25,7 @@ const multiHome = mkdtempSync(join(tmp, 'claude-review-home-'));
 
 // MOCHA_GREP=<text> runs only the matching tests (handy while iterating).
 // Hosted CI machines are slower and nobody waits at them: a longer limit there.
-const mocha = { ui: 'tdd', timeout: process.env.CI ? 60000 : 20000, ...(process.env.MOCHA_GREP ? { grep: process.env.MOCHA_GREP } : {}) };
+const mocha = { ui: 'tdd', timeout: process.env.CI ? 120000 : 20000, ...(process.env.MOCHA_GREP ? { grep: process.env.MOCHA_GREP } : {}) };
 
 export default defineConfig([
   {

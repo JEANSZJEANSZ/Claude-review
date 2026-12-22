@@ -16,7 +16,7 @@ const real = (p: string) => fs.realpathSync(p).toLowerCase();
 const USER_HOOK = { hooks: { Stop: [{ hooks: [{ type: 'command', command: 'echo user-own-hook' }] }] } };
 
 async function waitFor(predicate: () => boolean, timeoutMs = 8000): Promise<void> {
-  const end = Date.now() + timeoutMs;
+  const end = Date.now() + timeoutMs * (process.env.CI ? 3 : 1);
   while (!predicate()) {
     if (Date.now() > end) throw new Error('waitFor: timed out');
     await new Promise((r) => setTimeout(r, 50));

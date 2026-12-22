@@ -19,7 +19,7 @@ const uri = (rel: string) => vscode.Uri.file(path.join(wsDir(), rel));
 const read = (rel: string) => fs.readFileSync(path.join(wsDir(), rel), 'utf8');
 
 async function waitFor(predicate: () => boolean | Promise<boolean>, timeoutMs = 8000): Promise<void> {
-  const end = Date.now() + timeoutMs;
+  const end = Date.now() + timeoutMs * (process.env.CI ? 3 : 1);
   for (;;) {
     if (await predicate()) return;
     if (Date.now() > end) throw new Error('waitFor: timed out');

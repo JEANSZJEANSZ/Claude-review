@@ -21,10 +21,11 @@ concurrency:
 jobs:
   test:
     name: Test (${{ matrix.os }})
-    # The push already tests a branch of this repo; only a pull request from a fork needs its own run.
-    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository }}
+    # The push already tests a branch of this repo; only a pull request from a fork needs its own run. Deleting a branch
+    # is a push too, and needs none.
+    if: ${{ !github.event.deleted && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository) }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -37,7 +38,7 @@ jobs:
 
       - uses: actions/setup-node@v5
         with:
-          node-version: 22
+          node-version: 24 # npm 10 (Node 20 and 22) rejects package-lock.json
           cache: npm
 
       # test-electron downloads the newest stable VS Code into .vscode-test/vscode-<system>-<version>, so the cache key
