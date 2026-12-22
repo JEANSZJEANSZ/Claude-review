@@ -6,6 +6,7 @@ import { captureBaseline } from '../../src/hook/capture';
 import { writeState } from '../../src/hook/state';
 import { storageDirFor } from '../../src/shared/paths';
 import { retryTransient } from '../../src/shared/retry';
+import { requireFocus } from './focus';
 
 async function testApi(): Promise<any> {
   const ext = vscode.extensions.getExtension('MarqoChocolate.claude-review')!;
@@ -144,7 +145,8 @@ suite('edge cases', () => {
     await revertDoc(doc);
   });
 
-  test('dirty buffer on rejectFile', async () => {
+  test('dirty buffer on rejectFile', async function () {
+    await requireFocus(this);
     await simulateClaude('a.txt', '1\n2\n', 'X\n2\n');
     const doc = await loadDoc('a.txt');
     await vscode.window.showTextDocument(doc);

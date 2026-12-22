@@ -299,7 +299,7 @@ suite('generate commit message', () => {
     const origPath = process.env.PATH;
     try {
       fs.writeFileSync(path.join(folder, name), '');
-      process.env.PATH = `;"${folder}";;`;
+      process.env.PATH = ['', `"${folder}"`, '', ''].join(path.delimiter);
       assert.strictEqual(whichOnPath(name), path.join(folder, name));
       assert.strictEqual(whichOnPath('claude-review-no-such-binary'), undefined);
     } finally {

@@ -6,6 +6,7 @@ import { captureBaseline } from '../../src/hook/capture';
 import { writeState } from '../../src/hook/state';
 import { storageDirFor } from '../../src/shared/paths';
 import { retryTransient } from '../../src/shared/retry';
+import { requireFocus } from './focus';
 
 async function testApi(): Promise<any> {
   const ext = vscode.extensions.getExtension('MarqoChocolate.claude-review')!;
@@ -229,7 +230,8 @@ suite('hunk review', () => {
     assert.strictEqual(read('a.txt'), '1\n2\n3\nY\nuser\n');
   });
 
-  test('Ctrl+Z after reject restores Claude version', async () => {
+  test('Ctrl+Z after reject restores Claude version', async function () {
+    await requireFocus(this);
     await simulateClaude({ modify: 'a.txt', from: '1\n2\n', to: 'X\n2\n' });
     const ed = await openText('a.txt', 0);
     await vscode.commands.executeCommand('claudeReview.rejectHunk');
