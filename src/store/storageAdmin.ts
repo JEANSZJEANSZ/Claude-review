@@ -12,6 +12,7 @@ import { readState } from '../hook/state';
 import { lockWanted, withSnapshotLock } from '../hook/shadow';
 import { liveRoot, readRootMarker, storageRoot } from '../shared/paths';
 import { retryTransient } from '../shared/retry';
+import { historySize, listTurns, type HistorySize } from './history';
 
 export const STORAGE_ID_RE = /^[0-9a-f]{16}$/;
 export const MSG_RUNNING = 'Claude is running in this folder; try again when it stops.';
@@ -23,6 +24,9 @@ export interface StorageEntry {
   sizeBytes: number;
   lastUsedAt: number;
   pending: number;
+  history: HistorySize;
+  /** The history folder is there but cannot be listed: `history` is then all zero and says nothing. */
+  historyUnreadable?: true;
   missing: boolean;
   open: boolean;
   running: boolean;
@@ -122,6 +126,8 @@ export async function listStorage(root: string = storageRoot(), opts: { sizes?: 
     if (!d.isDirectory() || d.isSymbolicLink() || !STORAGE_ID_RE.test(d.name)) continue;
     const dir = path.join(root, d.name);
     const projectDir = projectDirOf(dir);
+    // One folder with a broken history must not hide the others.
+    const history = await historySize(dir).catch(() => undefined);
     out.push({
       id: d.name,
       dir,
@@ -129,6 +135,8 @@ export async function listStorage(root: string = storageRoot(), opts: { sizes?: 
       sizeBytes: opts.sizes === false ? 0 : await dirSize(dir),
       lastUsedAt: lastUsed(dir),
       pending: pendingCount(dir),
+      history: history ?? { turns: 0, restores: 0, bytes: 0 },
+      ...(history ? {} : { historyUnreadable: true as const }),
       missing: projectDir !== undefined && !existsSync(projectDir),
       open: liveRoot(dir) !== undefined,
       running: (await readState(dir).catch(() => undefined))?.running === true,
@@ -137,13 +145,41 @@ export async function listStorage(root: string = storageRoot(), opts: { sizes?: 
   return out;
 }
 
-export type DeleteResult = { ok: true } | { ok: false; reason: 'running' | 'locked' | 'pending' | 'open' | 'not-a-storage-dir' | 'failed' };
+export type DeleteResult = { ok: true } | { ok: false; reason: 'running' | 'locked' | 'pending' | 'history' | 'open' | 'not-a-storage-dir' | 'failed' };
 export interface DeleteOptions {
   allowPending?: boolean;
   allowOpen?: boolean;
+  /**
+   * Delete whatever history there is. Without it only the entries named to `approveHistoryDelete` may go: `allowPending`
+   * says nothing about history.
+   */
+  allowHistory?: boolean;
   /** Auto-prune only. Epoch ms: a folder still marked running, but not written or used since then, counts as crashed and not as running. */
   allowStaleRunning?: number;
   root?: string;
+}
+
+const dirKey = (dir: string): string => (process.platform === 'win32' ? path.resolve(dir).toLowerCase() : path.resolve(dir));
+
+/**
+ * The history entries the user agreed to delete, per storage folder, for the next `deleteStorage` of that folder.
+ * Disable asks and deletes in different places, and a prompt that ran in between must keep its history.
+ */
+const approvedHistory = new Map<string, ReadonlySet<string>>();
+
+/** `undefined` withdraws an earlier approval. */
+export function approveHistoryDelete(storageDir: string, turnIds: readonly string[] | undefined): void {
+  if (turnIds) approvedHistory.set(dirKey(storageDir), new Set(turnIds));
+  else approvedHistory.delete(dirKey(storageDir));
+}
+
+/** Why the history in `dir` keeps the folder; undefined when all of it may go. */
+async function historyRefusal(dir: string, approved: ReadonlySet<string> | undefined): Promise<'history' | 'failed' | undefined> {
+  try {
+    return (await listTurns(dir)).some((t) => !approved?.has(t.record.turnId)) ? 'history' : undefined;
+  } catch {
+    return 'failed'; // cannot be listed, so there may be some
+  }
 }
 
 // waitMs 0 makes one attempt (and one more right after stealing a stale lock): a live holder means refuse at once.
@@ -236,6 +272,8 @@ export async function deleteStorage(dir: string, opts: DeleteOptions = {}): Prom
   const root = opts.root ?? storageRoot();
   if (!(await isStorageDir(dir, root))) return { ok: false, reason: 'not-a-storage-dir' };
   const abs = path.resolve(dir);
+  const approved = approvedHistory.get(dirKey(abs));
+  approvedHistory.delete(dirKey(abs)); // good for one attempt only
   if (!existsSync(abs)) return { ok: true }; // withSnapshotLock would create it
   let aside: string | undefined;
   const res = await withSnapshotLock<DeleteResult>(
@@ -255,6 +293,10 @@ export async function deleteStorage(dir: string, opts: DeleteOptions = {}): Prom
         if (copies === undefined) return { ok: false, reason: 'failed' };
         if (copies.length > 0) return { ok: false, reason: 'pending' };
       }
+      if (!opts.allowHistory) {
+        const why = await historyRefusal(abs, approved);
+        if (why) return { ok: false, reason: why };
+      }
       if (liveRoot(abs) !== undefined && !opts.allowOpen) return { ok: false, reason: 'open' };
       const target = path.join(path.dirname(abs), `${path.basename(abs)}${opts.allowPending ? CONFIRMED_INFIX : ASIDE_INFIX}${crypto.randomBytes(4).toString('hex')}`);
       try {
@@ -267,6 +309,13 @@ export async function deleteStorage(dir: string, opts: DeleteOptions = {}): Prom
         if (late === undefined || late.length > 0) {
           if (await putBack(target, abs)) aside = target; // no copies in it any more
           return { ok: false, reason: late ? 'pending' : 'failed' };
+        }
+      }
+      if (!opts.allowHistory) {
+        const why = await historyRefusal(target, approved);
+        if (why) {
+          if (await putBack(target, abs)) aside = target;
+          return { ok: false, reason: why };
         }
       }
       aside = target;
@@ -285,8 +334,8 @@ export async function deleteStorage(dir: string, opts: DeleteOptions = {}): Prom
 
 export type DisablePlan =
   | { kind: 'refuse'; reason: 'running' | 'locked' | 'unreadable' } // unreadable: the copies cannot be listed, so there may be some
-  | { kind: 'delete' } // nothing pending: delete without asking
-  | { kind: 'ask'; pending: number };
+  | { kind: 'delete' } // nothing pending and no history: delete without asking
+  | { kind: 'ask'; pending: number; history: HistorySize };
 
 /**
  * What Disable should do about one folder's storage. Only decides what to ask: the delete itself goes through
@@ -299,7 +348,9 @@ export async function planDisable(storageDir: string): Promise<DisablePlan> {
   if (got === undefined) return { kind: 'refuse', reason: 'locked' };
   const copies = copiesIn(storageDir);
   if (copies === undefined) return { kind: 'refuse', reason: 'unreadable' };
-  return copies.length > 0 ? { kind: 'ask', pending: copies.length } : { kind: 'delete' };
+  const history = await historySize(storageDir).catch(() => undefined);
+  if (history === undefined) return { kind: 'refuse', reason: 'unreadable' };
+  return copies.length > 0 || history.turns + history.restores > 0 ? { kind: 'ask', pending: copies.length, history } : { kind: 'delete' };
 }
 
 const DAY_MS = 86_400_000;
@@ -318,7 +369,7 @@ export interface PruneResult {
 
 /**
  * Auto-prune: delete storage folders unused for `pruneDays` days, and sweep leftovers of earlier deletes.
- * `pruneDays <= 0` turns everything off. Never deletes a folder with pending copies, one that is running, locked
+ * `pruneDays <= 0` turns everything off. History alone does not keep a folder. Never deletes a folder with pending copies, one that is running, locked
  * or open in a live window (all re-checked inside the lock by `deleteStorage`). `running` is never cleared when a turn
  * crashed in a project nobody opens again, so it stops counting once state and last use are both `pruneDays` old.
  * A leftover that still holds copies nobody agreed to delete is put back, or else kept.
@@ -343,7 +394,7 @@ export async function pruneStorage(opts: { pruneDays: number; now?: number; root
         else if (e.pending > 0) skip('pending');
         else if (e.open) skip('open');
         else {
-          const r = await deleteStorage(e.dir, { root, allowStaleRunning: now - cutoff });
+          const r = await deleteStorage(e.dir, { root, allowHistory: true, allowStaleRunning: now - cutoff });
           if (r.ok) {
             result.deleted.push(e.dir);
             log(`prune: deleted ${e.id} (unused for ${Math.floor((now - e.lastUsedAt) / DAY_MS)} days)`);
@@ -627,6 +678,13 @@ export async function compactStorage(
   return { ok: true, repos: done, failed, skipped, ...(stopped ? { stopped } : {}) };
 }
 
+const plural = (n: number, what: string): string => `${n} ${what}${n === 1 ? '' : 's'}`;
+
+/** "12 prompts", "12 prompts and 1 restore"; empty when there is no history. */
+export function historyText(h: HistorySize): string {
+  return [h.turns > 0 ? plural(h.turns, 'prompt') : '', h.restores > 0 ? plural(h.restores, 'restore') : ''].filter(Boolean).join(' and ');
+}
+
 export const MSG_MISSING_HINT = 'missing: the project folder was not found; it may also be on a drive that is not mounted now.';
 
 function ago(at: number, now: number): string {
@@ -638,6 +696,8 @@ function ago(at: number, now: number): string {
 export function formatRow(e: StorageEntry, now: number): { label: string; description: string; detail: string } {
   const parts = [`${(e.sizeBytes / 1048576).toFixed(1)} MB`, `last used ${ago(e.lastUsedAt, now)}`];
   if (e.pending > 0) parts.push(`${e.pending} pending`);
+  if (e.historyUnreadable) parts.push('history could not be read');
+  else if (historyText(e.history)) parts.push(`${historyText(e.history)} in history (${(e.history.bytes / 1048576).toFixed(1)} MB)`);
   if (e.missing) parts.push('missing');
   if (e.open) parts.push('open');
   if (e.running) parts.push('running');
