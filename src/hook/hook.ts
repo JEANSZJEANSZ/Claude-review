@@ -7,21 +7,22 @@
 import * as nodeFs from 'node:fs';
 import { promises as fsp } from 'node:fs';
 import path from 'node:path';
-import { liveRoot, normalizeProjectDir, readRootMarker, storageDirFor, storageRoot } from '../shared/paths';
+import { baselinePath, liveRoot, normalizeProjectDir, readRootMarker, storageDirFor, storageRoot } from '../shared/paths';
 import { birthtimeReliable } from './birthtime';
 import { captureBaseline, routeFor } from './capture';
-import type { CallWindow, ReviewState } from '../shared/types';
+import type { BaselineRecord, CallWindow, ReviewState } from '../shared/types';
 import { hasEvent, parseSettings } from '../install/settings';
 import { readText, settingsFilePath } from '../install/settingsFile';
+import { noteChange, readChanges, type Change } from '../shared/changes';
 import { keepPendingBaselines } from '../shared/keep';
 import { plural } from '../shared/plural';
 import { appendNotice, isRecentDuplicate } from './notices';
 import type { ShadowOptions } from './shadow';
 import { SNAPSHOT_BUDGET_MS, diffSinceSnapshot, fillBaselinesFromSnapshot, maybeGc, noteAddSkips, scanNestedRepos, snapshotAll, withSnapshotLock } from './shadow';
-import { readState, updateState, writeState } from './state';
+import { readState, readTurn, updateState, writeState } from './state';
 import {
   addLink, callsAfter, claimedLinks, dropDeadTurns, dropLinks, endAllTurns, endTurn, filterCalls, linkedByOther, linksOf, openTurn, othersCalls, pendingSince, releaseLock, rivalCall,
-  touchTurn, turnStart,
+  touchTurn, turnStart, unfinishedFrom,
 } from './turns';
 import { clearUserSaves, editorSaveSkip, readUserSaves } from './userSaves';
 
@@ -46,6 +47,8 @@ const LOCK_WAIT_MS = 5000;
 const RECHECK_WAIT_MS = 1000;
 /** A sign of life waits this long for the lock; when it is busy, the next tool call writes it. */
 const TOUCH_WAIT_MS = 1000;
+/** Notes about changed files that are written at the same time. */
+const NOTE_GROUP = 16;
 /** UserPromptSubmit auto-keep: the longest it may spend deleting old baselines (all folders together). */
 const AUTO_KEEP_BUDGET_MS = 10000;
 
@@ -275,6 +278,46 @@ function ownCalls(st: ReviewState, sessionId: string | undefined, foreign: boole
   return filterCalls(st.calls, (w) => (w.sessionId ? w.sessionId === sessionId : !foreign));
 }
 
+/** This session's turn, for a note about a file it changed (shared/changes.ts). Undefined when no copy has to wait for it: no entry, or a normal end. */
+async function changer(sd: string, sessionId: string | undefined): Promise<Pick<Change, 'id' | 'turn' | 'home'> | undefined> {
+  const t = sessionId ? (await readState(sd)).turns?.[sessionId] : undefined;
+  return t && unfinishedFrom(t) !== undefined ? { id: sessionId!, turn: t.startedAt, home: sd } : undefined;
+}
+
+/** Under `dir`'s lock: a shell call of this session changed files that have a copy already (`passed`). False when some could not be noted. */
+async function notePassed(dir: string, sd: string, passed: string[] | undefined, ctx: Ctx): Promise<boolean> {
+  const who = passed && (await changer(sd, ctx.sessionId));
+  if (!passed || !who) return true;
+  let failed = 0;
+  for (let i = 0; i < passed.length; i += NOTE_GROUP) {
+    if (Date.now() > ctx.deadline) {
+      failed += passed.length - i;
+      break;
+    }
+    const done = await Promise.allSettled(passed.slice(i, i + NOTE_GROUP).map((rel) => noteChange(baselinePath(dir, rel), who)));
+    failed += done.filter((r) => r.status === 'rejected').length;
+  }
+  if (failed > 0) ctx.shadowLog(`${plural(failed, 'file')} changed by this session could not be noted in ${dir}`);
+  return failed === 0;
+}
+
+/**
+ * PreToolUse of an edit: save the copy. When the file has one already, or belongs to another folder (whose state does not
+ * know this session), note the session next to it. A copy that auto-keep deletes in between is made again.
+ */
+async function captureEdit(projectDir: string, file: string, sd: string, dir: string | undefined, relPath: string, ctx: Ctx): Promise<void> {
+  for (let i = 0; i < 3; i++) {
+    const res = await captureBaseline(projectDir, file, ctx.env, ctx.sessionId);
+    if (!dir || res === 'outside' || (res === 'created' && dir === sd)) return;
+    const who = await changer(sd, ctx.sessionId);
+    if (!who) return;
+    const copy = baselinePath(dir, relPath);
+    let noted = await noteChange(copy, who, true);
+    if (noted === 'other') noted = (await withSnapshotLock(dir, () => noteChange(copy, who), LOCK_WAIT_MS)) ?? (await noteChange(copy, who));
+    if (noted !== 'gone') return;
+  }
+}
+
 /**
  * Close window `key` of one folder under that folder's lock: diff against the OLDEST open window there (changes since
  * then all happened inside some open call), then delete only this call's own window. A background window stays open.
@@ -313,12 +356,16 @@ async function closeWindowIn(dir: string, projectDir: string, key: string, ctx: 
         const own = win && win !== base && win.startedAt > base.startedAt ? win : undefined;
         const skip = editorSaveSkip(saves, base.startedAt, shadowLog);
         const addSkips = new Set<string>(); // shared by both passes: one notice for the run
-        complete = (await diffSinceSnapshot(projectDir, dir, base, { ...(await snapshotOpts(projectDir, dir, ctx, own ? share(ctx.deadline, 2) : ctx.deadline)), sessionId: base.sessionId ?? ctx.sessionId, skip, addSkips })).complete;
+        const first = await diffSinceSnapshot(projectDir, dir, base, { ...(await snapshotOpts(projectDir, dir, ctx, own ? share(ctx.deadline, 2) : ctx.deadline)), sessionId: base.sessionId ?? ctx.sessionId, skip, addSkips });
+        complete = first.complete;
+        // Since another session's window: that session notes them itself when it closes.
+        if ((base.sessionId ?? ctx.sessionId) === ctx.sessionId) complete = (await notePassed(dir, expectLockedBy ?? dir, first.passed, ctx)) && complete;
         if (own) {
           // Existing baselines win, so this only adds paths the first pass skipped as saved since the oldest window.
           const ownSkip = editorSaveSkip(saves, own.startedAt, shadowLog);
           const r = await diffSinceSnapshot(projectDir, dir, own, { ...(await snapshotOpts(projectDir, dir, ctx, ctx.deadline)), skip: ownSkip, addSkips });
           complete = complete && r.complete;
+          complete = (await notePassed(dir, expectLockedBy ?? dir, r.passed, ctx)) && complete;
         }
         noteAddSkips({ addSkips, birthtimeReliable: await birthOf(ctx, projectDir), notice: noticeWriter(projectDir, dir, shadowLog) });
       } catch (e) {
@@ -449,6 +496,7 @@ async function finishFolder(dir: string, projectDir: string | undefined, fill: b
             shadowLog(`stop: window ${key} closed incomplete`); // the turn is over: dropped either way
             noticeWriter(projectDir, dir, shadowLog)('fill-incomplete', 'some shell changes could not be recorded before the turn ended');
           }
+          if (end.how === 'interrupted' && (w.sessionId ?? sessionId) === sessionId) await notePassed(dir, end.sd, r.passed, ctx); // after a normal end no copy waits for this turn
         } catch (e) {
           shadowLog(`stop window error (${key}): ${(e as Error)?.message ?? String(e)}`);
         }
@@ -522,15 +570,17 @@ async function finishFolder(dir: string, projectDir: string | undefined, fill: b
 
 /**
  * SessionEnd: the session ended in the middle of its turn (window closed, /clear, another session resumed). Ends that turn
- * as interrupted and unlocks. State writes only, no diff: Claude Code gives these hooks little time.
+ * as interrupted and unlocks. A turn that was given up before (`unreported`) is over for certain now. State writes only,
+ * no diff: Claude Code gives these hooks little time.
  */
 async function endSession(sd: string, projectDir: string, ctx: Ctx): Promise<void> {
   const { sessionId, shadowLog } = ctx;
-  if (!sessionId || !(await readState(sd)).turns?.[sessionId]?.open) return; // nothing to end: create and write nothing
+  const goesOn = (st: ReviewState) => st.turns?.[sessionId!]?.open || st.turns?.[sessionId!]?.unreported;
+  if (!sessionId || !goesOn(await readState(sd))) return; // nothing to end: create and write nothing
   let linked: string[] = [];
   await lockedOrAnyway(sd, 'ending the turn', shadowLog, () =>
     updateState(sd, (cur) => {
-      if (!cur.turns?.[sessionId]?.open) return false;
+      if (!goesOn(cur)) return false;
       const next = closeTurn(cur, { sd, projectDir, sessionId, startedAt: turnStart(cur, sessionId), how: 'interrupted' });
       linked = linksOf(cur, sessionId); // stay recorded: the session's next prompt (it can be resumed) treats them as after Esc
       const calls = filterCalls(next.calls, (w) => w.sessionId !== sessionId);
@@ -611,6 +661,21 @@ function earlier(a: number | undefined, b: number | undefined): number | undefin
   return a === undefined ? b : b === undefined ? a : Math.min(a, b);
 }
 
+/** A session that changed the file of this copy still needs it: its turn since then is open or did not end normally. When in doubt: true. */
+async function stillNeeded(file: string, rec: Partial<BaselineRecord>): Promise<boolean> {
+  try {
+    for (const c of await readChanges(file, rec.capturedAt ?? '')) {
+      const t = await readTurn(c.home, c.id); // read after the note, so it is not older than the note
+      if (t === 'unreadable') return true;
+      const since = t && unfinishedFrom(t);
+      if (since !== undefined && c.turn >= since) return true;
+    }
+    return false;
+  } catch {
+    return true;
+  }
+}
+
 function autoKeptLine(n: number): string {
   return `auto-kept ${n} pending file(s) from the previous prompt`;
 }
@@ -621,7 +686,8 @@ function autoKeptLine(n: number): string {
  * the new review until a turn ends normally. Another session's copies stay. Copies without an id (0.4.x) also stay when
  * captured after a turn began that is still marked running here. No recorded start: keep nothing.
  * While a shell call of another session is open, what was captured since it began waits for a later prompt: that call's
- * diff would only find those files again and show them as the other session's changes.
+ * diff would only find those files again and show them as the other session's changes. A copy that an unfinished turn of
+ * any session needs (stillNeeded) waits too.
  */
 async function autoKeepSession(sd: string, deadline: number, shadowLog: (m: string) => void, sessionId?: string): Promise<void> {
   try {
@@ -641,7 +707,7 @@ async function autoKeepSession(sd: string, deadline: number, shadowLog: (m: stri
     const rival = rivalCall(st.calls, st.turns, sessionId, Date.now())?.startedAt;
     if (rival !== undefined) shadowLog('a shell call of another session is open; changes since it began stay pending for now');
     const before = (since: number | undefined) => (since === undefined ? undefined : (t: number | undefined) => t !== undefined && t < since);
-    const r = await keepPendingBaselines(sd, { capturedIn: before(earlier(noId, rival)), ownCapturedIn: before(earlier(own, rival)), deadline, log: shadowLog, sessionId });
+    const r = await keepPendingBaselines(sd, { capturedIn: before(earlier(noId, rival)), ownCapturedIn: before(earlier(own, rival)), neededBy: stillNeeded, deadline, log: shadowLog, sessionId });
     if (r.kept > 0 || r.failed > 0) shadowLog(autoKeptLine(r.kept) + (r.failed > 0 ? `; ${r.failed} could not be kept` : ''));
   } catch (e) {
     shadowLog(`auto-keep failed (${sd}): ${(e as Error)?.message ?? String(e)}`);
@@ -652,8 +718,8 @@ async function autoKeepSession(sd: string, deadline: number, shadowLog: (m: stri
  * UserPromptSubmit, under `dir`'s lock: keep the baselines this session captured in another folder during `win`. A
  * folder now running a session other than this one is left alone; a turn of the folder's own that began inside the
  * window ends it (its changes are its own). `ownSince`: this session's own copies captured at or after it are from an
- * unfinished turn and stay pending. Returns true when a shell call of another session that is open there makes some wait
- * (see autoKeepSession): the folder has to be looked at again.
+ * unfinished turn and stay pending. Returns true when some have to wait for another session (its open shell call, or a
+ * file it changed too, see autoKeepSession): the folder has to be looked at again.
  */
 async function autoKeepLinked(dir: string, sd: string, win: KeepWindow, deadline: number, shadowLog: (m: string) => void, sessionId?: string, ownSince?: number): Promise<boolean> {
   try {
@@ -673,13 +739,19 @@ async function autoKeepLinked(dir: string, sd: string, win: KeepWindow, deadline
       capturedIn = () => false; // empty window: only this session's own copies (by id)
     }
     const ownCapturedIn = since === undefined ? undefined : (t: number | undefined) => t !== undefined && t < since;
-    const r = await keepPendingBaselines(dir, { capturedIn, ownCapturedIn, deadline, log: shadowLog, sessionId });
+    let held = false;
+    const neededBy = async (file: string, rec: Partial<BaselineRecord>) => {
+      const needed = await stillNeeded(file, rec);
+      held ||= needed;
+      return needed;
+    };
+    const r = await keepPendingBaselines(dir, { capturedIn, ownCapturedIn, neededBy, deadline, log: shadowLog, sessionId });
     if (r.kept > 0 || r.failed > 0) {
       const tail = r.failed > 0 ? `; ${r.failed} could not be kept` : '';
       shadowLog(`${autoKeptLine(r.kept)} in ${readRootMarker(dir).projectDir ?? dir}${tail}`);
       await log(dir, 'UserPromptSubmit', `${autoKeptLine(r.kept)} (session ${sd})${tail}`); // also in that folder's own log
     }
-    return rival !== undefined;
+    return rival !== undefined || held;
   } catch (e) {
     shadowLog(`auto-keep failed (${dir}): ${(e as Error)?.message ?? String(e)}`);
     return false;
@@ -912,7 +984,7 @@ export async function runHook(argv: string[], stdinText: string, env: NodeJS.Pro
         }
       }
     }
-    await captureBaseline(projectDir, file, env, sessionId);
+    await captureEdit(projectDir, file, sd, route && storageDirFor(route.root, env), route?.relPath ?? '', ctx);
     await flush();
   } catch (e) {
     await log(storageDir, event, `error: ${(e as Error)?.message ?? String(e)}`);

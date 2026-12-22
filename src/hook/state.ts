@@ -17,6 +17,7 @@ function readTurns(raw: unknown): Record<string, TurnEntry> | undefined {
       seenAt: time(t.seenAt) ? t.seenAt : t.startedAt,
       open: t.open === true,
       ...(time(t.unfinishedSince) ? { unfinishedSince: t.unfinishedSince } : {}),
+      ...(t.unreported === true ? { unreported: true } : {}),
       ...(linked.length > 0 ? { linked } : {}),
     };
   }
@@ -151,3 +152,9 @@ export async function readState(storageDir: string): Promise<ReviewState> {
   return { running: false, updatedAt: '' };
 }
 
+/** A session's entry in the folder it runs in. 'unreadable': state.json is there but says nothing (being replaced, or damaged). */
+export async function readTurn(storageDir: string, sessionId: string): Promise<TurnEntry | 'unreadable' | undefined> {
+  const st = await readState(storageDir);
+  if (!st.updatedAt && (await fsp.access(statePath(storageDir)).then(() => true, () => false))) return 'unreadable';
+  return st.turns?.[sessionId];
+}

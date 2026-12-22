@@ -3,14 +3,20 @@ import path from 'node:path';
 import { StaleHunkError, applyAccept, applyReject } from '../core/apply';
 import { computeHunks } from '../core/diff';
 import { decodeBaseline, decodeTextBuffer, dominantEol, encodeText, sameIgnoringEol, withEol, type TextEncoding } from '../core/text';
-import { readState } from '../hook/state';
+import { readState, readTurn } from '../hook/state';
 import { plural } from '../shared/plural';
 import { retryTransient } from '../shared/retry';
+import { readChanges } from '../shared/changes';
 import { deleteBaselineFile } from '../shared/keep';
 import { baselinePath, fileId, toRelPath } from '../shared/paths';
-import type { BaselineRecord, FileKind, FileStatus, Hunk, PendingFile } from '../shared/types';
+import type { BaselineRecord, FileKind, FileStatus, Hunk, PendingFile, ReviewState } from '../shared/types';
 import type { CurrentFileIO } from './io';
 
+/**
+ * How long a copy waits for its edit when nobody reported the end of the turn: Claude may be waiting for a permission.
+ * Not longer: until then, the user's own changes to that file show up as Claude's.
+ */
+const WAITING_EDIT_MS = 86_400_000;
 /** How long a copy captured after the last turn ended waits for its edit. */
 const LATE_COPY_MS = 10 * 60_000;
 
@@ -79,11 +85,28 @@ function isRecord(v: unknown): v is BaselineRecord {
   );
 }
 
-/** Captured after the folder was unlocked, and lately: a background agent goes on after Esc or Stop, so its edit can still land. */
-function editMayStillLand(rec: BaselineRecord, updatedAt: string): boolean {
+/**
+ * The folder is unlocked and the copy in `file` equals the file, but the edit it was made for can still land:
+ * - Captured after the unlock, and lately: a background agent goes on after Esc or Stop.
+ * - A session that changes this file (the copy's own, or one noted next to it) is in the same turn as then, and no hook of
+ *   its own ended that turn: it may wait for a permission. Until its next prompt or SessionEnd, or for a day.
+ */
+async function editMayStillLand(storageDir: string, file: string, rec: BaselineRecord, state: ReviewState): Promise<boolean> {
   const captured = Date.parse(rec.capturedAt); // NaN (no readable time), or in the future: no
   const age = Date.now() - captured;
-  return captured > Date.parse(updatedAt) && age >= 0 && age < LATE_COPY_MS;
+  if (captured > Date.parse(state.updatedAt) && age >= 0 && age < LATE_COPY_MS) return true;
+  try {
+    const own = rec.sessionId ? state.turns?.[rec.sessionId] : undefined;
+    if (own && (own.open || own.unreported) && captured >= own.startedAt && age < WAITING_EDIT_MS) return true;
+    for (const c of await readChanges(file, rec.capturedAt)) {
+      if (Date.now() - c.at >= WAITING_EDIT_MS) continue;
+      const t = c.home === storageDir ? state.turns?.[c.id] : await readTurn(c.home, c.id);
+      if (t === 'unreadable' || (t && (t.open || t.unreported) && c.turn === t.startedAt)) return true;
+    }
+    return false;
+  } catch {
+    return true; // the notes cannot be read now: the next refresh looks again
+  }
 }
 
 function utf16Only(d: ReturnType<typeof decodeTextBuffer>): ReturnType<typeof decodeTextBuffer> {
@@ -411,10 +434,10 @@ export class ReviewStore {
         // keep it (hidden) so the edit is still reviewed.
         // Re-read state right before deleting: a turn may have started since the top of this
         // refresh (its PreToolUse baseline equals current until the edit lands).
-        if (!running && !editMayStillLand(rec, state.updatedAt)) {
+        if (!running && !(await editMayStillLand(this.storageDir, file, rec, state))) {
           const now = await readState(this.storageDir);
           if (!now.running && now.updatedAt === state.updatedAt) {
-            await retryTransient(() => fsp.rm(file, { force: true }));
+            await deleteBaselineFile(file);
           }
         }
         continue;

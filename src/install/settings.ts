@@ -87,14 +87,16 @@ export function removeHooks(settings: object, shouldRemove?: (command: string) =
 }
 
 export interface HookOptions {
-  /** Also write (or require) the turn-end events: the installed Claude Code knows them. */
+  /** Also write (or require) the turn-end events: the installed Claude Code extension knows them. */
   turnEnd?: boolean;
 }
 
+/** Turn-end events that are there stay without `turnEnd` too: another editor, whose Claude Code knows them, wrote them. */
 export function mergeHooks(settings: object, hookJsPath: string, opts: HookOptions = {}): object {
+  const turnEnd = TURN_END_EVENTS.filter((ev) => opts.turnEnd || hasEvent(settings, ev));
   const out = strip(settings as Json);
   if (out.hooks === undefined) out.hooks = {};
-  for (const ev of opts.turnEnd ? [...EVENTS, ...TURN_END_EVENTS] : EVENTS) {
+  for (const ev of [...EVENTS, ...turnEnd]) {
     const group: Json = {};
     if (TOOL_EVENTS.includes(ev)) group.matcher = PRE_TOOL_MATCHER;
     group.hooks = [{ type: 'command', command: hookCommand(hookJsPath, ev), ...(ev === 'SessionEnd' ? { timeout: SESSION_END_TIMEOUT_S } : {}) }];
@@ -119,8 +121,8 @@ export function allCommands(settings: object): string[] {
 
 /**
  * True when every entry of ours points into `want` (already normalised with `norm`), has the current matcher and goes through the loader. Else the activation refresh rewrites it, once.
- * With `turnEnd` the turn-end events must be there too. Without it they may be: two editors with different Claude Code
- * versions must not undo each other's change.
+ * With `turnEnd` the turn-end events must be there too. Without it they may be, and mergeHooks keeps them: two editors with
+ * different Claude Code versions, or one without Claude Code, must not undo each other's change.
  */
 export function hooksUpToDate(settings: object, want: string, norm: (p: string) => string, opts: HookOptions = {}): boolean {
   if (opts.turnEnd && !TURN_END_EVENTS.every((ev) => hasEvent(settings, ev))) return false;

@@ -32,7 +32,11 @@ function settle(st: ReviewState): ReviewState {
 const longAgo = (at: number, now: number): boolean => now - at >= TURN_DEAD_MS || at - now > SEEN_EVERY_MS;
 const unseenTooLong = (t: TurnEntry, now: number): boolean => longAgo(t.seenAt, now);
 
-const interrupted = (t: TurnEntry): TurnEntry => ({ ...t, open: false, unfinishedSince: t.unfinishedSince ?? t.startedAt });
+/** Closed without a hook of that session: it counts as interrupted, but Claude may still work in it. */
+const givenUp = (t: TurnEntry): TurnEntry => ({ ...t, open: false, unreported: true, unfinishedSince: t.unfinishedSince ?? t.startedAt });
+
+/** Start of the oldest turn whose changes this session still needs to be able to undo; undefined after a normal end. */
+export const unfinishedFrom = (t: TurnEntry): number | undefined => t.unfinishedSince ?? (t.open ? t.startedAt : undefined);
 
 /** Start of the session's latest turn here; 0 when none is recorded. It also identifies that turn. */
 export function turnStart(st: ReviewState, sessionId: string): number {
@@ -45,7 +49,7 @@ export function turnStart(st: ReviewState, sessionId: string): number {
  */
 export function pendingSince(st: ReviewState, sessionId?: string): number | undefined {
   const t = sessionId ? st.turns?.[sessionId] : undefined;
-  if (t) return t.unfinishedSince ?? (t.open ? t.startedAt : undefined);
+  if (t) return unfinishedFrom(t);
   return st.running ? st.unfinishedSince ?? st.turnStartedAt ?? 0 : undefined;
 }
 
@@ -75,8 +79,8 @@ export function endTurn(st: ReviewState, sessionId: string, startedAt: number, h
   if (turnStart(st, sessionId) !== startedAt) return st;
   const cur = st.turns?.[sessionId];
   if (!cur && how === 'finished') return settle(st);
-  const { unfinishedSince: _, ...rest } = cur ?? { startedAt: 0 };
-  const since = cur ? interrupted(cur).unfinishedSince : pendingSince(st) ?? 0;
+  const { unfinishedSince: _, unreported: __, ...rest } = cur ?? { startedAt: 0 };
+  const since = cur ? cur.unfinishedSince ?? cur.startedAt : pendingSince(st) ?? 0;
   const entry: TurnEntry = { ...rest, seenAt: now, open: false, ...(how === 'interrupted' ? { unfinishedSince: since } : {}) };
   return settle({ ...st, turns: { ...st.turns, [sessionId]: entry } });
 }
@@ -92,20 +96,22 @@ export function touchTurn(st: ReviewState, sessionId: string, now: number): Revi
   if (!t || (!t.open && t.unfinishedSince === undefined)) return false;
   const unseen = now - t.seenAt;
   if (unseen >= 0 && unseen < SEEN_EVERY_MS) return false;
+  const { unreported, ...rest } = t;
   const open = t.open || unseenTooLong(t, now);
-  return { ...st, running: st.running || open, turns: { ...st.turns, [sessionId]: { ...t, open, seenAt: now } } };
+  const entry: TurnEntry = { ...rest, open, seenAt: now, ...(unreported && !open ? { unreported } : {}) };
+  return { ...st, running: st.running || open, turns: { ...st.turns, [sessionId]: entry } };
 }
 
 /** Open turns (except session `except`) unseen for TURN_DEAD_MS become interrupted, so a crashed session never holds the lock. */
 export function dropDeadTurns(st: ReviewState, now: number, except?: string): ReviewState {
   const dead = Object.entries(st.turns ?? {}).filter(([id, t]) => id !== except && t.open && unseenTooLong(t, now));
   if (dead.length === 0) return st;
-  return settle({ ...st, turns: { ...st.turns, ...Object.fromEntries(dead.map(([id, t]) => [id, interrupted(t)])) } });
+  return settle({ ...st, turns: { ...st.turns, ...Object.fromEntries(dead.map(([id, t]) => [id, givenUp(t)])) } });
 }
 
 /** Unlock, or a Stop where nobody reports interrupted turns: every open turn becomes interrupted. `linked` stays, so the next prompt treats those folders as after Esc. */
 export function endAllTurns(st: ReviewState): ReviewState {
-  const turns = st.turns && Object.fromEntries(Object.entries(st.turns).map(([id, t]) => [id, t.open ? interrupted(t) : t]));
+  const turns = st.turns && Object.fromEntries(Object.entries(st.turns).map(([id, t]) => [id, t.open ? givenUp(t) : t]));
   return settle({ ...st, running: false, turns });
 }
 

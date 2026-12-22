@@ -947,6 +947,17 @@ async function leftOut(t: Target, raw: RawEntry[], gaps: TreeGaps | undefined, a
   return (rel) => ignored.has(rel) || known(rel);
 }
 
+interface FillStatus {
+  complete: boolean;
+  passed?: string[];
+}
+
+/** Written or moved here at or after `since`, or shortly before (coarse file times). Unknown: yes. */
+async function touchedSince(abs: string, since: number | undefined): Promise<boolean> {
+  if (since === undefined) return true;
+  return fsp.lstat(abs).then((st) => Math.max(st.mtimeMs, st.ctimeMs) >= since - BIRTH_SLACK_MS, () => true);
+}
+
 /** Baselines for one work tree: files changed since `tree` that have none yet. `prefix` ('' or 'nested/rel/') is put in front of each relPath. */
 async function fillTarget(
   t: Target,
@@ -956,8 +967,8 @@ async function fillTarget(
   projectDir: string,
   storageDir: string,
   opts: ShadowOptions,
-  /** Set `complete` to false when a candidate was left undone (error, missing blob, budget) so the caller can retry later. */
-  status: { complete: boolean } = { complete: true },
+  /** Set `complete` to false when a candidate was left undone (error, missing blob, budget) so the caller can retry later. `passed`: see diffSinceSnapshot. */
+  status: FillStatus = { complete: true },
   /** Epoch ms the window's snapshot started (undefined: unknown); decides which ignored files may count as new. */
   since?: number,
   /** Repos (relative to this work tree) created since the snapshot: excluded here, their files are left to newRepoBaselines. */
@@ -1008,10 +1019,12 @@ async function fillTarget(
   for (const e of entries) {
     try {
       await fsp.access(baselinePath(storageDir, prefix + e.rel));
-      continue; // an existing baseline always wins
     } catch {
       todo.push(e);
+      continue;
     }
+    // An existing baseline always wins. A path the tree did not hold may be older than the window: its times decide.
+    if (e.status !== 'A' || (await touchedSince(path.join(t.workTree, ...e.rel.split('/')), since))) status.passed?.push(prefix + e.rel);
   }
   const gaps = todo.length > 0 ? await readGaps(storageDir, gapsKey(t.gitDir, tree)) : undefined;
   const mayHaveExisted = await leftOut(t, raw, gaps, todo.some((e) => e.status === 'A'), opts);
@@ -1046,7 +1059,9 @@ async function fillTarget(
           continue;
         }
       } else continue;
-      if ((await writeShellBaseline(projectDir, storageDir, prefix + e.rel, buf, path.join(t.workTree, ...e.rel.split('/')), since, opts)) === 'created') created++;
+      const r = await writeShellBaseline(projectDir, storageDir, prefix + e.rel, buf, path.join(t.workTree, ...e.rel.split('/')), since, opts);
+      if (r === 'created') created++;
+      else if (r === 'exists') status.passed?.push(prefix + e.rel);
     } catch (err) {
       log(`fill: ${prefix + e.rel}: ${(err as Error).message}`);
       status.complete = false;
@@ -1145,7 +1160,7 @@ async function freshRepoBaselines(
   found: FreshScan,
   opts: ShadowOptions,
   since: ScanInfo | undefined,
-  status: { complete: boolean },
+  status: FillStatus,
   trees: PreTrees | undefined,
 ): Promise<number> {
   const log = opts.log ?? (() => {});
@@ -1222,7 +1237,8 @@ async function freshRepoBaselines(
         // never holds files the parent's own .gitignore excluded, nor those beyond its caps; they are not new.
         const r = await writeShellBaseline(projectDir, storageDir, full, buf, path.join(t.workTree, ...f.split('/')), since?.at, opts);
         if (r === 'created') created++;
-        else if (r === 'skipped') skippedOld++;
+        else if (r === 'exists') status.passed?.push(full);
+        else skippedOld++;
       }
       if (skippedOld > 0) log(`new repo ${rel}: ${skippedOld} file(s) older than the window (or of unknown age) not marked as added`);
     } catch (e) {
@@ -1239,14 +1255,15 @@ async function freshRepoBaselines(
  * `window.tree` is the opened folder's snapshot; `window.nested` maps nested repo paths to their snapshots, whose
  * baselines are written under the opened folder as `<nested path>/<path inside the repo>`. `window.repos`/`scan` are
  * what the snapshot-time scan knew (anything else found now counts as created since). Each target fails on its own.
- * `opts.deadline`, when set, caps the whole run; `opts.skip` excludes paths.
+ * `opts.deadline`, when set, caps the whole run; `opts.skip` excludes paths. `passed` (absent when empty): the files that
+ * changed since then too, but have a baseline already.
  */
 export async function diffSinceSnapshot(
   projectDir: string,
   storageDir: string,
   window: Pick<CallWindow, 'tree' | 'nested' | 'repos'> & { scan?: ScanInfo; startedAt?: number },
   options: ShadowOptions = {},
-): Promise<{ created: number; complete: boolean }> {
+): Promise<{ created: number; complete: boolean; passed?: string[] }> {
   const started = Date.now();
   const overall = Math.min(started + (options.fillBudgetMs ?? FILL_BUDGET_MS), options.deadline ?? Infinity);
   const opts: ShadowOptions = { ...options, deadline: overall, clearLockOnFailure: true, addSkips: options.addSkips ?? new Set<string>() };
@@ -1254,7 +1271,8 @@ export async function diffSinceSnapshot(
   const { tree, repos, scan } = window;
   const since = scan && { ...scan, at: Math.max(scan.at, (window.startedAt ?? 0) - START_SLACK_MS) }; // for new files; `scan` itself decides which repos are new
   let created = 0;
-  const status = { complete: true };
+  const passed: string[] = [];
+  const status: FillStatus = { complete: true, passed };
   // Repos created since the snapshot first: their parents must exclude them, and leave their files to the new-repo
   // step, which compares them with the parent's pre-call tree.
   let found: FreshScan | undefined;
@@ -1301,7 +1319,7 @@ export async function diffSinceSnapshot(
   if (!options.addSkips) noteAddSkips(opts);
   const ms = Date.now() - started;
   if (ms > SLOW_MS) log(`fill slow: ${ms} ms`);
-  return { created, complete: status.complete };
+  return { created, complete: status.complete, ...(passed.length > 0 ? { passed } : {}) };
 }
 
 /** Legacy (0.3.x turn snapshot) entry point: same as diffSinceSnapshot with the pieces passed separately. */
