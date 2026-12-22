@@ -10,6 +10,8 @@ import path from 'node:path';
 import { baselinePath, toRelPath } from '../shared/paths';
 import type { CallWindow, NoticeKind } from '../shared/types';
 import { isProbeFile, writeBaseline as writeBaselineRecord } from './capture';
+import { gapsKey, readGaps, saveGaps, type Gaps, type TreeGaps } from './gaps';
+import { readState } from './state';
 
 export const MAX_FILES = 20000;
 /** Gitignored files above this size are never captured (Bash may touch them, but they are not worth a shadow blob). */
@@ -87,6 +89,7 @@ const GIT_CONFIG = [
   '-c', 'core.safecrlf=false',
   '-c', 'core.quotepath=false',
   '-c', 'core.longpaths=true',
+  '-c', 'gc.autoDetach=false', // a gc in the background would outlive our time limit
   '-c', 'user.name=claude-review',
   '-c', 'user.email=noreply@local',
 ];
@@ -167,6 +170,32 @@ function git(t: Target, args: string[], opts: ShadowOptions, input?: Buffer): Pr
       child.stdin?.end(input);
     }
   });
+}
+
+function exists(file: string): Promise<boolean> {
+  return fsp.access(file).then(() => true, () => false);
+}
+
+/**
+ * Overrides the project's .gitattributes: copies must hold the bytes of the file. Without this git stores CRLF files with
+ * LF (`text=auto`) and Git LFS files as a small pointer text, and Undo would write that into the user's file.
+ */
+const RAW_ATTRIBUTES = '* -text -ident !filter !working-tree-encoding\n';
+
+/**
+ * Write RAW_ATTRIBUTES. The index of a shadow repo made before 0.6.1 holds converted content and is built again if the
+ * project has a .gitattributes. Not while a call window is open: its tree holds converted content too, and every such
+ * file would show up as changed.
+ */
+async function useRawContent(t: Target, storageDir: string, opts: ShadowOptions): Promise<void> {
+  const file = path.join(t.gitDir, 'info', 'attributes');
+  if (await exists(file)) return;
+  const index = path.join(t.gitDir, 'index');
+  if (await exists(index)) {
+    if (Object.keys((await readState(storageDir)).calls ?? {}).length > 0) return;
+    if ((await git(t, ['ls-files', '-z', '-c', '--', ':(glob)**/.gitattributes'], opts)).length > 0) await fsp.rm(index, { force: true });
+  }
+  await fsp.writeFile(file, RAW_ATTRIBUTES);
 }
 
 /** Escape a path for a gitignore-style exclude line. */
@@ -399,12 +428,17 @@ function sliceOpts(opts: ShadowOptions, overall: number, index: number, count: n
 // `add -A` exits non-zero ("'sub/' does not have a commit checked out") for a nested repo without
 // a commit; with --ignore-errors everything else is still staged, so that error alone is tolerated.
 const NESTED_REPO_ERR = /does not have a commit checked out|unable to index file|adding files failed/;
-async function addAll(t: Target, opts: ShadowOptions): Promise<void> {
+/** Returns false when git skipped something: the index then lacks it, or still has an older version of it. */
+async function addAll(t: Target, opts: ShadowOptions): Promise<boolean> {
   try {
     await git(t, ['add', '-A', '--ignore-errors'], opts);
+    return true;
   } catch (e) {
-    if (e instanceof GitMissingError || !NESTED_REPO_ERR.test((e as Error).message)) throw e;
-    opts.log?.(`add reported (continuing): ${(e as Error).message.split('\n')[0]}`);
+    const text = (e as Error).message;
+    // A killed add wrote no index at all, whatever it reported before.
+    if (e instanceof GitMissingError || text.startsWith('git add timed out') || !NESTED_REPO_ERR.test(text)) throw e;
+    opts.log?.(`add reported (continuing): ${text.split('\n')[0]}`);
+    return false;
   }
 }
 
@@ -413,12 +447,18 @@ const BIRTH_SLACK_MS = 2000;
 
 /**
  * Slack for the added-file guard (and the ignored files staged at Post): none. `since` is taken when the snapshot
- * starts, and a call's own files are written only after the whole snapshot has finished and the Pre hook has returned
- * (tens of ms at the very least), which is far more than file-system clock granularity (NTFS ~16 ms, Linux coarse
- * clock one tick). Any slack here would only widen the unsafe direction: a file born just before the call, absent from
+ * starts (or see START_SLACK_MS), and a call's own files are written only after the whole snapshot has finished and the
+ * Pre hook has returned (tens of ms at the very least), which is far more than file-system clock granularity (NTFS ~16 ms,
+ * Linux coarse clock one tick). Any slack here would only widen the unsafe direction: a file born just before the call, absent from
  * the pre-call tree, would be marked as added and deleted by Undo.
  */
 const ADD_BIRTH_SLACK_MS = 0;
+
+/**
+ * A window also knows when its snapshot was finished. A file born during the snapshot is not in the tree, but it was made
+ * by the user or another program: the command had not started yet. The slack is for the coarse clock of file systems.
+ */
+const START_SLACK_MS = 50;
 
 /**
  * The added-file guard: may a file found now, but absent from the pre-call tree, be recorded as `existed:false`?
@@ -466,6 +506,12 @@ async function writeShellBaseline(
   return writeBaselineRecord(projectDir, storageDir, relPath, buf, opts.sessionId);
 }
 
+/** An added path that the pre-call snapshot left out, or may have left out: its content was not saved, so it gets no copy. */
+function refuseAdd(relPath: string, opts: ShadowOptions): void {
+  opts.log?.(`skipped add (not in the snapshot, but may have existed): ${relPath}`);
+  opts.addSkips?.add(relPath);
+}
+
 const BIRTHTIME_MESSAGE = "New files created by shell commands can't be shown as added on this filesystem.";
 
 /** One notice per run when the added-file guard refused files. */
@@ -480,12 +526,12 @@ export function noteAddSkips(opts: ShadowOptions): void {
 }
 
 /**
- * How stageIgnored picks files. `snapshot` (Pre): every small ignored file, up to the caps. `diff` (Post/Stop): only
- * files born at or after `since - ADD_BIRTH_SLACK_MS`, because anything staged now that is not in the window's tree shows
- * up as added, and Undo would delete it. A pre-existing file left out by a cap is picked up by the next snapshot
+ * How stageIgnored picks files. `snapshot` (Pre): every small ignored file, up to the caps; the rest goes into `gaps`.
+ * `diff` (Post/Stop): only files born at or after `since - ADD_BIRTH_SLACK_MS`, because anything staged now that is not in
+ * the window's tree shows up as added, and Undo would delete it. A pre-existing file left out by a cap is picked up by the next snapshot
  * instead, where it does no harm. `since` undefined (window start unknown) stages nothing.
  */
-type IgnoredMode = { kind: 'snapshot' } | { kind: 'diff'; since: number | undefined };
+type IgnoredMode = { kind: 'snapshot'; gaps: Gaps } | { kind: 'diff'; since: number | undefined };
 
 /** `ls-files -z` output as a list of paths. */
 function nulList(buf: Buffer): string[] {
@@ -524,10 +570,12 @@ async function unstageBigIgnored(t: Target, opts: ShadowOptions): Promise<void> 
  * skips. Ignored directories are never entered (ls-files --directory collapses them). Failures are logged, never thrown,
  * except a missing git, which the caller must see.
  */
-async function stageIgnored(t: Target, opts: ShadowOptions, mode: IgnoredMode = { kind: 'snapshot' }): Promise<void> {
+async function stageIgnored(t: Target, opts: ShadowOptions, mode: IgnoredMode): Promise<void> {
   const log = opts.log ?? (() => {});
   const maxFiles = opts.ignoredMaxFiles ?? IGNORED_MAX_FILES;
   const maxExamined = opts.ignoredMaxExamined ?? IGNORED_MAX_EXAMINED;
+  const keep: string[] = [];
+  let listed = false;
   try {
     if (mode.kind === 'diff' && opts.birthtimeReliable === false) {
       log('ignored files: creation time unreliable; no new ignored files staged');
@@ -537,12 +585,12 @@ async function stageIgnored(t: Target, opts: ShadowOptions, mode: IgnoredMode = 
       log('ignored files: window start unknown; no new ignored files staged');
       return;
     }
-    const listing = await git(t, ['ls-files', '-z', '-o', '-i', '--exclude-standard', '--directory'], opts);
-    const keep: string[] = [];
+    const all = nulList(await git(t, ['ls-files', '-z', '-o', '-i', '--exclude-standard', '--directory'], opts));
+    listed = true;
     let examined = 0;
     let noBirth = 0;
-    for (const rel of listing.toString('utf8').split('\0')) {
-      if (rel === '' || rel.endsWith('/')) continue;
+    for (const rel of all) {
+      if (rel.endsWith('/')) continue;
       if (keep.length >= maxFiles) {
         log(`ignored files capped at ${maxFiles}`);
         note(opts, 'ignored-cap', `ignored files capped at ${maxFiles.toLocaleString('en-US')}; changes to the rest are not tracked`);
@@ -569,6 +617,11 @@ async function stageIgnored(t: Target, opts: ShadowOptions, mode: IgnoredMode = 
         // vanished or unreadable: nothing to capture
       }
     }
+    if (mode.kind === 'snapshot') {
+      const kept = new Set(keep);
+      // git also lists a folder that holds only ignored files, followed by those files: such a folder is no gap itself.
+      mode.gaps.left = all.filter((f, i) => (f.endsWith('/') ? !all[i + 1]?.startsWith(f) : !kept.has(f)));
+    }
     if (noBirth > 0) log(`ignored files: ${noBirth} not staged (no birth time on this file system, so their age is unknown)`);
     if (keep.length === 0) return;
     // :(literal) so a name with glob characters cannot match other files. --ignore-errors: one unreadable file must
@@ -576,6 +629,10 @@ async function stageIgnored(t: Target, opts: ShadowOptions, mode: IgnoredMode = 
     await git(t, ['add', '-f', '--ignore-errors', '--pathspec-from-file=-', '--pathspec-file-nul'], opts, Buffer.from(keep.map((f) => `:(literal)${f}`).join('\0')));
   } catch (e) {
     if (e instanceof GitMissingError) throw e;
+    if (mode.kind === 'snapshot') {
+      mode.gaps.left.push(...keep); // some or all of them are not in the tree
+      if (!listed) mode.gaps.capped = true;
+    }
     log(`ignored staging failed: ${(e as Error).message.split('\n')[0]}`);
   }
 }
@@ -626,18 +683,23 @@ function countText(count: number | undefined): string {
   return count === undefined ? '' : ` (${count.toLocaleString('en-US')} files)`;
 }
 
-/** Snapshot one work tree into its shadow repo; returns the tree sha. */
-async function snapshotTarget(t: Target, storageDir: string, excluded: string[], opts: ShadowOptions, info: { count?: number } = {}): Promise<string> {
+/** Snapshot one work tree into its shadow repo; returns the tree sha. What the tree does not hold is added to `found`. */
+async function snapshotTarget(t: Target, storageDir: string, excluded: string[], opts: ShadowOptions, info: { count?: number }, found: Map<string, Gaps>): Promise<string> {
   await beginTarget(t);
   await ensureRepo(t, storageDir, excluded, opts);
+  await useRawContent(t, storageDir, opts);
   const listing = await git(t, ['ls-files', '-z', '-o', '-c', '--exclude-standard'], opts);
   const count = countNul(listing);
   info.count = count;
   if (count > (opts.maxFiles ?? MAX_FILES)) throw new TooManyFilesError(count);
   await unstageBigIgnored(t, opts);
-  await addAll(t, opts);
-  await stageIgnored(t, opts);
-  return (await git(t, ['write-tree'], opts)).toString('utf8').trim();
+  const gaps: Gaps = { left: [], unread: [], capped: false };
+  // What still differs from the index right after an add that failed for some files are those files.
+  if (!(await addAll(t, opts))) gaps.unread = nulList(await git(t, ['ls-files', '-z', '-m', '-o', '--exclude-standard'], opts));
+  await stageIgnored(t, opts, { kind: 'snapshot', gaps });
+  const tree = (await git(t, ['write-tree'], opts)).toString('utf8').trim();
+  found.set(gapsKey(t.gitDir, tree), gaps);
+  return tree;
 }
 
 export interface SnapshotResult {
@@ -668,6 +730,7 @@ export async function snapshotAll(
   const log = opts.log ?? (() => {});
   if (await skipActive(storageDir)) return undefined;
   const result: SnapshotResult = { nested: {}, repos: [], scan: { truncated: false, at: started } };
+  const gaps = new Map<string, Gaps>();
   try {
     const scan = await scanNestedRepos(projectDir, storageDir, overall, opts.maxScanDirs);
     result.repos = scan.repos;
@@ -696,7 +759,7 @@ export async function snapshotAll(
     const t = nestedTarget(projectDir, storageDir, rel);
     const info: { count?: number } = {};
     try {
-      result.nested[rel] = await snapshotTarget(t, storageDir, childrenOf(result.repos, rel), sliceOpts(opts, overall, index, count), info);
+      result.nested[rel] = await snapshotTarget(t, storageDir, childrenOf(result.repos, rel), sliceOpts(opts, overall, index, count), info, gaps);
     } catch (e) {
       if (e instanceof GitMissingError) {
         log('git not found; Bash tracking is off for 1 h');
@@ -721,7 +784,7 @@ export async function snapshotAll(
   const top = topTarget(projectDir, storageDir);
   const topInfo: { count?: number } = {};
   try {
-    result.tree = await snapshotTarget(top, storageDir, result.repos, sliceOpts(opts, overall, index, count), topInfo);
+    result.tree = await snapshotTarget(top, storageDir, result.repos, sliceOpts(opts, overall, index, count), topInfo, gaps);
   } catch (e) {
     if (e instanceof GitMissingError) {
       log('git not found; Bash tracking is off for 1 h');
@@ -741,6 +804,11 @@ export async function snapshotAll(
       note(opts, 'snapshot-timeout', `snapshot timed out${countText(topInfo.count)}`);
       await warmOnce(top, topInfo.count, 'the folder');
     } else log(`snapshot error: ${(e as Error).message}`);
+  }
+  if (gaps.size > 0 && !(await saveGaps(storageDir, gaps))) {
+    log('cannot write shadow-gaps.json; snapshot not used');
+    note(opts, 'fill-incomplete', 'could not store what the snapshot left out; shell changes of a call are not recorded');
+    return undefined;
   }
   const ms = Date.now() - started;
   if (ms > SLOW_MS) log(`snapshot slow: ${ms} ms`);
@@ -863,6 +931,22 @@ async function ignoredUntracked(t: Target, rels: string[], opts: ShadowOptions):
   }
 }
 
+/**
+ * For paths that are in the index now but not in the pre-call tree: may the file have existed before the call? `raw` is the
+ * whole diff between the two. Without a complete list of gaps this holds for every ignored file, and for every file when
+ * a .gitignore changed too, because then nobody can say which files were ignored before.
+ */
+async function leftOut(t: Target, raw: RawEntry[], gaps: TreeGaps | undefined, anyAdded: boolean, opts: ShadowOptions): Promise<(rel: string) => boolean> {
+  if (!anyAdded) return () => false;
+  // A repo the scan did not enter is only a gitlink in the tree. Its files show up when its .git is removed.
+  const links = raw.filter((e) => e.oldMode === '160000').map((e) => `${e.rel}/`);
+  const known = (rel: string) => gaps?.left(rel) === true || links.some((l) => rel.startsWith(l));
+  if (gaps && !gaps.capped) return known;
+  if (raw.some((e) => path.posix.basename(e.rel) === '.gitignore')) return () => true;
+  const ignored = new Set(nulList(await git(t, ['ls-files', '-z', '-c', '-i', '--exclude-standard'], opts)));
+  return (rel) => ignored.has(rel) || known(rel);
+}
+
 /** Baselines for one work tree: files changed since `tree` that have none yet. `prefix` ('' or 'nested/rel/') is put in front of each relPath. */
 async function fillTarget(
   t: Target,
@@ -890,10 +974,11 @@ async function fillTarget(
   await stageIgnored(t, opts, { kind: 'diff', since });
   const out = await git(t, ['diff', '--cached', '--raw', '--no-abbrev', '-z', '--no-renames', tree], opts);
   const freshPrefixes = fresh.map((r) => `${r}/`);
-  let entries = parseRaw(out).filter((e) => {
-    // 160000 = gitlink (nested repo), 040000 = directory: never baselines.
-    const modes = [e.oldMode, e.newMode];
-    if (modes.includes('160000') || modes.includes('040000')) return false;
+  const raw = parseRaw(out);
+  let entries = raw.filter((e) => {
+    // 160000 = gitlink (nested repo), 040000 = directory: never baselines. 120000 = symlink: Undo would write the link
+    // text into the file it points to.
+    if ([e.oldMode, e.newMode].some((m) => m === '160000' || m === '040000' || m === '120000')) return false;
     if (freshPrefixes.some((p) => e.rel.startsWith(p))) return false; // newRepoBaselines compares these with this tree
     return !opts.skip?.(prefix + e.rel);
   });
@@ -928,6 +1013,9 @@ async function fillTarget(
       todo.push(e);
     }
   }
+  const gaps = todo.length > 0 ? await readGaps(storageDir, gapsKey(t.gitDir, tree)) : undefined;
+  const mayHaveExisted = await leftOut(t, raw, gaps, todo.some((e) => e.status === 'A'), opts);
+  let unread = 0;
   const blobs = await readBlobs(t, [...new Set(todo.filter((e) => e.status !== 'A').map((e) => e.oldSha))], deadline, opts);
   let done = 0;
   for (const e of todo) {
@@ -938,6 +1026,15 @@ async function fillTarget(
       break;
     }
     done++;
+    if (gaps?.unread(e.rel)) {
+      log(`no baseline (git could not read it before the call): ${prefix + e.rel}`);
+      unread++;
+      continue;
+    }
+    if (e.status === 'A' && mayHaveExisted(e.rel)) {
+      refuseAdd(prefix + e.rel, opts);
+      continue;
+    }
     try {
       let buf: Buffer | undefined;
       if (e.status === 'A') buf = undefined;
@@ -955,6 +1052,7 @@ async function fillTarget(
       status.complete = false;
     }
   }
+  if (unread > 0) note(opts, 'fill-incomplete', `${unread} file(s) could not be read before a shell call; changes to them are not shown`);
   return created;
 }
 
@@ -1013,16 +1111,17 @@ function knownParent(rel: string, knownRepos: string[]): string {
 }
 
 /**
- * Old content of the files under `sub` in a parent's pre-call tree: path below `sub` -> blob sha. An empty map when the
- * tree has no such folder; undefined when the tree cannot be read (then the caller falls back to birth times).
+ * Old content of the files under `sub` in a parent's pre-call tree: path below `sub` -> blob sha, and whether it is a
+ * symlink. An empty map when the tree has no such folder; undefined when the tree cannot
+ * be read (then nobody can say which files are new).
  */
-async function oldFilesUnder(t: Target, tree: string, sub: string, opts: ShadowOptions): Promise<Map<string, string> | undefined> {
+async function oldFilesUnder(t: Target, tree: string, sub: string, opts: ShadowOptions): Promise<Map<string, { sha: string; link: boolean }> | undefined> {
   try {
     const out = await git(t, ['ls-tree', '-r', '-z', '--full-tree', `${tree}:${sub}`], opts);
-    const map = new Map<string, string>();
+    const map = new Map<string, { sha: string; link: boolean }>();
     for (const rec of nulList(out)) {
       const m = /^(\d+) (\w+) ([0-9a-f]+)\t(.*)$/s.exec(rec);
-      if (m && m[2] === 'blob') map.set(m[4], m[3]);
+      if (m && m[2] === 'blob') map.set(m[4], { sha: m[3], link: m[1] === '120000' });
     }
     return map;
   } catch (e) {
@@ -1036,8 +1135,8 @@ async function oldFilesUnder(t: Target, tree: string, sub: string, opts: ShadowO
 /**
  * Baselines for repos created since the snapshot. A file that was already in the parent's pre-call tree (a `git init`
  * in an existing folder) gets its old content (`existed:true`), or nothing when unchanged; a file deleted since gets its
- * old content too. A file absent from that tree (or with no tree to ask) is `existed:false` only when it passes the
- * added-file guard (born inside the window); otherwise it is skipped and logged. An existing baseline always wins. Never throws for one repo's failure.
+ * old content too. A file absent from that tree is `existed:false` only when the snapshot did not leave it out and it
+ * passes the added-file guard (born inside the window); otherwise it is skipped and logged. An existing baseline always wins. Never throws for one repo's failure.
  */
 async function freshRepoBaselines(
   projectDir: string,
@@ -1084,8 +1183,12 @@ async function freshRepoBaselines(
           if (gone) deleted.push(f);
         }
       }
-      const shas = old ? [...new Set([...files, ...deleted].filter((f) => old.has(f)).map((f) => old.get(f) as string))] : [];
+      const shas = old ? [...new Set([...files, ...deleted].filter((f) => old.has(f)).map((f) => old.get(f)!.sha))] : [];
       const blobs = await readBlobs(pt, shas, deadline, opts);
+      const gaps = parentTree ? await readGaps(storageDir, gapsKey(pt.gitDir, parentTree)) : undefined;
+      // Without the old files and a complete list of what the snapshot left out, files can only be new when the call made
+      // the repo's folder itself (a clone).
+      const allNew = !old || !gaps || gaps.capped ? (await bornInWindow(t.workTree, since?.at, opts.birthtimeReliable)).ok : true;
       let skippedOld = 0;
       for (const f of [...files, ...deleted]) {
         if (Date.now() > deadline) {
@@ -1093,9 +1196,18 @@ async function freshRepoBaselines(
           break; // the next repo's check logs it
         }
         const full = `${rel}/${f}`;
+        const inTree = old?.get(f);
+        // As in fillTarget: no copy of a symlink, nor of a file git could not read.
+        if (inTree?.link || gaps?.unread(`${sub}/${f}`)) continue;
+        if (current.has(f) && (await fsp.lstat(path.join(t.workTree, ...f.split('/'))).then((st) => st.isSymbolicLink(), () => false))) continue;
+        if (!inTree && (!allNew || gaps?.left(`${sub}/${f}`))) {
+          refuseAdd(full, opts);
+          skippedOld++;
+          continue;
+        }
         let buf: Buffer | undefined;
-        if (old?.has(f)) {
-          buf = blobs.get(old.get(f) as string);
+        if (inTree) {
+          buf = blobs.get(inTree.sha);
           if (!buf) {
             log(`new repo ${rel}: no blob for ${f}`);
             status.complete = false;
@@ -1132,7 +1244,7 @@ async function freshRepoBaselines(
 export async function diffSinceSnapshot(
   projectDir: string,
   storageDir: string,
-  window: Pick<CallWindow, 'tree' | 'nested' | 'repos'> & { scan?: ScanInfo },
+  window: Pick<CallWindow, 'tree' | 'nested' | 'repos'> & { scan?: ScanInfo; startedAt?: number },
   options: ShadowOptions = {},
 ): Promise<{ created: number; complete: boolean }> {
   const started = Date.now();
@@ -1140,6 +1252,7 @@ export async function diffSinceSnapshot(
   const opts: ShadowOptions = { ...options, deadline: overall, clearLockOnFailure: true, addSkips: options.addSkips ?? new Set<string>() };
   const log = opts.log ?? (() => {});
   const { tree, repos, scan } = window;
+  const since = scan && { ...scan, at: Math.max(scan.at, (window.startedAt ?? 0) - START_SLACK_MS) }; // for new files; `scan` itself decides which repos are new
   let created = 0;
   const status = { complete: true };
   // Repos created since the snapshot first: their parents must exclude them, and leave their files to the new-repo
@@ -1158,7 +1271,7 @@ export async function diffSinceSnapshot(
   let index = 0;
   for (const [rel, sha] of entries) {
     try {
-      created += await fillTarget(nestedTarget(projectDir, storageDir, rel), sha, `${rel}/`, childrenOf(repos, rel), projectDir, storageDir, sliceOpts(opts, overall, index, count), status, scan?.at, childrenOf(fresh, rel));
+      created += await fillTarget(nestedTarget(projectDir, storageDir, rel), sha, `${rel}/`, childrenOf(repos, rel), projectDir, storageDir, sliceOpts(opts, overall, index, count), status, since?.at, childrenOf(fresh, rel));
     } catch (e) {
       log(`nested fill error (${rel}): ${(e as Error).message}`);
       note(opts, 'fill-incomplete', `could not record changes in nested repo ${rel}: ${firstLine(e)}`);
@@ -1168,7 +1281,7 @@ export async function diffSinceSnapshot(
   }
   if (tree) {
     try {
-      created += await fillTarget(topTarget(projectDir, storageDir), tree, '', repos, projectDir, storageDir, sliceOpts(opts, overall, index, count), status, scan?.at, fresh);
+      created += await fillTarget(topTarget(projectDir, storageDir), tree, '', repos, projectDir, storageDir, sliceOpts(opts, overall, index, count), status, since?.at, fresh);
     } catch (e) {
       log(`fill error: ${(e as Error).message}`);
       note(opts, 'fill-incomplete', `could not record changes in the folder: ${firstLine(e)}`);
@@ -1178,7 +1291,7 @@ export async function diffSinceSnapshot(
   }
   if (found) {
     try {
-      created += await freshRepoBaselines(projectDir, storageDir, repos, found, sliceOpts(opts, overall, index, count), scan, status, { tree, nested: window.nested });
+      created += await freshRepoBaselines(projectDir, storageDir, repos, found, sliceOpts(opts, overall, index, count), since, status, { tree, nested: window.nested });
     } catch (e) {
       log(`new repo scan error: ${(e as Error).message}`);
       note(opts, 'fill-incomplete', `could not check for newly created repos: ${firstLine(e)}`);
