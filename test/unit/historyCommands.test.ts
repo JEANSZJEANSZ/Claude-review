@@ -13,6 +13,7 @@ const vs = vi.hoisted(() => ({
   executed: [] as unknown[][],
   picks: [] as ((items: { label: string }[]) => unknown)[],
   noChanges: false,
+  progress: [] as string[],
 }));
 vi.mock('vscode', () => {
   class Uri {
@@ -47,7 +48,9 @@ vi.mock('vscode', () => {
   };
   return {
     Uri,
+    ProgressLocation: { Notification: 15 },
     window: {
+      withProgress: (o: { title: string }, task: () => Promise<void>) => (vs.progress.push(o.title), task()),
       showInformationMessage: note,
       showErrorMessage: note,
       showWarningMessage: async (message: string, options?: { modal?: boolean; detail?: string }, ...buttons: string[]) => {
@@ -68,8 +71,9 @@ vi.mock('vscode', () => {
 });
 
 import * as vscode from 'vscode';
-import { copyPath, turnPath } from '../../src/shared/history';
+import { copyPath, historyDir, turnPath } from '../../src/shared/history';
 import { storageDirFor } from '../../src/shared/paths';
+import { sha256 } from '../../src/shared/record';
 import type { RestorePlan, RestoreResult } from '../../src/store/restore';
 import { CheckpointProvider, historyUri } from '../../src/ui/checkpointProvider';
 import { registerHistoryCommands } from '../../src/ui/historyCommands';
@@ -134,7 +138,7 @@ const settle = () => new Promise((r) => setTimeout(r, 20));
 
 beforeEach(() => {
   vs.commands.clear();
-  for (const list of [vs.asked, vs.answers, vs.notes, vs.noteAnswers, vs.executed, vs.picks]) list.length = 0;
+  for (const list of [vs.asked, vs.answers, vs.notes, vs.noteAnswers, vs.executed, vs.picks, vs.progress]) list.length = 0;
   vs.noChanges = false;
 });
 
@@ -288,6 +292,45 @@ describe('undo restore', () => {
   });
 });
 
+describe('undo restore with nothing to change in the files', () => {
+  const unchanged = (o: Partial<RestorePlan> = {}) => {
+    const app = fake('app', { plan: { files: [], same: 1, turns: 0, ...o }, result: { restoreTurnId: undefined, restored: [] } });
+    app.entries = [entry(UNDO_ID)];
+    register(app);
+    return app;
+  };
+
+  it('still gives the review back, and says so', async () => {
+    const app = unchanged();
+    await restore(ref(app, UNDO_ID));
+    expect(app.store.restore).toHaveBeenCalledWith(expect.objectContaining({ turnId: UNDO_ID }), expect.anything());
+    expect(vs.asked).toEqual([]);
+    expect(vs.notes).toEqual(['The files already are as they were before the restore. Changes that were waiting for review then are listed again.']);
+  });
+
+  it('keeps naming what is blocked', async () => {
+    const app = unchanged({ blocked: [{ relPath: 'b.ts', reason: 'unreadable' }] });
+    await restore(ref(app, UNDO_ID));
+    expect(vs.notes[0]).toContain('because its saved copy cannot be used: b.ts.');
+    expect(vs.notes[0]).toContain('listed again');
+  });
+
+  it('does not claim it when the store refused', async () => {
+    const app = unchanged();
+    app.store.restore.mockRejectedValue(new Error('boom'));
+    await restore(ref(app, UNDO_ID));
+    expect(vs.notes[0]).toContain('boom');
+    expect(vs.notes[0]).not.toContain('listed again');
+  });
+
+  it('does not restore for a prompt whose files are unchanged', async () => {
+    const app = fake('app', { plan: { files: [], same: 1 } });
+    register(app);
+    await restore(ref(app));
+    expect(app.store.restore).not.toHaveBeenCalled();
+  });
+});
+
 describe('show changes', () => {
   let tmp: string;
   let prevHome: string | undefined;
@@ -346,6 +389,69 @@ describe('show changes', () => {
     const list = vs.executed[0][2] as vscode.Uri[][];
     expect(list[0][2].scheme).toBe('claude-review-history');
     expect(await text(list[0][2])).toBe('two');
+  });
+
+  const historyListings = (spy: { mock: { calls: unknown[][] } }) =>
+    spy.mock.calls.filter((c) => c[0] === historyDir(storageDirFor(app.folder.uri.fsPath))).length;
+
+  it('lists the history once, and the documents not at all', async () => {
+    app.entries = [entry(ID, ['a.ts', 'b.ts'])];
+    for (const f of ['a.ts', 'b.ts']) {
+      copy(ID, f, 'one');
+      copy('1700000001000-abcdef01', f, 'two');
+    }
+    register(app);
+    const spy = vi.spyOn(fsp, 'readdir');
+    try {
+      await show(ref(app));
+      expect(historyListings(spy)).toBe(1);
+      const list = vs.executed[0][2] as vscode.Uri[][];
+      expect(await text(list[0][2])).toBe('two');
+      expect(await text(list[1][2])).toBe('two');
+      expect(historyListings(spy)).toBe(1);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(vs.progress).toEqual([]);
+  });
+
+  it('shows progress when it takes a while', async () => {
+    copy(ID, 'a.ts', 'one');
+    register(app);
+    const real = fsp.readdir.bind(fsp) as (...a: unknown[]) => Promise<unknown>;
+    const spy = vi.spyOn(fsp, 'readdir').mockImplementation((async (...a: unknown[]) => {
+      await new Promise((r) => setTimeout(r, 700));
+      return real(...a);
+    }) as never);
+    try {
+      await show(ref(app));
+    } finally {
+      spy.mockRestore();
+    }
+    expect(vs.progress).toEqual(['Claude Review: reading the changes…']);
+  });
+
+  it('a file that is now a folder does not stop the others', async () => {
+    app.entries = [entry(ID, ['a.ts', 'b.ts'])];
+    copy(ID, 'a.ts', 'old');
+    copy(ID, 'b.ts', 'old');
+    mkdirSync(nodePath.join(app.folder.uri.fsPath, 'a.ts'));
+    writeFileSync(nodePath.join(app.folder.uri.fsPath, 'b.ts'), 'now');
+    register(app);
+    await show(ref(app));
+    expect((vs.executed[0][2] as unknown[]).length).toBe(1);
+    expect(vs.notes).toEqual(['Not shown: a.ts (it is a folder now).']);
+  });
+
+  it('says when the view also contains later edits', async () => {
+    const after = (content: string) => ({ before: sha256('old'), after: sha256(content) });
+    app.entries = [entry(ID, ['same.ts', 'mine.ts', 'gone.ts'], { files: { 'same.ts': after('now'), 'mine.ts': after('now'), 'gone.ts': after('now') } })];
+    for (const f of ['same.ts', 'mine.ts', 'gone.ts']) copy(ID, f, 'old');
+    writeFileSync(nodePath.join(app.folder.uri.fsPath, 'same.ts'), 'now');
+    writeFileSync(nodePath.join(app.folder.uri.fsPath, 'mine.ts'), 'now and mine');
+    register(app);
+    await show(ref(app));
+    expect(vs.notes).toEqual(['This view also contains later edits to: mine.ts, gone.ts.']);
   });
 
   it('says which files cannot be shown', async () => {

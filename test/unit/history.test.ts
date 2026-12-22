@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
@@ -229,17 +229,18 @@ describe('HistoryFeed', () => {
 
       const id = turn(T, { 'a.txt': '1' });
       await fire();
-      expect(events).toBe(0); // same state
+      expect(events).toBe(1); // the state is the same, the new entry is seen
       Object.assign(state, { running: true, stateUpdatedAt: '2', turnStartedAt: 2 });
       await fire();
       expect([feed.entries(folder).length, events]).toEqual([1, 1]);
       expect(feed.find({ folderKey: 'file:///proj', turnId: id })?.entry.record.turnId).toBe(id);
       expect(feed.find({ folderKey: 'file:///proj', turnId: 'x' })).toBeUndefined();
 
-      turn(T + 1000, { 'a.txt': '2' });
+      put(copyPath(sd, id, 'b.txt'), JSON.stringify(rec('b.txt', '1', T)));
       state.stateUpdatedAt = '3'; // a tool call
       await fire();
       expect(events).toBe(1);
+      turn(T + 1000, { 'a.txt': '2' });
       await feed.reload();
       expect([feed.entries(folder).length, events]).toEqual([2, 2]);
 
@@ -252,6 +253,88 @@ describe('HistoryFeed', () => {
     }
     expect(listeners.size).toBe(0);
     expect(existsSync(sd)).toBe(true);
+  });
+});
+
+describe('HistoryFeed: changes without a new state', () => {
+  const home = process.env.CLAUDE_REVIEW_HOME;
+  let root: string;
+  let feed: HistoryFeed | undefined;
+  const listeners = new Set<() => void>();
+  const state = { running: false, stateUpdatedAt: '1', turnStartedAt: 1 };
+  let folder: never;
+
+  beforeEach(() => {
+    root = sd;
+    // libuv asserts when a watched path has a short 8.3 name, which the temporary folder of Windows can have.
+    root = sd = realpathSync.native(sd);
+    process.env.CLAUDE_REVIEW_HOME = root;
+    const project = path.join(root, 'proj');
+    sd = storageDirFor(project);
+    mkdirSync(sd, { recursive: true });
+    folder = { uri: { fsPath: project, toString: () => 'file:///proj' }, name: 'proj', index: 0 } as never;
+    Object.assign(state, { running: false, stateUpdatedAt: '1', turnStartedAt: 1 });
+  });
+  afterEach(() => {
+    feed?.dispose();
+    listeners.clear();
+    sd = root;
+    if (home === undefined) delete process.env.CLAUDE_REVIEW_HOME;
+    else process.env.CLAUDE_REVIEW_HOME = home;
+  });
+
+  const make = (platform: NodeJS.Platform) => {
+    const set = { folders: () => [folder], storeFor: () => state, onDidChange: (l: () => void) => (listeners.add(l), { dispose: () => void listeners.delete(l) }) };
+    return (feed = new HistoryFeed(set, undefined, platform));
+  };
+  const wait = () => new Promise((r) => setTimeout(r, 500));
+  const fire = async () => {
+    for (const l of listeners) l();
+    await wait();
+  };
+
+  test('a prompt of one chat that ends while another works is shown as ended', async () => {
+    Object.assign(state, { running: true });
+    const a = turn(T, { 'a.txt': '1' });
+    const f = make('win32');
+    await wait();
+    expect(f.entries(folder)[0].record.endedAt).toBeUndefined();
+    put(turnPath(sd, a), JSON.stringify({ version: 1, turnId: a, kind: 'turn', startedAt: T, prompt: 'p', endedAt: T + 5 }));
+    state.stateUpdatedAt = '2'; // the other chat still works
+    await fire();
+    expect(f.entries(folder)[0].record.endedAt).toBe(T + 5);
+  });
+
+  test('a restore of another window is seen with the next change of the storage folder', async () => {
+    const f = make('win32');
+    await wait();
+    turn(T, { 'a.txt': '1' }, {}, restoreIdOf(T));
+    await fire();
+    expect(f.entries(folder)).toHaveLength(1);
+  });
+
+  test('on Linux it watches the history folder itself, also after it was deleted', async () => {
+    const f = make('linux');
+    await wait();
+    const first = turn(T, { 'a.txt': '1' }, null, restoreIdOf(T));
+    await fire(); // the storage folder's watch reports the new history folder
+    expect(f.entries(folder)).toHaveLength(0);
+    put(turnPath(sd, first), JSON.stringify({ version: 1, turnId: first, kind: 'restore', startedAt: T, prompt: 'p' }));
+    await wait(); // no event from outside
+    expect(f.entries(folder)).toHaveLength(1);
+    turn(T + 1000, { 'a.txt': '2' });
+    await wait();
+    expect(f.entries(folder)).toHaveLength(2);
+    rmSync(historyDir(sd), { recursive: true, force: true });
+    await wait();
+    expect(f.entries(folder)).toHaveLength(0);
+    turn(T + 2000, { 'a.txt': '3' });
+    await fire();
+    turn(T + 3000, { 'a.txt': '4' });
+    await wait();
+    expect(f.entries(folder)).toHaveLength(2);
+    f.dispose();
+    rmSync(historyDir(sd), { recursive: true, force: true });
   });
 });
 

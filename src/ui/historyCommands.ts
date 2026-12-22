@@ -2,19 +2,20 @@ import { promises as fsp } from 'node:fs';
 import * as vscode from 'vscode';
 import { decodeTextBuffer } from '../core/text';
 import { storageDirFor } from '../shared/paths';
-import { readAfter, readCopy, type HistoryEntry } from '../store/history';
+import { recordHash, sha256 } from '../shared/record';
+import { findAfter, listTurns, readCopy, type HistoryEntry, type StoredTurn } from '../store/history';
 import type { RestorePlan, RestoreResult } from '../store/restore';
 import { ReviewLockedError, type ReviewStore } from '../store/store';
 import { copyText, historyUri } from './checkpointProvider';
 import { MSG_LOCKED } from './commands';
 import type { HistoryFeed, HistoryRef } from './historyFeed';
 import {
-  listNames,
   nothingText,
   pickItem,
   promptLabel,
   restoreQuestion,
   restoreReport,
+  showNote,
   SKIP_EDITED,
   UNDO_RESTORE,
   type FolderFailure,
@@ -22,6 +23,11 @@ import {
 import type { StoreSet } from './stores';
 
 const MSG_GONE = 'That prompt is no longer in the history.';
+const MSG_READING = 'Claude Review: reading the changes…';
+/** How long reading may take before it says so. */
+const SLOW_MS = 500;
+/** Files of Show changes that are read at the same time. */
+const GROUP = 16;
 
 /** One folder's part of a prompt or restore. */
 interface Target {
@@ -33,6 +39,19 @@ interface Target {
 interface Found {
   folder: vscode.WorkspaceFolder;
   entry: HistoryEntry;
+}
+
+/** Shows a notification while `work` runs, when it takes longer than a moment. */
+async function withSlowProgress<T>(work: Promise<T>): Promise<T> {
+  const done = () => undefined;
+  const timer = setTimeout(() => {
+    void vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: MSG_READING }, () => work.then(done, done));
+  }, SLOW_MS);
+  try {
+    return await work;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 const errText = (e: unknown): string => (e instanceof ReviewLockedError ? MSG_LOCKED : e instanceof Error ? e.message : String(e));
@@ -153,9 +172,21 @@ export function registerHistoryCommands(ctx: vscode.ExtensionContext, stores: St
     }
 
     const plans = ready.map((r) => ({ name: r.target.folder.name, plan: r.plan }));
-    const nothing = nothingText(label, plans, unplanned, undo);
-    if (nothing) {
-      void vscode.window.showInformationMessage(nothing);
+    if (nothingText(label, plans, unplanned, undo)) {
+      // Undoing a restore also gives back the changes that waited for review, and that needs no file to change.
+      const refused: FolderFailure[] = [];
+      let reviewBack = false;
+      for (const { target, plan } of undo ? ready : []) {
+        try {
+          await target.store.restore(plan, { skipEdited: false });
+          reviewBack ||= plan.same > 0;
+        } catch (e) {
+          log(e);
+          refused.push({ name: target.folder.name, message: errText(e) });
+        }
+      }
+      if (undo) await feed.reload();
+      void vscode.window.showInformationMessage(nothingText(label, plans, [...unplanned, ...refused], undo, reviewBack)!);
       return;
     }
 
@@ -175,7 +206,7 @@ export function registerHistoryCommands(ctx: vscode.ExtensionContext, stores: St
     const failed: FolderFailure[] = [];
     const at = Date.now(); // one id in every folder: a row in History then undoes the restore in all of them
     for (const { target, plan } of ready) {
-      if (plan.files.length === 0) continue;
+      if (plan.files.length === 0 && !undo) continue;
       try {
         results.push({ target, name: target.folder.name, result: await target.store.restore(plan, { skipEdited, at }) });
       } catch (e) {
@@ -211,31 +242,76 @@ export function registerHistoryCommands(ctx: vscode.ExtensionContext, stores: St
     await run(targets, record, record.kind === 'restore', false);
   };
 
-  /** The two sides of one file, or why it cannot be shown. */
-  const sides = async (folder: vscode.WorkspaceFolder, turnId: string, relPath: string) => {
+  /**
+   * The two sides of one file, or why it cannot be shown. `later`: the right side is not what the prompt left behind.
+   * `stored` is the hash of what it did leave, when that was recorded.
+   */
+  const sides = async (folder: vscode.WorkspaceFolder, turnId: string, relPath: string, turns: StoredTurn[], stored: string | null | undefined) => {
     const dir = storageDirFor(folder.uri.fsPath);
     const before = await readCopy(dir, turnId, relPath);
     if (!before) return 'its saved copy is missing or damaged';
-    const after = await readAfter(dir, turnId, relPath);
+    const after = await findAfter(dir, turnId, relPath, turns);
     if (!after) return 'what it looked like afterwards is not known';
     if (before.existed && copyText(before) === undefined) return 'not a text file';
 
     const file = vscode.Uri.joinPath(folder.uri, ...relPath.split('/'));
     let right: vscode.Uri | undefined;
+    let shownHash: string | null;
     if (after === 'current') {
       const bytes = await fsp.readFile(file.fsPath).catch((e: NodeJS.ErrnoException) => {
-        if (e.code === 'ENOENT') return undefined;
+        // ENOTDIR: a folder above it is a file now, so it is not there.
+        if (e.code === 'ENOENT' || e.code === 'ENOTDIR') return undefined;
+        if (e.code === 'EISDIR') return 'folder' as const;
         throw e;
       });
+      if (bytes === 'folder') return 'it is a folder now';
       if (bytes && !decodeTextBuffer(bytes)) return 'not a text file';
       right = bytes && file;
-    } else if (after.existed) {
-      if (copyText(after) === undefined) return 'not a text file';
-      right = historyUri(folder, turnId, relPath, 'after');
+      shownHash = bytes ? sha256(bytes) : null;
+    } else {
+      if (after.rec.existed) {
+        if (copyText(after.rec) === undefined) return 'not a text file';
+        right = historyUri(folder, turnId, relPath, 'after', after.turnId);
+      }
+      shownHash = recordHash(after.rec);
     }
     const left = before.existed ? historyUri(folder, turnId, relPath, 'before') : undefined;
     if (!left && !right) return 'it was deleted since then';
-    return { file, left, right };
+    return { file, left, right, later: stored !== undefined && stored !== shownHash };
+  };
+
+  /** Every file of the prompt, in the order of the views. The history is listed once per folder, not once per file. */
+  const gather = async (found: Found[], turnId: string) => {
+    const shown: { name: string; folder: vscode.WorkspaceFolder; file: vscode.Uri; relPath: string; left?: vscode.Uri; right?: vscode.Uri }[] = [];
+    const hidden: string[] = [];
+    const later: string[] = [];
+    let unreadable = 0;
+    for (const { folder, entry } of found) {
+      unreadable += entry.unreadable;
+      const turns = await listTurns(storageDirFor(folder.uri.fsPath));
+      const one = async ({ relPath }: { relPath: string }) => {
+        const name = found.length > 1 ? `${folder.name}/${relPath}` : relPath;
+        try {
+          return { name, relPath, s: await sides(folder, turnId, relPath, turns, entry.record.files?.[relPath]?.after) };
+        } catch (e) {
+          log(e);
+          return { name, relPath, s: 'it cannot be read' };
+        }
+      };
+      for (let i = 0; i < entry.files.length; i += GROUP) {
+        for (const { name, relPath, s } of await Promise.all(entry.files.slice(i, i + GROUP).map(one))) {
+          if (typeof s === 'string') {
+            hidden.push(`${name} (${s})`);
+            continue;
+          }
+          const { later: isLater, ...uris } = s;
+          if (isLater) later.push(name);
+          shown.push({ name, folder, relPath, ...uris });
+        }
+      }
+    }
+    if (unreadable > 0) hidden.push(`${unreadable} with a damaged copy`);
+    return { shown, hidden, later };
   };
 
   const showChanges = async (arg: unknown): Promise<void> => {
@@ -246,20 +322,8 @@ export function registerHistoryCommands(ctx: vscode.ExtensionContext, stores: St
     const record = found[0].entry.record;
     const title = `${record.kind === 'restore' ? 'Changes since the restore to before' : 'Changes of'} ${promptLabel(record)}`;
 
-    const shown: { name: string; folder: vscode.WorkspaceFolder; file: vscode.Uri; relPath: string; left?: vscode.Uri; right?: vscode.Uri }[] = [];
-    const hidden: string[] = [];
-    let unreadable = 0;
-    for (const { folder, entry } of found) {
-      unreadable += entry.unreadable;
-      for (const { relPath } of entry.files) {
-        const name = found.length > 1 ? `${folder.name}/${relPath}` : relPath;
-        const s = await sides(folder, record.turnId, relPath);
-        if (typeof s === 'string') hidden.push(`${name} (${s})`);
-        else shown.push({ name, folder, relPath, ...s });
-      }
-    }
-    if (unreadable > 0) hidden.push(`${unreadable} with a damaged copy`);
-    const note = hidden.length > 0 ? `Not shown: ${listNames(hidden)}.` : shown.length === 0 ? 'There are no changes to show for this prompt.' : undefined;
+    const { shown, hidden, later } = await withSlowProgress(gather(found, record.turnId));
+    const note = showNote(hidden, later, shown.length);
     if (note) void vscode.window.showInformationMessage(note);
     if (shown.length === 0) return;
 

@@ -96,19 +96,27 @@ export async function readCopy(storageDir: string, turnId: string, relPath: stri
   return typeof rec === 'string' ? undefined : rec;
 }
 
+/** A copy of the same file that a prompt or restore made later. */
+export interface LaterCopy {
+  turnId: string;
+  rec: BaselineRecord;
+}
+
 /**
  * What the file looked like after the turn: the copy made next, by any prompt or restore, or 'current' when nothing
  * touched it since. Undefined when that is not known (no copy in this turn, or a damaged one that may be the next).
+ * `turns`: the list from `listTurns`, for a caller that asks about many files; read here when absent.
  */
-export async function readAfter(storageDir: string, turnId: string, relPath: string): Promise<BaselineRecord | 'current' | undefined> {
+export async function findAfter(storageDir: string, turnId: string, relPath: string, turns?: StoredTurn[]): Promise<LaterCopy | 'current' | undefined> {
   const own = await readCopy(storageDir, turnId, relPath);
   if (!own) return undefined;
   // A copy is never older than its turn: a clock that was set back during a turn says otherwise.
   const from = Math.max(contentTime(own), Number(turnId.slice(0, 13)));
-  let next: { rec: BaselineRecord; at: number; turnId: string } | undefined;
+  const id = fileId(relPath);
+  let next: (LaterCopy & { at: number }) | undefined;
   const damaged: number[] = []; // start of the turns with a damaged copy: it is not older than that
-  for (const { record } of await listTurns(storageDir)) {
-    if (record.turnId === turnId) continue;
+  for (const { record, copies } of turns ?? (await listTurns(storageDir))) {
+    if (record.turnId === turnId || !copies.includes(id)) continue;
     const rec = await readCopyFile(copyPath(storageDir, record.turnId, relPath));
     if (rec === 'missing') continue;
     if (rec === 'unreadable') {
@@ -120,7 +128,13 @@ export async function readAfter(storageDir: string, turnId: string, relPath: str
     if (!next || at < next.at || (at === next.at && record.turnId < next.turnId)) next = { rec, at, turnId: record.turnId };
   }
   if (damaged.some((startedAt) => !next || startedAt <= next.at)) return undefined;
-  return next?.rec ?? 'current';
+  return next ? { turnId: next.turnId, rec: next.rec } : 'current';
+}
+
+/** `findAfter` without the name of the turn that holds the copy. */
+export async function readAfter(storageDir: string, turnId: string, relPath: string): Promise<BaselineRecord | 'current' | undefined> {
+  const found = await findAfter(storageDir, turnId, relPath);
+  return typeof found === 'object' ? found.rec : found;
 }
 
 async function readSummary(storageDir: string, turnId: string): Promise<string | undefined> {
