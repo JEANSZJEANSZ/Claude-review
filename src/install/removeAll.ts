@@ -119,11 +119,12 @@ export function hookPathOf(command: string): string | undefined {
 
 /**
  * True only for commands whose hook script lives in the same editor's extensions folder as `extensionDir`.
- * A command with no readable hook path is never matched. The extensions folder may be reached through a link: the
- * editor records the path as it knows it, while node gives the uninstall script its real path. So when the paths as
- * written differ, the real paths of the two extensions folders are compared.
+ * A command with no readable hook path is never matched. With `links`, an entry that names the same extensions folder
+ * by another spelling (through a link) matches too: when the paths as written differ, the real paths of the two
+ * extensions folders are compared. That lookup is synchronous and can hang on a disconnected drive, so only the
+ * uninstall script asks for it, never the extension host.
  */
-export function ownCommandFilter(extensionDir: string): (command: string) => boolean {
+export function ownCommandFilter(extensionDir: string, opts: { links?: boolean } = {}): (command: string) => boolean {
   const own = path.posix.dirname(slashes(extensionDir));
   const folder = canonPath(own).replace(/\/+$/, '') + '/';
   const known = new Map<string, string | undefined>();
@@ -139,6 +140,7 @@ export function ownCommandFilter(extensionDir: string): (command: string) => boo
     const p = canonPath(raw);
     if (p.startsWith('../') || p.includes('/../')) return false;
     if (p.startsWith(folder)) return true;
+    if (!opts.links) return false;
     // Only the extensions folder is resolved, never the version folder in it: two editors can link that one to the
     // same place (a development copy), and they stay two editors.
     const theirs = /^(.+)\/[^/]+\/dist\/hook\.js$/i.exec(slashes(raw))?.[1];

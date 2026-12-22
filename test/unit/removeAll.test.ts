@@ -382,32 +382,36 @@ describe('ownCommandFilter when the extensions folder is reached through a link'
     fs.symlinkSync(real, link, 'junction'); // needs no rights on Windows; a plain directory symlink elsewhere
   });
   it('the entry names the link, the script knows the real path; also for a version folder that is gone', () => {
-    const f = ownCommandFilter(path.join(real, V));
+    const f = ownCommandFilter(path.join(real, V), { links: true });
     expect(f(cmd(link))).toBe(true);
     expect(f(cmd(link, 'marqochocolate.claude-review-0.5.0'))).toBe(true);
   });
+  it('does not look at links unless asked to: the start-up refresh uses the same filter', () => {
+    expect(ownCommandFilter(path.join(real, V))(cmd(link))).toBe(false);
+    expect(ownCommandFilter(path.join(link, V))(cmd(real))).toBe(false);
+  });
   it('the entry names the real path, the script knows the link', () => {
-    const f = ownCommandFilter(path.join(link, V));
+    const f = ownCommandFilter(path.join(link, V), { links: true });
     expect(f(cmd(real))).toBe(true);
     expect(f(cmd(real, 'marqochocolate.claude-review-0.5.0'))).toBe(true);
   });
   it('a link higher up in the path counts too', () => {
     const home = path.join(tmp, 'home-link');
     fs.symlinkSync(path.join(tmp, 'moved'), home, 'junction');
-    expect(ownCommandFilter(path.join(real, V))(cmd(path.join(home, 'extensions')))).toBe(true);
-    expect(ownCommandFilter(path.join(home, 'extensions', V))(cmd(link))).toBe(true);
+    expect(ownCommandFilter(path.join(real, V), { links: true })(cmd(path.join(home, 'extensions')))).toBe(true);
+    expect(ownCommandFilter(path.join(home, 'extensions', V), { links: true })(cmd(link))).toBe(true);
   });
   it('another editor is kept, given by its real path or by a link', () => {
     const otherLink = path.join(tmp, 'other-link');
     fs.symlinkSync(other, otherLink, 'junction');
     for (const mine of [real, link]) {
-      const f = ownCommandFilter(path.join(mine, V));
+      const f = ownCommandFilter(path.join(mine, V), { links: true });
       expect(f(cmd(other))).toBe(false);
       expect(f(cmd(otherLink))).toBe(false);
     }
   });
   it('a path with a .. segment never matches, even when it leads to the same folder', () => {
-    const f = ownCommandFilter(path.join(real, V));
+    const f = ownCommandFilter(path.join(real, V), { links: true });
     expect(f(hookCommand(`${link}/../link-ext/${V}/dist/hook.js`, 'Stop'))).toBe(false);
     expect(f(hookCommand(`${link}/${V}/../${V}/dist/hook.js`, 'Stop'))).toBe(false);
   });
@@ -418,10 +422,10 @@ describe('ownCommandFilter when the extensions folder is reached through a link'
       fs.mkdirSync(d, { recursive: true });
       fs.symlinkSync(path.join(dev, V), path.join(d, V), 'junction');
     }
-    expect(ownCommandFilter(path.join(a, V))(cmd(a))).toBe(true);
-    expect(ownCommandFilter(path.join(a, V))(cmd(b))).toBe(false);
-    // node resolves the version folder's link for __dirname, so neither editor can be told: both entries stay
-    const f = ownCommandFilter(path.join(dev, V));
+    expect(ownCommandFilter(path.join(a, V), { links: true })(cmd(a))).toBe(true);
+    expect(ownCommandFilter(path.join(a, V), { links: true })(cmd(b))).toBe(false);
+    // started by the shared folder's own path, neither editor can be told: both entries stay
+    const f = ownCommandFilter(path.join(dev, V), { links: true });
     expect([f(cmd(a)), f(cmd(b))]).toEqual([false, false]);
   });
   it('a link that leads nowhere is not ours and does not throw', () => {
@@ -430,8 +434,8 @@ describe('ownCommandFilter when the extensions folder is reached through a link'
     fs.mkdirSync(target);
     fs.symlinkSync(target, dead, 'junction');
     fs.rmdirSync(target);
-    expect(ownCommandFilter(path.join(real, V))(cmd(dead))).toBe(false);
-    expect(ownCommandFilter(path.join(dead, V))(cmd(real))).toBe(false);
+    expect(ownCommandFilter(path.join(real, V), { links: true })(cmd(dead))).toBe(false);
+    expect(ownCommandFilter(path.join(dead, V), { links: true })(cmd(real))).toBe(false);
   });
 });
 
@@ -483,16 +487,57 @@ describe('uninstall entry', () => {
       fs.mkdirSync(path.dirname(h), { recursive: true });
       fs.writeFileSync(h, '');
     }
-    // The editor records the path as it knows it (the link); node gives the script its real path.
+    // One project names the folder by the link, as the editor knows it now, the other by its real path.
     const a = mkProject('a', twoEditors(other, path.join(link, V, 'dist', 'hook.js')));
+    const b = mkProject('b', twoEditors(other, path.join(real, V, 'dist', 'hook.js')));
     registerProject(a, root);
-    const before = fs.readFileSync(settingsFilePath(a), 'utf8');
+    registerProject(b, root);
+    const texts = () => [a, b].map((p) => fs.readFileSync(settingsFilePath(p), 'utf8'));
+    const before = texts();
     const spawn = () => spawnSync(process.execPath, [path.join(link, V, 'dist', 'uninstall.js')], { env: { ...process.env, CLAUDE_REVIEW_HOME: root }, encoding: 'utf8' });
     expect(spawn().status).toBe(0);
-    expect(fs.readFileSync(settingsFilePath(a), 'utf8')).toBe(before); // a live sibling: an update
+    expect(texts()).toEqual(before); // a live sibling: an update
     fs.writeFileSync(path.join(real, '.obsolete'), JSON.stringify({ 'marqochocolate.claude-review-0.6.0': true }));
     expect(spawn().status).toBe(0);
     expect(read(a)).toEqual(mergeHooks({}, other));
+    expect(read(b)).toEqual(mergeHooks({}, other));
+  }, 30000);
+  it('a version folder that is a link into another editor: only the editor that uninstalls loses its entries', async () => {
+    const V = 'marqochocolate.claude-review-0.6.1';
+    const old = 'marqochocolate.claude-review-0.6.0';
+    const [vscode, cursor] = ['.vscode', '.cursor'].map((n) => path.join(tmp, n, 'extensions'));
+    const hook = (ext: string, version = V): string => path.join(ext, version, 'dist', 'hook.js');
+    await build({ entryPoints: [path.resolve('src/uninstall.ts')], outfile: path.join(vscode, V, 'dist', 'uninstall.js'), bundle: true, platform: 'node', format: 'cjs', logLevel: 'silent' });
+    fs.writeFileSync(hook(vscode), '');
+    fs.mkdirSync(cursor, { recursive: true });
+    fs.symlinkSync(path.join(vscode, V), path.join(cursor, V), 'junction');
+    const a = mkProject('a', twoEditors(hook(vscode), hook(cursor)));
+    registerProject(a, root);
+    const before = fs.readFileSync(settingsFilePath(a), 'utf8');
+    const spawn = () => spawnSync(process.execPath, [path.join(cursor, V, 'dist', 'uninstall.js')], { env: { ...process.env, CLAUDE_REVIEW_HOME: root }, encoding: 'utf8' });
+    // Another version in the editor that uninstalls: an update there. Next to the link's target it would mean nothing.
+    fs.mkdirSync(path.dirname(hook(cursor, old)), { recursive: true });
+    fs.writeFileSync(hook(cursor, old), '');
+    expect(spawn().status).toBe(0);
+    expect(fs.readFileSync(settingsFilePath(a), 'utf8')).toBe(before);
+    fs.rmSync(path.join(cursor, old), { recursive: true });
+    fs.mkdirSync(path.dirname(hook(vscode, old)), { recursive: true });
+    fs.writeFileSync(hook(vscode, old), '');
+    expect(spawn().status).toBe(0);
+    expect(read(a)).toEqual(mergeHooks({}, hook(vscode)));
+  }, 30000);
+  it('stops by itself before the 5 s after which VS Code kills the script', async () => {
+    const out = await bundle();
+    const a = mkProject('a', mergeHooks({}, path.join(tmp, 'bundle', 'dist', 'hook.js')));
+    registerProject(a, root);
+    // Every look at the clock is 4.5 s after the one before: no time is left when the first project comes up.
+    const clock = path.join(tmp, 'clock.cjs');
+    fs.writeFileSync(clock, 'const t = Date.now(); let n = 0; Date.now = () => t + 4500 * n++;');
+    const spawn = (...pre: string[]) => spawnSync(process.execPath, [...pre, out], { env: { ...process.env, CLAUDE_REVIEW_HOME: root }, encoding: 'utf8' });
+    expect(spawn('-r', clock).status).toBe(0);
+    expect(JSON.stringify(read(a))).toContain('--claude-review');
+    expect(spawn().status).toBe(0);
+    expect(JSON.stringify(read(a))).not.toContain('--claude-review'); // with a normal clock it is cleaned
   }, 30000);
   it('exits 0 when the storage folder is missing', async () => {
     const out = await bundle();
