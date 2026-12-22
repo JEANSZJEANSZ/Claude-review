@@ -1,7 +1,7 @@
 // Turns per Claude session in one folder: pure functions on a ReviewState, no file access. Callers hold the folder's
 // snapshot lock and write the result (state.ts). `running` is the summary that the extension, the storage admin and
 // older versions read; every function here returns it recomputed.
-import type { ReviewState, TurnEntry } from '../shared/types';
+import type { CallWindow, ReviewState, TurnEntry } from '../shared/types';
 
 /** An open turn without any hook activity for this long counts as crashed. */
 export const TURN_DEAD_MS = 30 * 60_000;
@@ -28,8 +28,9 @@ function settle(st: ReviewState): ReviewState {
   };
 }
 
-/** Unseen for TURN_DEAD_MS. A `seenAt` in the future (the clock was set back) counts too, except a small clock correction. */
-const unseenTooLong = (t: TurnEntry, now: number): boolean => now - t.seenAt >= TURN_DEAD_MS || t.seenAt - now > SEEN_EVERY_MS;
+/** TURN_DEAD_MS ago or longer. A time in the future (the clock was set back) counts too, except a small clock correction. */
+const longAgo = (at: number, now: number): boolean => now - at >= TURN_DEAD_MS || at - now > SEEN_EVERY_MS;
+const unseenTooLong = (t: TurnEntry, now: number): boolean => longAgo(t.seenAt, now);
 
 const interrupted = (t: TurnEntry): TurnEntry => ({ ...t, open: false, unfinishedSince: t.unfinishedSince ?? t.startedAt });
 
@@ -111,4 +112,74 @@ export function endAllTurns(st: ReviewState): ReviewState {
 /** Give up the lock of another folder's session (`lockedBy`) or of a turn without an entry; the folder's own open turns stay. */
 export function releaseLock(st: ReviewState): ReviewState {
   return settle({ ...st, running: false, lockedBy: undefined, calls: undefined });
+}
+
+// ---- call windows by session (`CallWindow.sessionId`) ----
+
+type Calls = ReviewState['calls'];
+type Turns = ReviewState['turns'];
+
+export function filterCalls(calls: Calls, keep: (w: CallWindow, key: string) => boolean): Record<string, CallWindow> {
+  return Object.fromEntries(Object.entries(calls ?? {}).filter(([key, w]) => keep(w, key)));
+}
+
+/** The call may still run: its window is recent, or its session (when `turns` knows it) was seen lately. */
+function mayRun(w: CallWindow, turns: Turns, now: number): boolean {
+  const t = w.sessionId ? turns?.[w.sessionId] : undefined;
+  return !longAgo(w.startedAt, now) || (t !== undefined && !unseenTooLong(t, now));
+}
+
+/**
+ * The windows that a prompt or the end of a turn of `sessionId` leaves alone: those of other sessions. One whose session
+ * shows no sign of life for TURN_DEAD_MS is dropped: an interrupted call that nobody reported (older Claude Code) or a
+ * crash. A window without an id (0.6.0) belongs to whoever comes first.
+ */
+export function othersCalls(calls: Calls, turns: Turns, sessionId: string | undefined, now: number): Record<string, CallWindow> {
+  return filterCalls(calls, (w) => !!w.sessionId && w.sessionId !== sessionId && mayRun(w, turns, now));
+}
+
+/** The oldest shell call of another session whose turn is open (or unknown here): what changed since then can be its work. */
+export function rivalCall(calls: Calls, turns: Turns, sessionId: string | undefined, now: number): CallWindow | undefined {
+  return Object.values(othersCalls(calls, turns, sessionId, now))
+    .filter((w) => turns?.[w.sessionId!]?.open !== false)
+    .sort((a, b) => a.startedAt - b.startedAt)[0];
+}
+
+/** The session folder's state after a turn: without the windows of a turn that is over. While another turn is open, a window opened late stays. */
+export function callsAfter(before: Calls, after: ReviewState, sessionId: string | undefined, now: number): Record<string, CallWindow> {
+  return after.running ? filterCalls(before, (w) => mayRun(w, after.turns, now)) : othersCalls(before, after.turns, sessionId, now);
+}
+
+// ---- linked folders by session (`TurnEntry.linked`). The folder-wide `linked` is their sum, for 0.6.0 ----
+
+/** Every linked folder that a session's entry names. */
+export function claimedLinks(turns: Turns): string[] {
+  return [...new Set(Object.values(turns ?? {}).flatMap((t) => t.linked ?? []))];
+}
+
+/** The folders this session linked, and those no entry names: from 0.6.0, or linked without a session id. */
+export function linksOf(st: ReviewState, sessionId: string | undefined): string[] {
+  const claimed = new Set(claimedLinks(st.turns));
+  return [...new Set([...((sessionId && st.turns?.[sessionId]?.linked) || []), ...(st.linked ?? []).filter((d) => !claimed.has(d))])];
+}
+
+/** Record a linked folder for this session; false when it is recorded already. */
+export function addLink(st: ReviewState, dir: string, sessionId: string | undefined): ReviewState | false {
+  const t = sessionId ? st.turns?.[sessionId] : undefined;
+  const all = st.linked ?? [];
+  if (all.includes(dir) && (!t || t.linked?.includes(dir))) return false;
+  const turns = t && !t.linked?.includes(dir) ? { ...st.turns, [sessionId!]: { ...t, linked: [...(t.linked ?? []), dir] } } : st.turns;
+  return { ...st, linked: all.includes(dir) ? all : [...all, dir], turns };
+}
+
+/** This session's links (see linksOf) are dealt with; those of other sessions stay. */
+export function dropLinks(st: ReviewState, sessionId: string | undefined): ReviewState {
+  const t = sessionId ? st.turns?.[sessionId] : undefined;
+  const turns = t?.linked ? { ...st.turns, [sessionId!]: { ...t, linked: undefined } } : st.turns;
+  return { ...st, turns, linked: claimedLinks(turns) };
+}
+
+/** An open turn of another session works in the linked folder `dir`: it stays locked. */
+export function linkedByOther(st: ReviewState, dir: string, sessionId: string | undefined): boolean {
+  return Object.entries(st.turns ?? {}).some(([id, t]) => id !== sessionId && t.open && t.linked?.includes(dir));
 }
