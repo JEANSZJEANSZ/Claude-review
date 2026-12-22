@@ -9,8 +9,10 @@ import { retryTransient } from '../shared/retry';
 import { readChanges } from '../shared/changes';
 import { deleteBaselineFile } from '../shared/keep';
 import { baselinePath, fileId, toRelPath } from '../shared/paths';
+import { isBaselineRecord } from '../shared/record';
 import type { BaselineRecord, FileKind, FileStatus, Hunk, PendingFile, ReviewState } from '../shared/types';
 import type { CurrentFileIO } from './io';
+import { applyRestore, planRestore, type RestorePlan, type RestoreResult } from './restore';
 
 /**
  * How long a copy waits for its edit when nobody reported the end of the turn: Claude may be waiting for a permission.
@@ -70,21 +72,6 @@ interface Analysis {
 
 function errCode(e: unknown): string | undefined {
   return (e as NodeJS.ErrnoException | undefined)?.code;
-}
-
-function isRecord(v: unknown): v is BaselineRecord {
-  const r = v as Partial<BaselineRecord> | null;
-  return (
-    !!r &&
-    typeof r === 'object' &&
-    r.version === 1 &&
-    typeof r.relPath === 'string' &&
-    r.relPath.length > 0 &&
-    typeof r.existed === 'boolean' &&
-    typeof r.isBinary === 'boolean' &&
-    (r.encoding === 'utf8' || r.encoding === 'base64') &&
-    typeof r.content === 'string'
-  );
 }
 
 /**
@@ -294,6 +281,20 @@ export class ReviewStore {
     return this.mutate(() => this.forEachFile('reject', (rel) => this.rejectFileUnlocked(rel), true));
   }
 
+  /** What going back to before a prompt (or a restore) would do. Changes nothing. */
+  previewRestore(turnId: string): Promise<RestorePlan> {
+    return planRestore({ projectDir: this.projectDir, storageDir: this.storageDir, turnId, io: this.io });
+  }
+
+  /** Runs one at a time with Keep and Undo. */
+  async restore(plan: RestorePlan, o: { skipEdited: boolean }): Promise<RestoreResult> {
+    let result: RestoreResult | undefined;
+    await this.mutate(async () => {
+      result = await applyRestore(plan, { projectDir: this.projectDir, storageDir: this.storageDir, skipEdited: o.skipEdited, io: this.io, log: this.log });
+    });
+    return result!;
+  }
+
   // ---- internals ----
 
   /** `trustList`: skip the refresh before the op when no turn has started or ended since the last one. */
@@ -404,7 +405,7 @@ export class ReviewStore {
     }
     try {
       const parsed: unknown = JSON.parse(text);
-      if (!isRecord(parsed)) return 'invalid';
+      if (!isBaselineRecord(parsed)) return 'invalid';
       if (path.basename(file) !== `${fileId(parsed.relPath)}.json`) return 'invalid';
       if (this.absPathFor(parsed.relPath) === undefined) return 'invalid';
       return parsed;

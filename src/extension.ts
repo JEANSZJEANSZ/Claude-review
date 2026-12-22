@@ -2,15 +2,19 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { __cancelForTests, __setGenerateForTests, registerCommitMessage } from './commitMsg/command';
+import { registerHistorySummary } from './history/aiSummary';
 import { registerInstaller } from './install/installer';
 import { isEnabled, parseSettings } from './install/settings';
 import { storageDirFor } from './shared/paths';
 import { BASELINE_SCHEME, BaselineContentProvider } from './ui/baselineProvider';
 import { CHAT_BAR_VIEWS, ChatBarProvider, trackClaudeCode } from './ui/chatBar';
 import { HunkCodeLensProvider, HunkHoverProvider } from './ui/codeLens';
+import { CheckpointProvider, HISTORY_SCHEME } from './ui/checkpointProvider';
 import { registerCommands } from './ui/commands';
 import { ReviewDecorationProvider } from './ui/fileDecorations';
 import { DiffSettings } from './ui/diffSettings';
+import { registerHistoryCommands } from './ui/historyCommands';
+import { HistoryFeed } from './ui/historyFeed';
 import { HunkView } from './ui/hunkView';
 import { OverviewPanel, watchStop } from './ui/overview';
 import { Lifecycle } from './ui/lifecycle';
@@ -52,7 +56,9 @@ function trackEnabled(ctx: vscode.ExtensionContext): void {
   update();
 }
 
-/** Write `trackBash` and `snapshotBudgetSeconds` into <storageDir>/config.json for each folder, where the hook reads it. */
+const HOOK_SETTINGS = ['trackBash', 'snapshotBudgetSeconds', 'history.maxTurns', 'history.maxMB'];
+
+/** Write the settings the hook needs into <storageDir>/config.json of each folder: it cannot read the editor's settings. */
 export function writeHookConfig(folders: readonly vscode.WorkspaceFolder[] = vscode.workspace.workspaceFolders ?? []): void {
   const cfg = vscode.workspace.getConfiguration('claudeReview');
   const trackBash = cfg.get<boolean>('trackBash', true);
@@ -61,19 +67,22 @@ export function writeHookConfig(folders: readonly vscode.WorkspaceFolder[] = vsc
     try {
       const dir = storageDirFor(folder.uri.fsPath);
       fs.mkdirSync(dir, { recursive: true });
-      fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ trackBash, snapshotBudgetSeconds }));
+      const own = vscode.workspace.getConfiguration('claudeReview.history', folder.uri);
+      const historyMaxTurns = own.get<number>('maxTurns', 20);
+      const historyMaxMB = own.get<number>('maxMB', 200);
+      fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ trackBash, snapshotBudgetSeconds, historyMaxTurns, historyMaxMB }));
     } catch {
       // best effort: the hook defaults to on when config.json is missing
     }
   }
 }
 
-/** Mirrors `claudeReview.trackBash` and `claudeReview.snapshotBudgetSeconds` into <storageDir>/config.json, where the hook reads it. */
+/** Keeps config.json up to date with the settings. */
 function syncHookConfig(ctx: vscode.ExtensionContext): void {
   const write = () => writeHookConfig();
   ctx.subscriptions.push(
     vscode.workspace.onDidChangeConfiguration((e) => {
-      if (e.affectsConfiguration('claudeReview.trackBash') || e.affectsConfiguration('claudeReview.snapshotBudgetSeconds')) write();
+      if (HOOK_SETTINGS.some((s) => e.affectsConfiguration(`claudeReview.${s}`))) write();
     }),
     vscode.workspace.onDidChangeWorkspaceFolders(write),
   );
@@ -113,7 +122,8 @@ export function activate(ctx: vscode.ExtensionContext) {
   try {
     const stores = new StoreSet(vscodeIO, out);
     liveStores = stores;
-    const tree = new ReviewTreeProvider(stores);
+    const history = new HistoryFeed(stores, (line) => out.appendLine(line));
+    const tree = new ReviewTreeProvider(stores, history);
     const decorations = new ReviewDecorationProvider(stores);
     const statusBar = new ReviewStatusBar(stores);
     const baselines = new BaselineContentProvider(stores);
@@ -123,7 +133,7 @@ export function activate(ctx: vscode.ExtensionContext) {
     const bindings = (ctx.extension.packageJSON?.contributes?.keybindings ?? []) as { command: string; key: string; mac?: string }[];
     const position = new PositionStatus(stores, hunkView);
     const mac = process.platform === 'darwin';
-    const overview = new OverviewPanel(stores, {
+    const overview = new OverviewPanel(stores, history, {
       keep: keyFor(bindings, 'claudeReview.acceptHunk', mac),
       undo: keyFor(bindings, 'claudeReview.rejectHunk', mac),
       next: keyFor(bindings, 'claudeReview.nextHunk', mac),
@@ -135,6 +145,7 @@ export function activate(ctx: vscode.ExtensionContext) {
     const chatBar = new ChatBarProvider(stores);
     ctx.subscriptions.push(
       stores,
+      history,
       tree,
       decorations,
       statusBar,
@@ -152,11 +163,14 @@ export function activate(ctx: vscode.ExtensionContext) {
       ...CHAT_BAR_VIEWS.map((id) => vscode.window.registerWebviewViewProvider(id, chatBar)),
       vscode.window.registerFileDecorationProvider(decorations),
       vscode.workspace.registerTextDocumentContentProvider(BASELINE_SCHEME, baselines),
+      vscode.workspace.registerTextDocumentContentProvider(HISTORY_SCHEME, new CheckpointProvider(stores)),
       vscode.languages.registerCodeLensProvider([{ scheme: 'file' }, { scheme: BASELINE_SCHEME }], lenses),
       vscode.languages.registerHoverProvider({ scheme: 'file' }, new HunkHoverProvider(stores)),
     );
     registerCommands(ctx, stores, out, hunkView, overview);
     registerCommitMessage(ctx, stores, out);
+    registerHistoryCommands(ctx, stores, history, out);
+    registerHistorySummary(ctx, stores, history, out);
     registerStorageCommands(ctx, stores, out, (f) => {
       liveNotices?.reset(f); // before resetFolder (done by the command): its change event makes the notice watcher watch the new folder
       writeHookConfig([f]);
@@ -168,6 +182,7 @@ export function activate(ctx: vscode.ExtensionContext) {
     return {
       _test: {
         stores: stores.stores,
+        history,
         tree,
         decorations,
         statusBar,

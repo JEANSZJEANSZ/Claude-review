@@ -1,6 +1,7 @@
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import type { PendingFile } from '../shared/types';
+import type { HistoryFeed } from './historyFeed';
 import type { StoreSet } from './stores';
 
 const SEP = '\u0001';
@@ -55,10 +56,10 @@ export class ReviewTreeProvider implements vscode.TreeDataProvider<string>, vsco
   readonly onDidChangeTreeData = this.emitter.event;
   private nodes = new Map<string, Node>();
   private roots: string[] = [];
-  private readonly sub: vscode.Disposable;
+  private readonly subs: { dispose(): void }[];
 
-  constructor(private readonly set: StoreSet) {
-    this.sub = set.onDidChange(() => this.rebuild());
+  constructor(private readonly set: StoreSet, private readonly history: HistoryFeed) {
+    this.subs = [set.onDidChange(() => this.rebuild()), this.history.onDidChange(() => this.rebuild())];
     this.rebuild();
   }
 
@@ -98,7 +99,7 @@ export class ReviewTreeProvider implements vscode.TreeDataProvider<string>, vsco
   }
 
   dispose(): void {
-    this.sub.dispose();
+    for (const s of this.subs) s.dispose();
     this.emitter.dispose();
   }
 

@@ -3,6 +3,7 @@ import * as vscode from 'vscode';
 import * as path from 'node:path';
 import { currentFromHunks } from './diffRows';
 import type { PageHighlighter, ThemeSource } from './highlight';
+import type { HistoryFeed } from './historyFeed';
 import type { StoreSet } from './stores';
 import { buildOverviewModel, renderOverviewHtml, renderOverviewParts, type OverviewKeys, type OverviewModel } from './overviewModel';
 
@@ -39,15 +40,17 @@ export class OverviewPanel implements vscode.Disposable {
   private generation = 0;
   private highlighterLoaded = false;
   private highlighterInstance: PageHighlighter | undefined;
-  private readonly subs: vscode.Disposable[];
+  private readonly subs: { dispose(): void }[];
 
   constructor(
     private readonly set: StoreSet,
+    private readonly history: HistoryFeed,
     private readonly keys?: OverviewKeys,
     private readonly log: (line: string) => void = () => undefined,
   ) {
     this.subs = [
       set.onDidChange(() => this.refresh()),
+      this.history.onDidChange(() => this.refresh()),
       vscode.window.onDidChangeActiveColorTheme(() => {
         this.highlighterInstance?.setTheme(activeThemeSource());
         this.refresh();

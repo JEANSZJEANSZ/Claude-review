@@ -161,6 +161,18 @@
         "title": "Generate Commit Message with Claude",
         "category": "Claude Review",
         "icon": "$(sparkle)"
+      },
+      {
+        "command": "claudeReview.showCheckpoint",
+        "title": "Show a Prompt's Changes",
+        "category": "Claude Review",
+        "icon": "$(diff-multiple)"
+      },
+      {
+        "command": "claudeReview.restoreCheckpoint",
+        "title": "Restore Files to Before a Prompt",
+        "category": "Claude Review",
+        "icon": "$(history)"
       }
     ],
     "viewsContainers": {
@@ -235,6 +247,16 @@
         {
           "command": "claudeReview.rejectFile",
           "when": "view == claudeReview.files && viewItem == pendingFile && !claudeReview.running",
+          "group": "inline@2"
+        },
+        {
+          "command": "claudeReview.showCheckpoint",
+          "when": "view == claudeReview.files && viewItem == historyEntry",
+          "group": "inline@1"
+        },
+        {
+          "command": "claudeReview.restoreCheckpoint",
+          "when": "view == claudeReview.files && viewItem == historyEntry && !claudeReview.running",
           "group": "inline@2"
         }
       ],
@@ -388,6 +410,27 @@
           "default": 30,
           "minimum": 0,
           "description": "Delete a project's stored Undo data under ~/.claude-review once the project has not been used for this many days. 0 turns auto-prune off, including the cleanup of leftover .deleting-* and .deleted-* folders. A folder with pending changes, a running Claude turn, or an open window is never pruned. A turn that crashed no longer counts as running once the project has not been used for this many days. Checked at most once a day, when the extension starts."
+        },
+        "claudeReview.history.maxTurns": {
+          "type": "integer",
+          "default": 20,
+          "minimum": 0,
+          "maximum": 200,
+          "scope": "resource",
+          "description": "How many prompts the History keeps per project, so that files can be restored to before each of them. The oldest are deleted when you send a new prompt. 0 turns History off and deletes what is stored."
+        },
+        "claudeReview.history.maxMB": {
+          "type": "number",
+          "default": 200,
+          "minimum": 10,
+          "maximum": 5000,
+          "scope": "resource",
+          "description": "Largest size of the History per project, in MB, under ~/.claude-review. The oldest prompts are deleted when it is larger."
+        },
+        "claudeReview.history.aiSummary": {
+          "type": "boolean",
+          "default": false,
+          "description": "Write one sentence about what each prompt changed, next to it in the History. This sends the diff of the prompt to Claude with your Claude Code login, and uses your limits."
         },
         "claudeReview.showBinaryFiles": {
           "type": "boolean",

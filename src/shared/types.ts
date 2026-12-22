@@ -8,6 +8,37 @@ export interface BaselineRecord {
   capturedAt: string;
   /** `session_id` of the Claude session that made the change; absent in 0.4.x copies. */
   sessionId?: string;
+  /** Epoch ms of the state `content` shows; absent: `capturedAt`. A shell call's copy shows the state at the start of the call. */
+  contentAt?: number;
+  /** POSIX permission bits (0o777); only on Linux and macOS, and only when the file existed. */
+  mode?: number;
+}
+
+/**
+ * `history/<turnId>/turn.json`: one prompt, or one restore, that touched files of this folder. The copies next to it
+ * hold each file as it was before that (src/shared/history.ts has the paths).
+ */
+export interface TurnRecord {
+  version: 1;
+  turnId: string;
+  kind: 'turn' | 'restore';
+  /** Absent for a restore. */
+  sessionId?: string;
+  startedAt: number;
+  /** Absent: still running, or the end was never reported. */
+  endedAt?: number;
+  how?: 'finished' | 'interrupted';
+  /** Cut to 500 characters. For a restore: the prompt it went back to. */
+  prompt: string;
+  /** Some changes of this turn may not have been saved. */
+  incomplete?: boolean;
+  /**
+   * Written at the end, by relPath: sha256 of the file before and after; null: it did not exist. No `after`, or no entry
+   * for a copy: unknown.
+   */
+  files?: Record<string, { before: string | null; after?: string | null }>;
+  /** Size of `files/` and `pending/` in bytes, written at the end. */
+  bytes?: number;
 }
 
 /** One open shell/MCP call: the work-tree snapshots taken just before it (PreToolUse), closed at PostToolUse or Stop. */
@@ -44,6 +75,8 @@ export interface TurnEntry {
   unreported?: boolean;
   /** Storage dirs of other folders this turn edited or snapshotted. */
   linked?: string[];
+  /** The prompt that began the turn, cut to 500 characters. */
+  prompt?: string;
 }
 
 export interface ReviewState {
