@@ -37,6 +37,11 @@ export interface TurnEntry {
   open: boolean;
   /** Start of the oldest turn since this session's last normal Stop. Own copies captured at or after it stay pending. */
   unfinishedSince?: number;
+  /**
+   * True when the turn was closed by something else than this session's own hook: no sign of life for 30 minutes, Unlock,
+   * or another session's Stop with an older Claude Code. Claude may still work in it, for example wait for a permission.
+   */
+  unreported?: boolean;
   /** Storage dirs of other folders this turn edited or snapshotted. */
   linked?: string[];
 }

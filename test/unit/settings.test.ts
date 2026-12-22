@@ -216,7 +216,17 @@ describe('turn-end events (Claude Code 2.1.335 and later)', () => {
     const once = mergeHooks(user, P, { turnEnd: true });
     expect(JSON.stringify(mergeHooks(once, P, { turnEnd: true }))).toBe(JSON.stringify(once));
     expect(removeHooks(once)).toEqual(user);
-    expect(events(mergeHooks(mergeHooks({}, P, { turnEnd: true }), P))).toEqual(five);
+  });
+  test('an editor that does not ask for the turn-end events keeps those that are there, with its own path', () => {
+    const other = 'D:/other editor/hook.js';
+    const again = mergeHooks(mergeHooks({}, P, { turnEnd: true }), other);
+    expect(JSON.stringify(again)).toBe(JSON.stringify(mergeHooks({}, other, { turnEnd: true })));
+    const one = mergeHooks({}, P, { turnEnd: true }) as any;
+    one.hooks.Interrupt = [{ hooks: [{ type: 'command', command: 'echo mine' }] }]; // the user's own hook does not count
+    delete one.hooks.StopFailure;
+    const merged = mergeHooks(one, other) as any;
+    expect(merged.hooks.Interrupt).toEqual(one.hooks.Interrupt);
+    expect(events(merged)).toEqual(eight.filter((ev) => ev !== 'StopFailure'));
   });
   test('hooksUpToDate: a missing new event counts only when it is wanted; one that is there but not wanted is fine', () => {
     const with5 = mergeHooks({}, P);

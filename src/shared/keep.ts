@@ -1,15 +1,17 @@
 import { promises as fsp } from 'node:fs';
 import path from 'node:path';
 import type { BaselineRecord } from './types';
+import { deleteChanges } from './changes';
 import { fileId } from './paths';
 import { retryTransient } from './retry';
 
 /**
- * Keep one file: delete its baseline. A missing baseline is not an error. Shared by the extension's Keep (ReviewStore)
+ * Keep one file: delete its baseline, then the notes about it (changes.ts). A missing baseline is not an error. Shared by the extension's Keep (ReviewStore)
  * and the hook's auto-keep at UserPromptSubmit, so both delete baselines the same way.
  */
 export async function deleteBaselineFile(file: string): Promise<void> {
   await retryTransient(() => fsp.rm(file, { force: true }));
+  await deleteChanges(file);
 }
 
 export interface AutoKeepOptions {
@@ -26,6 +28,8 @@ export interface AutoKeepOptions {
   sessionId?: string;
   /** Like `capturedIn`, but for copies carrying this session's id (used when this session has an unfinished turn). Absent: own copies are always kept. */
   ownCapturedIn?: (capturedAt: number | undefined) => boolean;
+  /** Asked last, before a copy is deleted. True: a session that changed the file still needs the copy, so it stays pending. Must not throw. */
+  neededBy?: (file: string, rec: Partial<BaselineRecord>) => Promise<boolean>;
 }
 
 export interface AutoKeepResult {
@@ -33,7 +37,7 @@ export interface AutoKeepResult {
   kept: number;
   /** Baselines whose deletion failed (logged, left pending). */
   failed: number;
-  /** Baselines left because they were outside the capture window, unreadable, or out of time. */
+  /** Baselines left because they were outside the capture window, still needed, unreadable, or out of time. */
   skipped: number;
 }
 
@@ -82,6 +86,10 @@ export async function keepPendingBaselines(storageDir: string, opts: AutoKeepOpt
         res.skipped++;
         continue;
       }
+    }
+    if (await opts.neededBy?.(file, rec)) {
+      res.skipped++;
+      continue;
     }
     try {
       await deleteBaselineFile(file);

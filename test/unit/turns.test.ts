@@ -113,12 +113,21 @@ describe('turns: pure functions', () => {
     expect(back).toMatchObject({ running: true, turns: { A: { open: true, startedAt: 100, unfinishedSince: 100 } } });
   });
 
+  test('`unreported` marks a turn that its own hook did not end; that hook, a sign of life or a new prompt takes it away', () => {
+    const dead = dropDeadTurns({ running: true, updatedAt: '', turns: { A: turn() } }, 100 + TURN_DEAD_MS);
+    expect(dead.turns!.A.unreported).toBe(true);
+    for (const how of ['finished', 'interrupted'] as const) expect(endTurn(dead, 'A', 100, how).turns!.A).not.toHaveProperty('unreported');
+    expect((touchTurn(dead, 'A', 200 + TURN_DEAD_MS) as ReviewState).turns!.A).not.toHaveProperty('unreported');
+    expect(openTurn(dead, 'A', 9e6).turns!.A).not.toHaveProperty('unreported');
+    expect(endTurn({ running: true, updatedAt: '', turns: { A: turn() } }, 'A', 100, 'interrupted').turns!.A).not.toHaveProperty('unreported');
+  });
+
   test('dropDeadTurns: open and unseen for 30 minutes becomes interrupted; `except` and live turns stay', () => {
     const st: ReviewState = { running: true, updatedAt: '', turns: { A: turn(), B: turn({ seenAt: 200 }) } };
     expect(dropDeadTurns(st, 99 + TURN_DEAD_MS)).toEqual(st);
     const one = dropDeadTurns(st, 100 + TURN_DEAD_MS);
     expect(one.running).toBe(true);
-    expect(one.turns).toEqual({ A: turn({ open: false, unfinishedSince: 100 }), B: turn({ seenAt: 200 }) });
+    expect(one.turns).toEqual({ A: turn({ open: false, unreported: true, unfinishedSince: 100 }), B: turn({ seenAt: 200 }) });
     expect(dropDeadTurns(st, 100 + TURN_DEAD_MS, 'A')).toEqual(st);
     expect(dropDeadTurns({ running: true, updatedAt: '', turnStartedAt: 5 }, 9e12).running).toBe(true); // no entries: nothing to judge
   });
@@ -132,7 +141,7 @@ describe('turns: pure functions', () => {
   });
   test('endAllTurns: every open turn becomes interrupted, locks and windows go, links stay for the next prompt', () => {
     const st = endAllTurns({ running: true, updatedAt: '', turnStartedAt: 100, unfinishedSince: 40, lockedBy: '/s', linked: ['/x'], calls: { T: win(1) }, turns: { A: turn({ unfinishedSince: 40 }), B: turn({ open: false }) } });
-    expect(st).toEqual({ running: false, updatedAt: '', turnStartedAt: 100, linked: ['/x'], turns: { A: turn({ open: false, unfinishedSince: 40 }), B: turn({ open: false }) } });
+    expect(st).toEqual({ running: false, updatedAt: '', turnStartedAt: 100, linked: ['/x'], turns: { A: turn({ open: false, unreported: true, unfinishedSince: 40 }), B: turn({ open: false }) } });
   });
   test('releaseLock drops the other session lock; an own open turn keeps the folder running', () => {
     expect(releaseLock({ running: true, updatedAt: '', lockedBy: '/s', calls: { T: win(1) }, turns: { A: turn({ open: false, unfinishedSince: 7 }) } })).toEqual({ running: false, updatedAt: '', turns: { A: turn({ open: false, unfinishedSince: 7 }) } });

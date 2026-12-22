@@ -64,6 +64,12 @@ describe('refreshKnownProjects', () => {
     expect(text(dir)).toBe(eight);
   });
 
+  it('keeps the turn-end events when it repairs an entry in an editor without Claude Code', async () => {
+    const dir = project('a', mergeHooks({}, oldHook(), { turnEnd: true }));
+    expect((await run({ turnEnd: false })).rewritten).toEqual([dir]);
+    expect(JSON.parse(text(dir))).toEqual(mergeHooks({}, newHook, { turnEnd: true }));
+  });
+
   it('leaves an up-to-date entry byte for byte', async () => {
     const dir = project('a', mergeHooks({}, newHook));
     const before = text(dir);
