@@ -184,7 +184,7 @@ suite('storage Disable', () => {
     await waitFor(() => readRootMarker(storage()).owners[String(process.pid)] !== undefined);
     assert.ok(fs.existsSync(path.join(storage(), 'config.json')), 'config.json rewritten');
     assert.ok(!fs.existsSync(path.join(storage(), 'state.json')), 'no state.json written back into the re-armed folder');
-    assert.deepStrictEqual(fs.readdirSync(path.dirname(storage())).filter((n) => n.includes('.deleting-')), [], 'no folder left aside');
+    assert.deepStrictEqual(fs.readdirSync(path.dirname(storage())).filter((n) => /\.delet(ing|ed)-/.test(n)), [], 'no folder left aside');
     fs.writeFileSync(path.join(wsDir(), 'd0.txt'), 'before\n');
     await captureBaseline(wsDir(), 'd0.txt', process.env);
     fs.writeFileSync(path.join(wsDir(), 'd0.txt'), 'after\n');
@@ -284,6 +284,7 @@ suite('storage Disable', () => {
       assert.deepStrictEqual(asked, [3]);
       assert.deepStrictEqual(r.proceed.map((f: any) => f.name), [busy.name, idle.name]);
       assert.deepStrictEqual(r.deleteFor.map((f: any) => f.name), [idle.name]);
+      assert.deepStrictEqual(r.confirmed, [], 'nobody agreed to delete copies');
     } finally {
       for (const f of [busy, idle]) {
         fs.rmSync(f.uri.fsPath, { recursive: true, force: true });
@@ -491,7 +492,7 @@ suite('storage Clean Up', () => {
     fs.mkdirSync(path.join(a, 'shadow.git')); // a directory that is not a git repo: gc fails
     await decide(() => ({ action: 'Compact', picks: [a] }));
     await vscode.commands.executeCommand('claudeReview.cleanUpStorage');
-    assert.ok(warns.some((m) => m.includes('badrepo-proj') && m.includes('gc failed on shadow.git')), warns.join('|'));
+    assert.ok(warns.some((m) => m.includes('badrepo-proj') && m.includes('shadow.git was not compacted')), warns.join('|'));
     assert.ok(infos.includes('Compacted 0 repos'), infos.join('|'));
   });
 

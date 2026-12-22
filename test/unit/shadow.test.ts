@@ -7,7 +7,8 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { captureBaseline } from '../../src/hook/capture';
 import { runHook } from '../../src/hook/hook';
 import { appendNotice, readNotices } from '../../src/hook/notices';
-import { childrenOf, spawnWarmWrapper, diffSinceSnapshot, findNestedRepos, scanNestedRepos, fillBaselinesFromSnapshot, newRepoBaselines, parseCatBatch, snapshot, snapshotAll, withSnapshotLock } from '../../src/hook/shadow';
+import { retryTransient } from '../../src/shared/retry';
+import { childrenOf, spawnWarmWrapper, diffSinceSnapshot, findNestedRepos, scanNestedRepos, fillBaselinesFromSnapshot, newRepoBaselines, parseCatBatch, snapshot, snapshotAll, lockWanted, withSnapshotLock } from '../../src/hook/shadow';
 import { readState, updateState, writeState } from '../../src/hook/state';
 import { userSavesPath } from '../../src/hook/userSaves';
 import { baselinePath, storageDirFor } from '../../src/shared/paths';
@@ -1850,5 +1851,99 @@ describe('withSnapshotLock token and zero wait', () => {
     mkdirSync(storage, { recursive: true });
     writeFileSync(lock(), '999999-deadbeef');
     expect(await withSnapshotLock(storage, async () => 'ok', 0)).toBe('ok');
+  });
+});
+
+describe('withSnapshotLock waiting signal', () => {
+  const lock = () => join(storage, 'snapshot.lock');
+  const signal = () => join(storage, 'snapshot.lock.waiting');
+  const hold = () => {
+    mkdirSync(storage, { recursive: true });
+    writeFileSync(lock(), `${process.pid}-held`);
+  };
+
+  test('a free lock costs one write and no signal', async () => {
+    mkdirSync(storage, { recursive: true });
+    const write = vi.spyOn(fsp, 'writeFile');
+    const stat = vi.spyOn(fsp, 'stat');
+    const rm = vi.spyOn(fsp, 'rm');
+    try {
+      expect(await withSnapshotLock(storage, async () => 'ok')).toBe('ok');
+      expect(write.mock.calls.map((c) => String(c[0]))).toEqual([lock()]);
+      expect(rm.mock.calls.map((c) => String(c[0]))).toEqual([lock()]);
+      expect(stat).not.toHaveBeenCalled();
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  test('a waiter signals while it waits, renews the signal, and removes it once it has the lock', async () => {
+    hold();
+    let inside: boolean | undefined;
+    const run = withSnapshotLock(storage, async () => void (inside = existsSync(signal())), 10_000);
+    const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+    for (let i = 0; i < 100 && !existsSync(signal()); i++) await wait(20);
+    expect(await lockWanted(storage)).toBe(true);
+    const old = new Date(Date.now() - 60_000);
+    await fsp.utimes(signal(), old, old);
+    expect(await lockWanted(storage)).toBe(false);
+    for (let i = 0; i < 100 && !(await lockWanted(storage)); i++) await wait(20);
+    expect(await lockWanted(storage)).toBe(true);
+    rmSync(lock(), { force: true });
+    await run;
+    expect(inside).toBe(false);
+    expect(existsSync(signal())).toBe(false);
+  }, 15_000);
+
+  test('a waiter that gives up removes its signal; a caller with no wait never signals', async () => {
+    hold();
+    expect(await withSnapshotLock(storage, async () => 'ok', 300)).toBeUndefined();
+    expect(existsSync(signal())).toBe(false);
+    const write = vi.spyOn(fsp, 'writeFile');
+    try {
+      expect(await withSnapshotLock(storage, async () => 'ok', 0)).toBeUndefined();
+      expect(write.mock.calls.every((c) => String(c[0]) === lock())).toBe(true);
+    } finally {
+      write.mockRestore();
+    }
+  });
+
+  test('the storage folder is deleted while a caller waits: it gets the lock in a new folder', async () => {
+    hold();
+    const run = withSnapshotLock(storage, async () => 'ok', 5000);
+    for (let i = 0; i < 100 && !existsSync(signal()); i++) await new Promise((r) => setTimeout(r, 20));
+    const real = fsp.mkdir.bind(fsp);
+    let failed = 0;
+    const mkdir = vi.spyOn(fsp, 'mkdir').mockImplementation((async (p: never, o: never) => {
+      if (failed++ === 0) throw Object.assign(new Error('ENOENT: being renamed'), { code: 'ENOENT' });
+      return real(p, o);
+    }) as never);
+    try {
+      await retryTransient(() => fsp.rename(storage, `${storage}.deleting-0123abcd`)); // Windows: the waiter may have a file in it open
+      expect(await run).toBe('ok');
+      expect(failed).toBe(2);
+    } finally {
+      mkdir.mockRestore();
+    }
+    expect(existsSync(lock())).toBe(false);
+  });
+
+  test('a signal that cannot be written changes nothing for the waiter', async () => {
+    hold();
+    mkdirSync(signal()); // a folder in the way
+    setTimeout(() => rmSync(lock(), { force: true }), 300);
+    expect(await withSnapshotLock(storage, async () => 'ok', 3000)).toBe('ok');
+  });
+
+  test('lockWanted: only a fresh signal counts (not a missing, an old or a far-future one)', async () => {
+    mkdirSync(storage, { recursive: true });
+    expect(await lockWanted(storage)).toBe(false);
+    writeFileSync(signal(), '1');
+    expect(await lockWanted(storage)).toBe(true);
+    for (const off of [-60_000, 3_600_000]) {
+      const t = new Date(Date.now() + off);
+      await fsp.utimes(signal(), t, t);
+      expect(await lockWanted(storage)).toBe(false);
+    }
   });
 });

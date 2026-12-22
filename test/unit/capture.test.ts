@@ -1,7 +1,7 @@
 import { existsSync, promises as fsp, mkdirSync, writeFileSync, readFileSync } from 'node:fs';
 import os from 'node:os';
 import path, { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, test } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { captureBaseline, encodeContent, writeBaseline } from '../../src/hook/capture';
 import { readState, writeState } from '../../src/hook/state';
 import { baselinePath, storageDirFor } from '../../src/shared/paths';
@@ -172,5 +172,40 @@ describe('probe files', () => {
   test('a similar but different name is captured as usual', async () => {
     write(proj, '.claude-review-probe.txt', 'x');
     expect(await captureBaseline(proj, '.claude-review-probe.txt', env)).toBe('created');
+  });
+});
+
+describe('writeBaseline while the storage folder is being deleted', () => {
+  /** The folder is renamed aside right after each of the first `times` mkdirs, as a delete does. */
+  function deleteAfterMkdir(dir: string, times: number) {
+    const real = fsp.mkdir.bind(fsp);
+    let n = 0;
+    return vi.spyOn(fsp, 'mkdir').mockImplementation((async (p: never, o: never) => {
+      await real(p, o);
+      if (n++ < times) await fsp.rename(dir, `${dir}.deleting-${n}`);
+    }) as never);
+  }
+
+  test('the copy is saved in a new folder, with project.json', async () => {
+    const dir = storageDirFor(proj, env);
+    const spy = deleteAfterMkdir(dir, 1);
+    try {
+      expect(await writeBaseline(proj, dir, 'a.txt', Buffer.from('before'), 's1')).toBe('created');
+    } finally {
+      spy.mockRestore();
+    }
+    expect(readBaseline(proj, 'a.txt')).toMatchObject({ content: 'before', sessionId: 's1' });
+    expect(JSON.parse(readFileSync(join(dir, 'project.json'), 'utf8'))).toEqual({ projectDir: proj });
+  });
+
+  test('it gives up after three tries', async () => {
+    const dir = storageDirFor(proj, env);
+    const spy = deleteAfterMkdir(dir, 99);
+    try {
+      await expect(writeBaseline(proj, dir, 'a.txt', Buffer.from('before'))).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(spy).toHaveBeenCalledTimes(3);
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

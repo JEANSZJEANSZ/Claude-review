@@ -1309,9 +1309,29 @@ async function stealStale(lock: string): Promise<boolean> {
   return true;
 }
 
+/** A waiter renews its signal this often, so a signal that a killed waiter left behind soon looks old. */
+const WAIT_SIGNAL_MS = 500;
+/** A signal older than this counts as left behind. */
+const WAIT_SIGNAL_FRESH_MS = 5000;
+
+function waitSignal(storageDir: string): string {
+  return path.join(storageDir, 'snapshot.lock.waiting');
+}
+
+/** True while someone waits for this folder's lock. For a holder with long work that can be stopped (Compact's git gc). */
+export async function lockWanted(storageDir: string): Promise<boolean> {
+  try {
+    // A time in the future (the clock was set back) is no proof of a live waiter either.
+    return Math.abs(Date.now() - (await fsp.stat(waitSignal(storageDir))).mtimeMs) < WAIT_SIGNAL_FRESH_MS;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Run `fn` under an exclusive lock file (stale after 2 min) so parallel Bash calls in one turn cannot
  * both snapshot. Waits up to `waitMs` for the holder; returns undefined if the lock was not obtained.
+ * While it waits it keeps `snapshot.lock.waiting` fresh (see lockWanted); a free lock and a zero wait write no signal.
  */
 export async function withSnapshotLock<T>(storageDir: string, fn: () => Promise<T>, waitMs = LOCK_WAIT_MS): Promise<T | undefined> {
   const lock = path.join(storageDir, 'snapshot.lock');
@@ -1321,11 +1341,18 @@ export async function withSnapshotLock<T>(storageDir: string, fn: () => Promise<
   const token = `${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
   const until = Date.now() + waitMs;
   let immediateRetries = 0; // capped so a lock re-created as stale each time cannot loop without a deadline
+  let signalledAt = 0; // 0: no signal written
+  const endSignal = () => fsp.rm(waitSignal(storageDir), { force: true }).catch(() => {}); // another waiter soon writes its own again
   for (;;) {
     try {
       await fsp.writeFile(lock, token, { flag: 'wx' });
       break;
     } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === 'ENOENT' && immediateRetries < 3) {
+        immediateRetries++;
+        await fsp.mkdir(storageDir, { recursive: true }).catch(() => {}); // the folder was deleted since the first mkdir
+        continue;
+      }
       if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
       let retryNow = false;
       try {
@@ -1341,10 +1368,18 @@ export async function withSnapshotLock<T>(storageDir: string, fn: () => Promise<
         immediateRetries++;
         continue;
       }
-      if (Date.now() > until) return undefined;
+      if (Date.now() > until) {
+        if (signalledAt) await endSignal();
+        return undefined;
+      }
+      if (waitMs > 0 && Date.now() - signalledAt >= WAIT_SIGNAL_MS) {
+        signalledAt = Date.now();
+        await fsp.writeFile(waitSignal(storageDir), token).catch(() => {}); // best effort: without it the holder only takes longer
+      }
       await new Promise((r) => setTimeout(r, 100));
     }
   }
+  if (signalledAt) await endSignal();
   try {
     return await fn();
   } finally {

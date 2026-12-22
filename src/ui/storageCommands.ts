@@ -73,21 +73,25 @@ async function askDisable(n: number): Promise<DisableAnswer | undefined> {
 
 /**
  * Decide, per folder, what Disable does with its storage. `proceed`: folders whose hooks are to be removed;
- * `deleteFor`: the subset whose storage is deleted after that. A folder in neither is left exactly as it was
+ * `deleteFor`: the subset whose storage is deleted after that; `confirmed`: the subset of that where the user agreed to
+ * delete pending copies (elsewhere nothing was pending, so nobody was asked). A folder in none is left exactly as it was
  * (Cancel, or Claude is running there; with several folders the message names those).
  * `_set` is part of the agreed signature; the decision reads the disk.
  */
 export async function confirmDisableStorage(
   folders: readonly vscode.WorkspaceFolder[],
   _set: StoreSet,
-): Promise<{ proceed: vscode.WorkspaceFolder[]; deleteFor: vscode.WorkspaceFolder[] }> {
+): Promise<{ proceed: vscode.WorkspaceFolder[]; deleteFor: vscode.WorkspaceFolder[]; confirmed: vscode.WorkspaceFolder[] }> {
   const proceed: vscode.WorkspaceFolder[] = [];
   const deleteFor: vscode.WorkspaceFolder[] = [];
+  const confirmed: vscode.WorkspaceFolder[] = [];
   const refused: string[] = [];
+  const unreadable: string[] = [];
   for (const folder of folders) {
     const plan = await planDisable(storageDirFor(folder.uri.fsPath));
     if (plan.kind === 'refuse') {
-      refused.push(`${folder.name} (${refusalReason(plan.reason)})`);
+      if (plan.reason === 'unreadable') unreadable.push(folder.name);
+      else refused.push(`${folder.name} (${refusalReason(plan.reason)})`);
     } else if (plan.kind === 'delete') {
       proceed.push(folder);
       deleteFor.push(folder);
@@ -96,6 +100,7 @@ export async function confirmDisableStorage(
       if (answer === 'Delete') {
         proceed.push(folder);
         deleteFor.push(folder);
+        confirmed.push(folder);
       } else if (answer === 'Keep data') proceed.push(folder);
     }
   }
@@ -105,7 +110,10 @@ export async function confirmDisableStorage(
       folders.length === 1 ? MSG_RUNNING : `Claude Review: not disabled in ${refused.join('; ')}. Try again when Claude has finished.`,
     );
   }
-  return { proceed, deleteFor };
+  if (unreadable.length > 0) {
+    void vscode.window.showWarningMessage(`Claude Review: not disabled in ${unreadable.join(', ')}. The saved changes there could not be read, so nothing was removed. Try again.`);
+  }
+  return { proceed, deleteFor, confirmed };
 }
 
 export { formatRow };
@@ -203,7 +211,7 @@ export async function runCleanUp(set: StoreSet, out: vscode.OutputChannel, onDel
         refused.push(r.stopped === 'locked' ? `${nameOf(e)}: stopped, the folder is in use; ${r.skipped} repo${r.skipped === 1 ? '' : 's'} not compacted.` : `${refusalText(e, r.stopped)} Stopped; ${r.skipped} repo${r.skipped === 1 ? '' : 's'} not compacted.`);
       } else skipped += r.skipped;
       for (const f of r.failed) {
-        refused.push(`${nameOf(e)}: gc failed on ${f.repo}: ${f.message}`);
+        refused.push(`${nameOf(e)}: ${f.repo} was not compacted: ${f.message}`);
         logError(out, `compact ${e.id}: ${f.repo}`, new Error(f.message));
       }
     }
@@ -259,11 +267,14 @@ export function setPlanCheckForTests(fn: ((storageDir: string) => ReturnType<typ
 
 const refusalReason = (reason: 'running' | 'locked'): string => (reason === 'running' ? 'Claude is running' : 'storage is busy');
 
-/** Why a folder must be left alone, or undefined. Fails closed: a check that throws keeps the folder. */
+/**
+ * Why a folder must be left alone, or undefined. Fails closed: a check that throws keeps the folder. It is about the hooks:
+ * copies that cannot be listed are no reason here, because `deleteStorage` refuses them itself.
+ */
 export async function refusalOf(dir: string): Promise<string | undefined> {
   try {
     const plan = await (planCheck ? planCheck(storageDirFor(dir)) : planDisable(storageDirFor(dir)));
-    if (plan.kind !== 'refuse') return undefined;
+    if (plan.kind !== 'refuse' || plan.reason === 'unreadable') return undefined;
     return refusalReason(plan.reason);
   } catch (e) {
     return `could not check whether Claude is running, left alone (${e instanceof Error ? e.message : String(e)})`;

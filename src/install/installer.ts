@@ -113,7 +113,8 @@ interface Plan {
 
 /** Hooks the Disable flow calls so the storage layer can ask first and clean up after (see `ui/storageCommands.ts`). */
 export interface InstallerHooks {
-  beforeDisable?(folders: readonly vscode.WorkspaceFolder[]): Promise<{ proceed: vscode.WorkspaceFolder[]; deleteFor: vscode.WorkspaceFolder[] }>;
+  /** `confirmed`: the folders of `deleteFor` where the user agreed to delete pending changes. */
+  beforeDisable?(folders: readonly vscode.WorkspaceFolder[]): Promise<{ proceed: vscode.WorkspaceFolder[]; deleteFor: vscode.WorkspaceFolder[]; confirmed?: vscode.WorkspaceFolder[] }>;
   afterDisable?(deleted: vscode.WorkspaceFolder[]): Promise<void>;
   /** After the questions: why this folder must be left alone now (a turn started meanwhile), or undefined. */
   recheckDisable?(folder: vscode.WorkspaceFolder): Promise<string | undefined>;
@@ -254,6 +255,7 @@ export function registerInstaller(ctx: vscode.ExtensionContext, out: vscode.Outp
       if (!folders) return;
       // Storage is asked about (and deleted) only where our hooks are on; any other folder keeps today's behavior.
       let deleteFor: vscode.WorkspaceFolder[] = [];
+      let confirmed: vscode.WorkspaceFolder[] = [];
       if (hooks.beforeDisable) {
         const on = folders.filter(folderEnabled);
         if (on.length > 0) {
@@ -261,6 +263,7 @@ export function registerInstaller(ctx: vscode.ExtensionContext, out: vscode.Outp
           const keep = new Set(plan.proceed.map((f) => f.uri.toString()));
           folders = folders.filter((f) => !on.includes(f) || keep.has(f.uri.toString()));
           deleteFor = plan.deleteFor;
+          confirmed = plan.confirmed ?? [];
           if (folders.length === 0) return; // Cancel or refused: nothing changes
         }
       }
@@ -283,11 +286,11 @@ export function registerInstaller(ctx: vscode.ExtensionContext, out: vscode.Outp
           if (last === 'disabled') done.push(folder);
           if (deleteFor.includes(folder)) {
             // Re-checks everything under the lock; a turn may have started since the question. Never forced.
-            const res = await deleteStorage(storageDirFor(folder.uri.fsPath), { allowPending: true, allowOpen: true });
+            const res = await deleteStorage(storageDirFor(folder.uri.fsPath), { allowPending: confirmed.includes(folder), allowOpen: true });
             if (res.ok) deleted.push(folder);
             else {
               out.appendLine(`Undo data kept for ${folder.uri.fsPath}: ${res.reason}`);
-              const why = res.reason === 'running' || res.reason === 'locked' ? MSG_RUNNING : `it could not be deleted (${res.reason}).`;
+              const why = res.reason === 'running' || res.reason === 'locked' ? MSG_RUNNING : res.reason === 'pending' ? 'It has changes to review.' : `it could not be deleted (${res.reason}).`;
               void vscode.window.showWarningMessage(`Claude Review: hooks removed in ${folder.name}, but its Undo data was kept. ${why}`);
             }
           }
