@@ -59,6 +59,8 @@ suite('turn lifecycle', () => {
     w.showInformationMessage = realInfo;
     (await testApi()).lifecycle.setNow(Date.now);
     await writeState(storage(), false);
+    // Other tests expect a folder without history: Disable asks about it.
+    await retryTransient(async () => fs.rmSync(path.join(storage(), 'history'), { recursive: true, force: true }));
     await vscode.commands.executeCommand('workbench.action.closeAllEditors');
   });
 
