@@ -75,12 +75,6 @@ export async function writeBaseline(
 ): Promise<'created' | 'exists'> {
   if (isProbeFile(relPath)) return 'exists'; // never tracked: nothing is written
   const target = baselinePath(storageDir, relPath);
-  await fsp.mkdir(path.dirname(target), { recursive: true });
-  try {
-    await fsp.writeFile(path.join(storageDir, 'project.json'), JSON.stringify({ projectDir }), { flag: 'wx' });
-  } catch (e) {
-    if (errCode(e) !== 'EEXIST') throw e;
-  }
   const record: BaselineRecord = {
     version: 1,
     relPath,
@@ -88,11 +82,27 @@ export async function writeBaseline(
     capturedAt: new Date().toISOString(),
     ...(sessionId ? { sessionId } : {}),
   };
-  try {
-    await fsp.writeFile(target, JSON.stringify(record), { flag: 'wx' });
-    return 'created';
-  } catch (e) {
-    if (errCode(e) === 'EEXIST') return 'exists';
-    throw e;
+  const save = async (): Promise<'created' | 'exists'> => {
+    await fsp.mkdir(path.dirname(target), { recursive: true });
+    try {
+      await fsp.writeFile(path.join(storageDir, 'project.json'), JSON.stringify({ projectDir }), { flag: 'wx' });
+    } catch (e) {
+      if (errCode(e) !== 'EEXIST') throw e;
+    }
+    try {
+      await fsp.writeFile(target, JSON.stringify(record), { flag: 'wx' });
+      return 'created';
+    } catch (e) {
+      if (errCode(e) === 'EEXIST') return 'exists';
+      throw e;
+    }
+  };
+  // The storage folder can be deleted (Clean Up, Disable, auto-prune) between the mkdir and the writes: start over.
+  for (let i = 1; ; i++) {
+    try {
+      return await save();
+    } catch (e) {
+      if (errCode(e) !== 'ENOENT' || i >= 3) throw e;
+    }
   }
 }

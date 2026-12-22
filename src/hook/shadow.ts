@@ -1348,6 +1348,11 @@ export async function withSnapshotLock<T>(storageDir: string, fn: () => Promise<
       await fsp.writeFile(lock, token, { flag: 'wx' });
       break;
     } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === 'ENOENT' && immediateRetries < 3) {
+        immediateRetries++;
+        await fsp.mkdir(storageDir, { recursive: true }).catch(() => {}); // the folder was deleted since the first mkdir
+        continue;
+      }
       if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
       let retryNow = false;
       try {

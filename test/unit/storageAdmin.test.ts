@@ -1,11 +1,40 @@
 import { execFileSync } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import { promises as fsp, existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path, { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+
+/** Test seam for gc's `spawn`: when set, it replaces the next calls. */
+const cp = vi.hoisted(() => ({ spawn: undefined as (() => unknown) | undefined }));
+vi.mock('node:child_process', async (original) => {
+  const real = await original<typeof import('node:child_process')>();
+  return { ...real, spawn: (...a: Parameters<typeof real.spawn>) => (cp.spawn ? cp.spawn() : real.spawn(...a)) };
+});
+
+/** The small part of the VS Code API that Disable needs (installer.ts and storageCommands.ts); storageAdmin itself uses none. */
+const vs = vi.hoisted(() => ({ folders: [] as unknown[], commands: new Map<string, () => Promise<void>>(), messages: [] as string[] }));
+vi.mock('vscode', () => {
+  const show = async (m: string) => void vs.messages.push(m);
+  const nothing = () => ({ dispose() {} });
+  return {
+    window: { showWarningMessage: show, showInformationMessage: show, showErrorMessage: show, showQuickPick: async (items: unknown) => items },
+    workspace: {
+      get workspaceFolders() {
+        return vs.folders;
+      },
+      registerTextDocumentContentProvider: nothing,
+      onDidChangeWorkspaceFolders: nothing,
+    },
+    commands: { registerCommand: (id: string, fn: () => Promise<void>) => (vs.commands.set(id, fn), nothing()) },
+  };
+});
+
 import { writeBaseline } from '../../src/hook/capture';
 import { snapshotAll, withSnapshotLock } from '../../src/hook/shadow';
-import { baselinePath } from '../../src/shared/paths';
+import { registerInstaller } from '../../src/install/installer';
+import { mergeHooks } from '../../src/install/settings';
+import { baselinePath, storageDirFor } from '../../src/shared/paths';
 import { retryTransient } from '../../src/shared/retry';
 import {
   STORAGE_ID_RE,
@@ -20,6 +49,7 @@ import {
   pruneDue,
   pruneStorage,
 } from '../../src/store/storageAdmin';
+import { confirmDisableStorage, refusalOf, setDisablePromptForTests } from '../../src/ui/storageCommands';
 
 let home: string;
 let prevHome: string | undefined;
@@ -440,7 +470,7 @@ describe('deleteStorage', () => {
     const real = fsp.rm.bind(fsp);
     let seen = false;
     vi.spyOn(fsp, 'rm').mockImplementation((async (p: never, o: never) => {
-      if (path.basename(String(p)).includes('.deleting-')) {
+      if (path.basename(String(p)).includes('.deleted-')) {
         seen = true; // the aside removal runs after our lock was released: a hook re-creates the folder and locks it now
         mkdirSync(d);
         writeFileSync(join(d, 'snapshot.lock'), String(process.pid));
@@ -478,7 +508,7 @@ describe('deleteStorage: a copy written while the storage is deleted', () => {
   const contentOf = (dir: string, rel: string): string | undefined =>
     existsSync(baselinePath(dir, rel)) ? JSON.parse(readFileSync(baselinePath(dir, rel), 'utf8')).content : undefined;
   const save = (dir: string, rel: string, text: string) => writeBaseline(join(home, 'proj'), dir, rel, Buffer.from(text));
-  const asides = () => readdirSync(home).filter((f) => f.includes('.deleting-'));
+  const asides = () => readdirSync(home).filter((f) => /\.delet(ing|ed)-/.test(f));
 
   /** The hook takes no lock: run `before` right before `d` is renamed aside, and `after` right after it. */
   function aroundRename(d: string, before: () => Promise<unknown>, after: () => unknown = () => {}): void {
@@ -560,6 +590,15 @@ describe('deleteStorage: a copy written while the storage is deleted', () => {
     expect(contentOf(join(home, asides()[0]), 'c.txt')).toBe('c0');
   });
 
+  test('a file system without hard links: a copy that is still being written is not put back half', async () => {
+    const d = mkStorage();
+    vi.spyOn(fsp, 'link').mockRejectedValue(Object.assign(new Error('ENOTSUP: no links'), { code: 'ENOTSUP' }));
+    aroundRename(d, async () => writeFileSync(join(d, 'baselines', 'half.json'), '{"version":1,"relP'), () => void mkdirSync(d));
+    expect(await deleteStorage(d)).toEqual({ ok: false, reason: 'pending' });
+    expect(existsSync(join(d, 'baselines', 'half.json'))).toBe(false);
+    expect(existsSync(join(home, asides()[0], 'baselines', 'half.json'))).toBe(true);
+  });
+
   test('a copy that cannot be put back stays in the folder set aside', async () => {
     const d = mkStorage();
     aroundRename(d, () => save(d, 'a.txt', 'before'), () => (mkdirSync(d), writeFileSync(join(d, 'baselines'), 'a file in the way')));
@@ -583,7 +622,9 @@ describe('deleteStorage: a copy written while the storage is deleted', () => {
       if (path.basename(String(p)) !== 'snapshot.lock') throw Object.assign(new Error('EPERM: nope'), { code: 'EPERM' });
       return real(p, o);
     }) as never);
+    const rename = vi.spyOn(fsp, 'rename');
     expect(await deleteStorage(d, { allowPending: true })).toEqual({ ok: true });
+    expect(rename).toHaveBeenCalledTimes(1); // the name alone says that this delete was confirmed: no step in between can fail
     expect(asides()).toHaveLength(1);
     rm.mockRestore();
     const r = await pruneStorage({ pruneDays: 30 });
@@ -710,6 +751,18 @@ describe('pruneStorage', () => {
       const realMkdir = fsp.mkdir.bind(fsp);
       vi.spyOn(fsp, 'mkdir').mockImplementation(((p: unknown, o: unknown) => {
         if (String(p) === d) writeFileSync(join(d, 'state.json'), JSON.stringify({ running: true, updatedAt: iso(0) }));
+        return (realMkdir as (a: unknown, b: unknown) => Promise<unknown>)(p, o);
+      }) as never);
+      const r = await pruneStorage({ pruneDays: 30, now });
+      expect(r.deleted).toEqual([]);
+      expect(r.skipped).toEqual([{ dir: d, reason: 'running' }]);
+    });
+
+    test('a use between the check and the lock is seen inside the lock, also when the state stays old', async () => {
+      const d = mkStorage({ running: true, updatedAt: iso(90), lastUsedAt: ago(90) });
+      const realMkdir = fsp.mkdir.bind(fsp);
+      vi.spyOn(fsp, 'mkdir').mockImplementation(((p: unknown, o: unknown) => {
+        if (String(p) === d) writeFileSync(join(d, 'last-used.json'), JSON.stringify({ at: now }));
         return (realMkdir as (a: unknown, b: unknown) => Promise<unknown>)(p, o);
       }) as never);
       const r = await pruneStorage({ pruneDays: 30, now });
@@ -910,6 +963,13 @@ describe('planDisable', () => {
     expect(await planDisable(d)).toEqual({ kind: 'ask', pending: 3 });
   });
 
+  test('copies that cannot be listed give refuse/unreadable, never delete', async () => {
+    const d = mkStorage();
+    await fsp.rm(join(d, 'baselines'), { recursive: true });
+    writeFileSync(join(d, 'baselines'), 'not a folder');
+    expect(await planDisable(d)).toEqual({ kind: 'refuse', reason: 'unreadable' });
+  });
+
   test('a missing storage folder gives delete and creates nothing', async () => {
     const d = join(home, '0123456789abcdef');
     expect(await planDisable(d)).toEqual({ kind: 'delete' });
@@ -921,6 +981,65 @@ describe('planDisable', () => {
     const d = mkStorage({ baselines: 1 });
     writeFileSync(join(d, 'snapshot.lock'), '2147483646');
     expect(await planDisable(d)).toEqual({ kind: 'ask', pending: 1 });
+  });
+});
+
+describe('Disable for this Workspace', () => {
+  const subs: { dispose(): void }[] = [];
+  const settings = (dir: string) => join(dir, '.claude', 'settings.local.json');
+  const copies = (dir: string) => pendingCount(storageDirFor(dir));
+
+  /** Two workspace folders with our hooks on; returns their paths and a function that runs the command. */
+  function setUp(): { a: string; b: string; disable: () => Promise<void> } {
+    const ext = join(home, 'ext');
+    const [a, b] = ['proj-a', 'proj-b'].map((n) => {
+      mkdirSync(join(home, n, '.claude'), { recursive: true });
+      writeFileSync(settings(join(home, n)), JSON.stringify(mergeHooks({}, join(ext, 'dist', 'hook.js'))));
+      mkdirSync(join(storageDirFor(join(home, n)), 'baselines'), { recursive: true });
+      return join(home, n);
+    });
+    vs.folders = [a, b].map((p, index) => ({ uri: { fsPath: p, toString: () => p }, name: path.basename(p), index }));
+    const ctx = { extensionPath: ext, subscriptions: subs, globalState: { get: (_k: string, d: unknown) => d, update: async () => {} } };
+    registerInstaller(ctx as never, { appendLine() {} } as never, {
+      beforeDisable: (f) => confirmDisableStorage(f, undefined as never),
+      recheckDisable: (f) => refusalOf(f.uri.fsPath),
+    });
+    vs.messages = [];
+    return { a, b, disable: vs.commands.get('claudeReview.disable')! };
+  }
+
+  afterEach(() => {
+    for (const s of subs.splice(0)) s.dispose();
+    setDisablePromptForTests(undefined);
+    vs.folders = [];
+  });
+
+  test('a copy saved in one folder while the question about the other is open is kept, and the user is told', async () => {
+    const { a, b, disable } = setUp();
+    await writeBaseline(b, storageDirFor(b), 'b.txt', Buffer.from('b'));
+    setDisablePromptForTests(async () => {
+      await writeBaseline(a, storageDirFor(a), 'a.txt', Buffer.from('a')); // a whole turn in A; nobody was asked about it
+      return 'Delete';
+    });
+    await disable();
+    expect(copies(a)).toBe(1);
+    expect(existsSync(storageDirFor(b))).toBe(false); // confirmed
+    expect(existsSync(settings(a)) && readFileSync(settings(a), 'utf8').includes('--claude-review')).toBe(false);
+    expect(vs.messages).toContain('Claude Review: hooks removed in proj-a, but its Undo data was kept. It has changes to review.');
+  });
+
+  test('copies that cannot be listed: the folder is left as it is, and the message says why', async () => {
+    const { a, disable } = setUp();
+    await fsp.rm(join(storageDirFor(a), 'baselines'), { recursive: true });
+    writeFileSync(join(storageDirFor(a), 'baselines'), 'not a folder');
+    await disable();
+    expect(readFileSync(settings(a), 'utf8')).toContain('--claude-review');
+    expect(existsSync(join(storageDirFor(a), 'baselines'))).toBe(true);
+    expect(vs.messages).toEqual([
+      'Claude Review: not disabled in proj-a. The saved changes there could not be read, so nothing was removed. Try again.',
+      'Claude Review disabled in proj-b.',
+    ]);
+    expect(await refusalOf(a)).toBeUndefined(); // Remove Hooks From All Folders touches no data, so it may go on
   });
 });
 
@@ -995,6 +1114,37 @@ describe('compactStorage', () => {
     expect(r.failed[0].repo).toBe('shadow.git');
     expect(r.failed[0].message).toMatch(/git not found/);
   });
+
+  test('git cannot be started at all (no free file handles): reported, nothing is thrown', async () => {
+    const d = mkStorage();
+    mkRepo(join(d, 'shadow.git'));
+    // Node then returns a child without pid and without pipes, and emits the error later.
+    cp.spawn = () => {
+      const child = new EventEmitter();
+      process.nextTick(() => child.emit('error', Object.assign(new Error('spawn EMFILE'), { code: 'EMFILE' })));
+      return child;
+    };
+    try {
+      expect(await compactStorage(d)).toEqual({ ok: true, repos: 0, failed: [{ repo: 'shadow.git', message: 'spawn EMFILE' }], skipped: 0 });
+    } finally {
+      cp.spawn = undefined;
+    }
+  });
+
+  test('a repo that a warm-up is still indexing is left alone; an old warm.json does not count', async () => {
+    const d = mkStorage();
+    const top = join(d, 'shadow.git');
+    const n1 = join(d, 'shadow-nested', 'a'.repeat(40) + '.git');
+    const [sha, shaN1] = [mkRepo(top), mkRepo(n1)];
+    for (const g of [top, n1]) writeFileSync(join(g, 'warm.json'), JSON.stringify({ startedAt: Date.now() }));
+    const old = new Date(Date.now() - 16 * 60_000);
+    utimesSync(join(n1, 'warm.json'), old, old);
+    const r = await compactStorage(d);
+    expect(r).toMatchObject({ ok: true, repos: 1, skipped: 0, failed: [{ repo: 'shadow.git' }] });
+    if (r.ok) expect(r.failed[0].message).toMatch(/still indexing/);
+    expect(hasObject(top, sha)).toBe(true);
+    expect(hasObject(n1, shaN1)).toBe(false);
+  }, 30_000);
 
   const setState = (d: string, extra: object) => writeFileSync(join(d, 'state.json'), JSON.stringify({ running: false, updatedAt: '', ...extra }));
 
@@ -1132,20 +1282,23 @@ describe('compactStorage', () => {
     expect(readdirSync(d).filter((f) => f.startsWith('snapshot.lock'))).toEqual([]);
   }, 60_000);
 
-  test('a gc over its time limit is stopped with every process it started, and leaves no lock files', async () => {
+  test('a gc over its time limit is stopped with every process it started, and leaves no lock files of its own', async () => {
     const d = mkStorage();
     const top = join(d, 'shadow.git');
     mkRepo(top);
+    writeFileSync(join(top, 'other.lock'), ''); // was there before the gc: not ours to remove
     const started = slowGc(top);
     const run = compactStorage(d);
     await until(() => existsSync(started) && readFileSync(started, 'utf8') !== '');
     const pid = Number(readFileSync(started, 'utf8'));
     expect(() => process.kill(pid, 0)).not.toThrow();
     const real = Date.now.bind(Date);
+    const t0 = real();
     vi.spyOn(Date, 'now').mockImplementation(() => real() + 61_000);
     expect(await run).toEqual({ ok: true, repos: 0, failed: [{ repo: 'shadow.git', message: 'timed out after 60 s' }], skipped: 0 });
+    expect(real() - t0).toBeLessThan(15_000); // it was stopped; by itself it would go on for 25 s
     expect(() => process.kill(pid, 0)).toThrow(/ESRCH/);
-    expect(readdirSync(top).filter((f) => f === 'gc.pid' || f.endsWith('.lock'))).toEqual([]);
+    expect(readdirSync(top).filter((f) => f === 'gc.pid' || f.endsWith('.lock'))).toEqual(['other.lock']);
     expect(existsSync(join(d, 'snapshot.lock'))).toBe(false);
   }, 60_000);
 

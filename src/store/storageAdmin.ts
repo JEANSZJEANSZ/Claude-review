@@ -148,9 +148,11 @@ export interface DeleteOptions {
 
 // waitMs 0 makes one attempt (and one more right after stealing a stale lock): a live holder means refuse at once.
 const LOCK_WAIT_MS = 0;
-/** Name infix of a folder renamed aside by `deleteStorage`: `<id>.deleting-<8 hex>`. */
+/** Name infix of a folder renamed aside by `deleteStorage`: `<id>.deleting-<8 hex>`. Copies found in it go back. */
 const ASIDE_INFIX = '.deleting-';
-const ASIDE_RE = /^[0-9a-f]{16}\.deleting-[0-9a-f]{8}$/;
+/** The same when the user confirmed deleting its copies: whatever is left of it may always be removed. */
+const CONFIRMED_INFIX = '.deleted-';
+const ASIDE_RE = /^([0-9a-f]{16})(\.deleting-|\.deleted-)[0-9a-f]{8}$/;
 const isWin = process.platform === 'win32';
 const same = (a: string, b: string): boolean => (isWin ? a.toLowerCase() === b.toLowerCase() : a === b);
 
@@ -254,7 +256,7 @@ export async function deleteStorage(dir: string, opts: DeleteOptions = {}): Prom
         if (copies.length > 0) return { ok: false, reason: 'pending' };
       }
       if (liveRoot(abs) !== undefined && !opts.allowOpen) return { ok: false, reason: 'open' };
-      const target = path.join(path.dirname(abs), `${path.basename(abs)}${ASIDE_INFIX}${crypto.randomBytes(4).toString('hex')}`);
+      const target = path.join(path.dirname(abs), `${path.basename(abs)}${opts.allowPending ? CONFIRMED_INFIX : ASIDE_INFIX}${crypto.randomBytes(4).toString('hex')}`);
       try {
         await retryTransient(() => fsp.rename(abs, target));
       } catch {
@@ -276,15 +278,13 @@ export async function deleteStorage(dir: string, opts: DeleteOptions = {}): Prom
   // took in a re-created folder. The id folder is already gone; a failed removal only leaves an inert, non-id folder.
   if (aside) {
     const a = aside;
-    // The user confirmed this delete: if the removal below fails halfway, the sweep must not take these for copies to put back.
-    if (opts.allowPending) await retryTransient(() => fsp.rename(path.join(a, 'baselines'), path.join(a, 'baselines.deleted'))).catch(() => {});
     await retryTransient(() => fsp.rm(a, { recursive: true, force: true })).catch(() => {});
   }
   return res ?? { ok: false, reason: 'locked' };
 }
 
 export type DisablePlan =
-  | { kind: 'refuse'; reason: 'running' | 'locked' }
+  | { kind: 'refuse'; reason: 'running' | 'locked' | 'unreadable' } // unreadable: the copies cannot be listed, so there may be some
   | { kind: 'delete' } // nothing pending: delete without asking
   | { kind: 'ask'; pending: number };
 
@@ -297,8 +297,9 @@ export async function planDisable(storageDir: string): Promise<DisablePlan> {
   if ((await readState(storageDir)).running) return { kind: 'refuse', reason: 'running' };
   const got = await withSnapshotLock(storageDir, async () => true, LOCK_WAIT_MS);
   if (got === undefined) return { kind: 'refuse', reason: 'locked' };
-  const pending = pendingCount(storageDir);
-  return pending > 0 ? { kind: 'ask', pending } : { kind: 'delete' };
+  const copies = copiesIn(storageDir);
+  if (copies === undefined) return { kind: 'refuse', reason: 'unreadable' };
+  return copies.length > 0 ? { kind: 'ask', pending: copies.length } : { kind: 'delete' };
 }
 
 const DAY_MS = 86_400_000;
@@ -311,7 +312,7 @@ export function pruneDue(lastRunAt: number | undefined, now: number): boolean {
 export interface PruneResult {
   deleted: string[];
   skipped: { dir: string; reason: string }[];
-  /** Leftover `<id>.deleting-<hex>` folders that were removed. */
+  /** Leftover `<id>.deleting-<hex>` and `<id>.deleted-<hex>` folders that were removed. */
   swept: string[];
 }
 
@@ -320,7 +321,7 @@ export interface PruneResult {
  * `pruneDays <= 0` turns everything off. Never deletes a folder with pending copies, one that is running, locked
  * or open in a live window (all re-checked inside the lock by `deleteStorage`). `running` is never cleared when a turn
  * crashed in a project nobody opens again, so it stops counting once state and last use are both `pruneDays` old.
- * A leftover that still holds copies comes from a delete that did not finish: it is put back, or else kept.
+ * A leftover that still holds copies nobody agreed to delete is put back, or else kept.
  * A folder with no state and no baselines counts as 0 pending. Never throws; one failure does not stop the rest.
  */
 export async function pruneStorage(opts: { pruneDays: number; now?: number; root?: string; log?: (m: string) => void }): Promise<PruneResult> {
@@ -354,13 +355,13 @@ export async function pruneStorage(opts: { pruneDays: number; now?: number; root
       }
     }
     for (const d of await fsp.readdir(root, { withFileTypes: true }).catch(() => [])) {
-      if (!ASIDE_RE.test(d.name) || !d.isDirectory() || d.isSymbolicLink()) continue;
+      const [, id, infix] = ASIDE_RE.exec(d.name) ?? [];
+      if (!id || !d.isDirectory() || d.isSymbolicLink()) continue;
       const full = path.join(root, d.name);
       try {
         const st = await fsp.lstat(full);
         if (!st.isDirectory() || st.isSymbolicLink()) continue;
-        if (copiesIn(full)?.length !== 0) {
-          const id = d.name.slice(0, d.name.indexOf(ASIDE_INFIX));
+        if (infix === ASIDE_INFIX && copiesIn(full)?.length !== 0) {
           if (!(await putBack(full, path.join(root, id)))) {
             result.skipped.push({ dir: full, reason: 'pending' });
             log(`prune: kept leftover ${d.name} (pending)`);
@@ -403,6 +404,8 @@ export const COMPACT_BUDGET_MS = 120_000;
 // Same layout as shadow.ts (`topTarget` / `nestedTarget`): <dir>/shadow.git and <dir>/shadow-nested/<sha1>.git.
 const SHADOW_TOP = 'shadow.git';
 const SHADOW_NESTED = 'shadow-nested';
+/** A warm-up (shadow.ts: a detached `git add -A`, outside the lock) is over for sure once its warm.json is this old. */
+const WARM_MAX_MS = 15 * 60_000;
 
 function gitEnv(): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
@@ -509,15 +512,18 @@ function stopTree(child: ChildProcess, signal: 'SIGTERM' | 'SIGKILL'): void {
  */
 async function runGc(git: string, gitDir: string, abs: string): Promise<{ wanted?: true; error?: string }> {
   if (await lockWanted(abs)) return { wanted: true };
+  // gc would remove the objects a warm-up has written but not yet put in the index.
+  const warm = mtimeOf(path.join(gitDir, 'warm.json'));
+  if (warm !== undefined && Date.now() - warm < WARM_MAX_MS) return { error: 'git is still indexing it in the background; try again in 15 minutes' };
   const before = new Set(await gcLockFiles(gitDir));
   const child = spawn(git, [`--git-dir=${gitDir}`, 'gc', '--prune=now'], { cwd: abs, env: gitEnv(), windowsHide: true, detached: !isWin, stdio: ['ignore', 'ignore', 'pipe'] });
-  let stderr = '';
-  child.stderr.on('data', (c: Buffer) => (stderr = (stderr + c.toString('utf8')).slice(-4000)));
   // `close`, not `exit`: the processes gc started share its stderr, so it only closes when the last of them has ended.
   const closed = new Promise<{ code: number | null; err?: NodeJS.ErrnoException }>((resolve) => {
     child.on('error', (err) => child.pid === undefined && resolve({ code: null, err })); // with a pid it is only a failed kill
     child.on('close', (code) => resolve({ code }));
   });
+  let stderr = '';
+  child.stderr?.on('data', (c: Buffer) => (stderr = (stderr + c.toString('utf8')).slice(-4000))); // no pipes when spawn found no free handle
   const until = Date.now() + COMPACT_REPO_TIMEOUT_MS;
   let end = await Promise.race([closed, sleep(GC_POLL_MS)]);
   let stopped: 'wanted' | 'timeout' | undefined;

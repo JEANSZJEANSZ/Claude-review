@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { captureBaseline } from '../../src/hook/capture';
 import { runHook } from '../../src/hook/hook';
 import { appendNotice, readNotices } from '../../src/hook/notices';
+import { retryTransient } from '../../src/shared/retry';
 import { childrenOf, spawnWarmWrapper, diffSinceSnapshot, findNestedRepos, scanNestedRepos, fillBaselinesFromSnapshot, newRepoBaselines, parseCatBatch, snapshot, snapshotAll, lockWanted, withSnapshotLock } from '../../src/hook/shadow';
 import { readState, updateState, writeState } from '../../src/hook/state';
 import { userSavesPath } from '../../src/hook/userSaves';
@@ -1905,6 +1906,26 @@ describe('withSnapshotLock waiting signal', () => {
     } finally {
       write.mockRestore();
     }
+  });
+
+  test('the storage folder is deleted while a caller waits: it gets the lock in a new folder', async () => {
+    hold();
+    const run = withSnapshotLock(storage, async () => 'ok', 5000);
+    for (let i = 0; i < 100 && !existsSync(signal()); i++) await new Promise((r) => setTimeout(r, 20));
+    const real = fsp.mkdir.bind(fsp);
+    let failed = 0;
+    const mkdir = vi.spyOn(fsp, 'mkdir').mockImplementation((async (p: never, o: never) => {
+      if (failed++ === 0) throw Object.assign(new Error('ENOENT: being renamed'), { code: 'ENOENT' });
+      return real(p, o);
+    }) as never);
+    try {
+      await retryTransient(() => fsp.rename(storage, `${storage}.deleting-0123abcd`)); // Windows: the waiter may have a file in it open
+      expect(await run).toBe('ok');
+      expect(failed).toBe(2);
+    } finally {
+      mkdir.mockRestore();
+    }
+    expect(existsSync(lock())).toBe(false);
   });
 
   test('a signal that cannot be written changes nothing for the waiter', async () => {
