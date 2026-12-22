@@ -65,7 +65,7 @@ suite('storage auto-prune', () => {
 const MSG_RUNNING = 'Claude is running in this folder; try again when it stops.';
 
 async function waitFor(predicate: () => boolean | Promise<boolean>, timeoutMs = 8000): Promise<void> {
-  const end = Date.now() + timeoutMs;
+  const end = Date.now() + timeoutMs * (process.env.CI ? 3 : 1);
   for (;;) {
     if (await predicate()) return;
     if (Date.now() > end) throw new Error('waitFor: timed out');

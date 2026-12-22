@@ -27,7 +27,7 @@ function storage(): string {
 }
 
 async function waitFor(predicate: () => boolean | Promise<boolean>, timeoutMs = 5000): Promise<void> {
-  const end = Date.now() + timeoutMs;
+  const end = Date.now() + timeoutMs * (process.env.CI ? 3 : 1);
   for (;;) {
     if (await predicate()) return;
     if (Date.now() > end) throw new Error('waitFor: timed out');
