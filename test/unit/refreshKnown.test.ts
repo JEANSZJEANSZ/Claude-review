@@ -54,6 +54,16 @@ describe('refreshKnownProjects', () => {
     expect(cmds.every((c) => c.includes(newHook.replaceAll('\\', '/')))).toBe(true);
   });
 
+  it('adds the turn-end events when the installed Claude Code knows them, once; never takes them away', async () => {
+    const dir = project('a', mergeHooks({}, newHook));
+    expect((await run({ turnEnd: true })).rewritten).toEqual([dir]);
+    const eight = text(dir);
+    expect(allCommands(JSON.parse(eight)).length).toBe(8);
+    expect((await run({ turnEnd: true })).rewritten).toEqual([]);
+    expect((await run({ turnEnd: false })).rewritten).toEqual([]);
+    expect(text(dir)).toBe(eight);
+  });
+
   it('leaves an up-to-date entry byte for byte', async () => {
     const dir = project('a', mergeHooks({}, newHook));
     const before = text(dir);

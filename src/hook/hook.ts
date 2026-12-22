@@ -7,7 +7,7 @@
 import * as nodeFs from 'node:fs';
 import { promises as fsp } from 'node:fs';
 import path from 'node:path';
-import { liveRoot, normalizeProjectDir, readRootMarker, storageDirFor } from '../shared/paths';
+import { liveRoot, normalizeProjectDir, readRootMarker, storageDirFor, storageRoot } from '../shared/paths';
 import { birthtimeReliable } from './birthtime';
 import { captureBaseline, routeFor } from './capture';
 import type { CallWindow, ReviewState } from '../shared/types';
@@ -17,6 +17,7 @@ import { appendNotice, isRecentDuplicate } from './notices';
 import type { ShadowOptions } from './shadow';
 import { SNAPSHOT_BUDGET_MS, diffSinceSnapshot, fillBaselinesFromSnapshot, maybeGc, noteAddSkips, scanNestedRepos, snapshotAll, withSnapshotLock } from './shadow';
 import { readState, updateState, writeState } from './state';
+import { dropDeadTurns, endTurn, openTurn, pendingSince, releaseLock, touchTurn, turnStart } from './turns';
 import { clearUserSaves, editorSaveSkip, readUserSaves } from './userSaves';
 
 const TRACKED_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
@@ -24,6 +25,10 @@ const TRACKED_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
 const MCP_FILE_RE = /write|edit|create|move|rename|delete|file|patch/i;
 /** One hook run's overall budget: Claude waits on every hook run, and a run killed mid-way leaves locks and windows behind. */
 const RUN_BUDGET_MS = 45000;
+/** Interrupt hooks are killed after 30 s (Claude Code's default for that event). */
+const INTERRUPT_BUDGET_MS = 25000;
+/** SessionEnd entries ask for 10 s (install/settings.ts). */
+const SESSION_END_BUDGET_MS = 8000;
 /** Below this much time left, optional folders/windows are skipped (and logged). */
 const MIN_SLICE_MS = 2000;
 /** Stop keeps this much back for the unlock writes. */
@@ -32,6 +37,10 @@ const UNLOCK_RESERVE_MS = 3000;
 const CALL_LOCK_WAIT_MS = 15000;
 /** UserPromptSubmit / routed-edit lock wait. */
 const LOCK_WAIT_MS = 5000;
+/** After a reset without the lock: how long to wait for the lock to check that the reset survived. */
+const RECHECK_WAIT_MS = 1000;
+/** A sign of life waits this long for the lock; when it is busy, the next tool call writes it. */
+const TOUCH_WAIT_MS = 1000;
 /** UserPromptSubmit auto-keep: the longest it may spend deleting old baselines (all folders together). */
 const AUTO_KEEP_BUDGET_MS = 10000;
 
@@ -160,7 +169,7 @@ async function birthOf(ctx: Ctx, projectDir: string): Promise<boolean> {
   const memo = (ctx.birth ??= new Map<string, boolean>());
   let v = memo.get(projectDir);
   if (v === undefined) {
-    v = await birthtimeReliable(projectDir);
+    v = await birthtimeReliable(projectDir, { root: storageRoot(ctx.env) });
     memo.set(projectDir, v);
   }
   return v;
@@ -316,86 +325,176 @@ async function closeWindowIn(dir: string, projectDir: string, key: string, ctx: 
   }
 }
 
+/** The turn that a Stop, Interrupt or StopFailure hook ends, as that hook read it at its start. */
+interface Ending {
+  /** The session folder's storage dir. */
+  sd: string;
+  sessionId?: string;
+  /** Start of the session's turn; 0 when none was recorded. */
+  startedAt: number;
+  how: 'finished' | 'interrupted';
+}
+
+/** False once the session has sent a new prompt: that turn owns the locks and windows now. Always true without a session id. */
+function sameTurn(st: ReviewState, end: Ending): boolean {
+  return !end.sessionId || turnStart(st, end.sessionId) === end.startedAt;
+}
+
+/** The session folder's state after the turn. A crashed turn of another session does not keep it locked. */
+function closeTurn(st: ReviewState, end: Ending): ReviewState {
+  return end.sessionId ? dropDeadTurns(endTurn(st, end.sessionId, end.startedAt, end.how), Date.now(), end.sessionId) : releaseLock(st);
+}
+
+/** Unlock `dir` when the session folder `sd` still holds its lock. Call under `dir`'s lock, or as the fallback that must unlock. */
+async function releaseFrom(dir: string, sd: string): Promise<void> {
+  await updateState(dir, (cur) => (cur.lockedBy === sd ? releaseLock(cur) : false));
+}
+
 /**
- * Stop-time work for one folder: close its open windows oldest-first, then a 0.3.x turn snapshot if present, then
- * always unlock it. `ownedBy`: only act when the folder was locked by that session. `keepLinked`: stays recorded in the
- * unlocked state. `deadline` bounds the closing work; the unlock does not depend on it.
+ * Work at the end of a turn for one folder: close its open windows oldest-first, then a 0.3.x turn snapshot if present,
+ * then always unlock it. A folder other than the session folder is only touched while it is locked by that session, and
+ * nothing is touched once the session has begun a new turn (Claude Code does not wait for the Interrupt hook). `deadline`
+ * bounds the closing work; the unlock does not depend on it.
  */
-async function finishFolder(
-  dir: string,
-  projectDir: string | undefined,
-  fill: boolean,
-  shadowLog: (m: string) => void,
-  deadline: number,
-  ownedBy?: string,
-  keepLinked?: string[],
-  sessionId?: string,
-): Promise<boolean> {
+async function finishFolder(dir: string, projectDir: string | undefined, fill: boolean, ctx: Ctx, deadline: number, end: Ending): Promise<boolean> {
+  const { shadowLog, sessionId } = ctx;
+  const own = dir === end.sd;
   let had = false;
-  try {
-    const work = async (): Promise<true> => {
-      const st = await readState(dir);
-      if (ownedBy !== undefined && st.lockedBy !== ownedBy) return true; // someone else's lock or session
-      const windows = Object.entries(st.calls ?? {}).sort((x, y) => x[1].startedAt - y[1].startedAt);
-      const legacy = !!(st.snapshot || st.nestedSnapshots);
-      had = windows.length > 0 || legacy;
-      if (!fill || !projectDir || !had) return true;
-      let left = windows.length + (legacy ? 1 : 0);
-      const saves = readUserSaves(dir);
-      const addSkips = new Set<string>(); // shared by every window and the legacy fill: one guard notice per Stop run
-      const reliable = await birthtimeReliable(projectDir);
-      for (const [key, w] of windows) {
-        if (deadline - Date.now() < MIN_SLICE_MS) {
-          shadowLog(`out of time: window ${key} not closed`);
-        } else {
-          try {
-            const skip = editorSaveSkip(saves, w.startedAt, shadowLog);
-            const r = await diffSinceSnapshot(projectDir, dir, w, { log: shadowLog, sessionId, birthtimeReliable: reliable, deadline: share(deadline, left), skip, notice: noticeWriter(projectDir, dir, shadowLog), addSkips });
-            if (!r.complete) {
-              shadowLog(`stop: window ${key} closed incomplete`); // the turn is over: dropped either way
-              noticeWriter(projectDir, dir, shadowLog)('fill-incomplete', 'some shell changes could not be recorded before the turn ended');
-            }
-          } catch (e) {
-            shadowLog(`stop window error (${key}): ${(e as Error)?.message ?? String(e)}`);
+  /** The windows this run closed (or ran out of time for): the unlock write removes exactly these. */
+  let closed: string[] = [];
+  /** The session folder's state decides whether the turn is still the same one, also for a linked folder. */
+  const stillOurs = async (st: ReviewState): Promise<boolean> => (own ? sameTurn(st, end) : st.lockedBy === end.sd && sameTurn(await readState(end.sd), end));
+  const work = async (): Promise<void> => {
+    const st = await readState(dir);
+    if (!(await stillOurs(st))) return; // someone else's lock or session, or a new turn
+    const windows = Object.entries(st.calls ?? {}).sort((x, y) => x[1].startedAt - y[1].startedAt);
+    closed = windows.map(([key]) => key);
+    const legacy = !!(st.snapshot || st.nestedSnapshots);
+    had = windows.length > 0 || legacy;
+    if (!fill || !projectDir || !had) return;
+    let left = windows.length + (legacy ? 1 : 0);
+    const saves = readUserSaves(dir);
+    const addSkips = new Set<string>(); // shared by every window and the legacy fill: one guard notice per Stop run
+    const reliable = await birthOf(ctx, projectDir);
+    for (const [key, w] of windows) {
+      if (deadline - Date.now() < MIN_SLICE_MS) {
+        shadowLog(`out of time: window ${key} not closed`);
+      } else {
+        try {
+          const skip = editorSaveSkip(saves, w.startedAt, shadowLog);
+          const r = await diffSinceSnapshot(projectDir, dir, w, { log: shadowLog, sessionId, birthtimeReliable: reliable, deadline: share(deadline, left), skip, notice: noticeWriter(projectDir, dir, shadowLog), addSkips });
+          if (!r.complete) {
+            shadowLog(`stop: window ${key} closed incomplete`); // the turn is over: dropped either way
+            noticeWriter(projectDir, dir, shadowLog)('fill-incomplete', 'some shell changes could not be recorded before the turn ended');
           }
+        } catch (e) {
+          shadowLog(`stop window error (${key}): ${(e as Error)?.message ?? String(e)}`);
         }
-        left--;
       }
-      if (legacy) {
-        // A 0.3.1 state has a snapshot but no repo list: rescan (time-limited) so nested repos are excluded from the top
-        // level. Every repo found then counts as old (scan.at = now), so none is wrongly treated as created mid-turn.
-        let repos = st.nestedRepos;
-        let scan = st.nestedScan;
-        if (!repos) {
-          const sc = await scanNestedRepos(projectDir, dir, Math.min(deadline, Date.now() + 10000));
-          repos = sc.repos;
-          scan = { truncated: sc.truncated, at: Date.now() };
+      left--;
+    }
+    if (legacy) {
+      // A 0.3.1 state has a snapshot but no repo list: rescan (time-limited) so nested repos are excluded from the top
+      // level. Every repo found then counts as old (scan.at = now), so none is wrongly treated as created mid-turn.
+      let repos = st.nestedRepos;
+      let scan = st.nestedScan;
+      if (!repos) {
+        const sc = await scanNestedRepos(projectDir, dir, Math.min(deadline, Date.now() + 10000));
+        repos = sc.repos;
+        scan = { truncated: sc.truncated, at: Date.now() };
+      }
+      await fillBaselinesFromSnapshot(projectDir, dir, st.snapshot, { log: shadowLog, sessionId, birthtimeReliable: reliable, deadline, notice: noticeWriter(projectDir, dir, shadowLog), addSkips }, st.nestedSnapshots ?? {}, repos, scan);
+    }
+    noteAddSkips({ addSkips, birthtimeReliable: reliable, notice: noticeWriter(projectDir, dir, shadowLog) });
+  };
+  let unlocked = false;
+  const unlock = async (): Promise<void> => {
+    unlocked = true;
+    try {
+      const same = own || sameTurn(await readState(end.sd), end);
+      await updateState(dir, (cur) => {
+        // Read again here: a prompt that found the lock busy has reset the state while the windows were being closed.
+        if (!same || (own && !sameTurn(cur, end))) {
+          shadowLog(`a new turn has begun; ${dir} is left as it is`);
+          return false;
         }
-        await fillBaselinesFromSnapshot(projectDir, dir, st.snapshot, { log: shadowLog, sessionId, birthtimeReliable: reliable, deadline, notice: noticeWriter(projectDir, dir, shadowLog), addSkips }, st.nestedSnapshots ?? {}, repos, scan);
-      }
-      noteAddSkips({ addSkips, birthtimeReliable: reliable, notice: noticeWriter(projectDir, dir, shadowLog) });
-      return true;
-    };
-    // A busy lock at Stop means another hook is mid-way: do not wait it out, and never skip the unlock.
-    if ((await withSnapshotLock(dir, work)) === undefined) {
-      shadowLog(`snapshot lock busy at Stop (${dir}); closing without it`);
+        if (!own) return cur.lockedBy === end.sd ? releaseLock(cur) : false;
+        const next = closeTurn(cur, end);
+        const calls = Object.fromEntries(Object.entries(next.calls ?? {}).filter(([key]) => !closed.includes(key)));
+        return { ...next, calls, snapshot: undefined, nestedSnapshots: undefined, nestedRepos: undefined, nestedScan: undefined };
+      });
+    } catch (e) {
+      shadowLog(`unlock failed (${dir}): ${(e as Error)?.message ?? String(e)}`);
+    }
+  };
+  /** Both in one hold of the lock, so a waiting prompt sees either the running turn or the ended one. */
+  const finish = async (): Promise<true> => {
+    try {
       await work();
+    } catch (e) {
+      shadowLog(`stop fill error (${dir}): ${(e as Error)?.message ?? String(e)}`);
+    }
+    await unlock();
+    return true;
+  };
+  try {
+    // A busy lock at Stop means another hook is mid-way: do not wait it out, and never skip the unlock. After an
+    // interruption the holder can be the next prompt: wait for it, so the write below cannot cross its write.
+    const wait = end.how === 'interrupted' ? Math.max(own ? LOCK_WAIT_MS : 0, callWait(deadline)) : LOCK_WAIT_MS;
+    if ((await withSnapshotLock(dir, finish, wait)) === undefined) {
+      shadowLog(`snapshot lock busy at Stop (${dir}); closing without it`);
+      await finish();
     }
   } catch (e) {
     shadowLog(`stop fill error (${dir}): ${(e as Error)?.message ?? String(e)}`);
   } finally {
-    try {
-      if (ownedBy === undefined || (await readState(dir)).lockedBy === ownedBy) await writeState(dir, { running: false, linked: keepLinked }); // must always unlock, before any optional work
-    } catch (e) {
-      shadowLog(`unlock failed (${dir}): ${(e as Error)?.message ?? String(e)}`);
-    }
+    if (!unlocked) await unlock(); // must always unlock, before any optional work
   }
   return had;
 }
 
+/**
+ * SessionEnd: the session ended in the middle of its turn (window closed, /clear, another session resumed). Ends that turn
+ * as interrupted and unlocks. State writes only, no diff: Claude Code gives these hooks little time.
+ */
+async function endSession(sd: string, ctx: Ctx): Promise<void> {
+  const { sessionId, shadowLog } = ctx;
+  if (!sessionId || !(await readState(sd)).turns?.[sessionId]?.open) return; // nothing to end: create and write nothing
+  let linked: string[] = [];
+  await lockedOrAnyway(sd, 'ending the turn', shadowLog, () =>
+    updateState(sd, (cur) => {
+      if (!cur.turns?.[sessionId]?.open) return false;
+      const next = closeTurn(cur, { sd, sessionId, startedAt: turnStart(cur, sessionId), how: 'interrupted' });
+      if (!next.running) linked = cur.linked ?? []; // stay recorded: the next prompt treats them as after Esc
+      const calls = next.running ? 0 : Object.keys(cur.calls ?? {}).length;
+      shadowLog(`the session ended during a turn${next.running ? '; another turn is still open' : ''}${calls > 0 ? `; shell changes of ${plural(calls, 'open call')} were not recorded` : ''}`);
+      return next;
+    }),
+  );
+  for (const dir of linked) {
+    try {
+      const wait = Math.max(0, Math.min(LOCK_WAIT_MS, ctx.deadline - Date.now()));
+      if ((await withSnapshotLock(dir, async () => (await releaseFrom(dir, sd), true), wait)) === undefined) await releaseFrom(dir, sd);
+    } catch (e) {
+      shadowLog(`unlock failed (${dir}): ${(e as Error)?.message ?? String(e)}`);
+    }
+  }
+}
+
+/** A tool call shows that its session is alive (`seenAt`, at most once a minute). Never throws: the capture must go on. */
+async function touchSession(sd: string, sessionId: string | undefined, shadowLog: (m: string) => void): Promise<void> {
+  if (!sessionId) return;
+  try {
+    if (!touchTurn(await readState(sd), sessionId, Date.now())) return; // the usual case; decided again under the lock
+    await withSnapshotLock(sd, () => updateState(sd, (st) => touchTurn(st, sessionId, Date.now())), TOUCH_WAIT_MS);
+  } catch (e) {
+    shadowLog(`sign of life not written: ${(e as Error)?.message ?? String(e)}`);
+  }
+}
+
 /** Run `fn` under `dir`'s lock; if the lock stays busy, log and run it anyway (used where skipping would be worse). */
 async function lockedOrAnyway(dir: string, what: string, shadowLog: (m: string) => void, fn: () => Promise<void>): Promise<void> {
-  if ((await withSnapshotLock(dir, fn, LOCK_WAIT_MS)) === undefined) {
+  if ((await withSnapshotLock(dir, async () => (await fn(), true), LOCK_WAIT_MS)) === undefined) {
     shadowLog(`snapshot lock busy; ${what} without it`);
     await fn();
   }
@@ -443,27 +542,28 @@ function autoKeptLine(n: number): string {
 }
 
 /**
- * UserPromptSubmit, under the session folder's lock. Not running (the last turn ended normally): keep every pending
- * change of this session (id) and of id-less 0.4.x copies; another session's copies stay. A turn still marked running
- * (Esc fires no Stop, a prompt during this session's turn, or another session mid-turn): its changes stay pending
- * (they roll into the new review); only copies captured before the oldest unfinished turn began are kept (`unfinishedSince`,
- * else `turnStartedAt`). No recorded start: keep nothing.
+ * UserPromptSubmit, under the session folder's lock: keep the pending changes of this session (id) that are not from an
+ * unfinished turn of its own (Esc, an API error, a crash, a prompt during the turn): those stay pending and roll into
+ * the new review until a turn ends normally. Another session's copies stay. Copies without an id (0.4.x) also stay when
+ * captured after a turn began that is still marked running here. No recorded start: keep nothing.
  */
 async function autoKeepSession(sd: string, deadline: number, shadowLog: (m: string) => void, sessionId?: string): Promise<void> {
   try {
     const st = await readState(sd);
-    let capturedIn: ((t: number | undefined) => boolean) | undefined;
-    if (st.running) {
-      // The oldest turn start since the last normal Stop (0: unknown), so a second interruption cannot free the first's changes.
-      const before = st.unfinishedSince ?? st.turnStartedAt;
-      if (!before) {
-        shadowLog(`a turn is still running here${st.lockedBy ? ` (session ${st.lockedBy})` : ''} with no recorded start; pending changes were not auto-kept`);
+    const own = pendingSince(st, sessionId);
+    const folder = pendingSince(st);
+    // Remove in 0.8.0 (copies without sessionId): they stay pending by either rule.
+    const noId = own === undefined || folder === undefined ? own ?? folder : Math.min(own, folder);
+    if (folder !== undefined) {
+      const who = st.lockedBy ? ` (session ${st.lockedBy})` : '';
+      if (own === 0 && noId === 0) {
+        shadowLog(`a turn is still running here${who} with no recorded start; pending changes were not auto-kept`);
         return;
       }
-      shadowLog(`a turn is still running here${st.lockedBy ? ` (session ${st.lockedBy})` : ''}; its changes stay pending`);
-      capturedIn = (t) => t !== undefined && t < before; // applies to own copies and, remove in 0.8.0, to copies without sessionId
-    }
-    const r = await keepPendingBaselines(sd, { capturedIn, ownCapturedIn: capturedIn, deadline, log: shadowLog, sessionId });
+      shadowLog(`a turn is still running here${who}; its changes stay pending`);
+    } else if (own !== undefined) shadowLog('the previous turn did not end normally; its changes stay pending');
+    const before = (since: number | undefined) => (since === undefined ? undefined : (t: number | undefined) => t !== undefined && t < since);
+    const r = await keepPendingBaselines(sd, { capturedIn: before(noId), ownCapturedIn: before(own), deadline, log: shadowLog, sessionId });
     if (r.kept > 0 || r.failed > 0) shadowLog(autoKeptLine(r.kept) + (r.failed > 0 ? `; ${r.failed} could not be kept` : ''));
   } catch (e) {
     shadowLog(`auto-keep failed (${sd}): ${(e as Error)?.message ?? String(e)}`);
@@ -473,9 +573,10 @@ async function autoKeepSession(sd: string, deadline: number, shadowLog: (m: stri
 /**
  * UserPromptSubmit, under `dir`'s lock: keep the baselines this session captured in another folder during `win`. A
  * folder now running a session other than this one is left alone; a turn of the folder's own that began inside the
- * window ends it (its changes are its own).
+ * window ends it (its changes are its own). `ownSince`: this session's own copies captured at or after it are from an
+ * unfinished turn and stay pending.
  */
-async function autoKeepLinked(dir: string, sd: string, win: KeepWindow, deadline: number, shadowLog: (m: string) => void, sessionId?: string): Promise<void> {
+async function autoKeepLinked(dir: string, sd: string, win: KeepWindow, deadline: number, shadowLog: (m: string) => void, sessionId?: string, ownSince?: number): Promise<void> {
   try {
     const st = await readState(dir);
     if (st.running && st.lockedBy !== sd) {
@@ -490,7 +591,8 @@ async function autoKeepLinked(dir: string, sd: string, win: KeepWindow, deadline
       if (!sessionId) return;
       capturedIn = () => false; // empty window: only this session's own copies (by id)
     }
-    const r = await keepPendingBaselines(dir, { capturedIn, deadline, log: shadowLog, sessionId });
+    const ownCapturedIn = ownSince === undefined ? undefined : (t: number | undefined) => t !== undefined && t < ownSince;
+    const r = await keepPendingBaselines(dir, { capturedIn, ownCapturedIn, deadline, log: shadowLog, sessionId });
     if (r.kept > 0 || r.failed > 0) {
       const tail = r.failed > 0 ? `; ${r.failed} could not be kept` : '';
       shadowLog(`${autoKeptLine(r.kept)} in ${readRootMarker(dir).projectDir ?? dir}${tail}`);
@@ -501,11 +603,15 @@ async function autoKeepLinked(dir: string, sd: string, win: KeepWindow, deadline
   }
 }
 
-export async function runHook(argv: string[], stdinText: string, env: NodeJS.ProcessEnv): Promise<void> {
-  const runDeadline = Date.now() + RUN_BUDGET_MS;
+/** Every event the settings entries can name (HookEvent in install/settings.ts). */
+const EVENTS = new Set(['UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'PostToolUseFailure', 'Stop', 'Interrupt', 'StopFailure', 'SessionEnd']);
+
+/** `launchedAt`: when Claude Code started this hook, epoch ms (the process start in the bundled hook). */
+export async function runHook(argv: string[], stdinText: string, env: NodeJS.ProcessEnv, launchedAt: number = Date.now()): Promise<void> {
   let storageDir: string | undefined;
   const idx = argv.indexOf('--claude-review');
   const event = (idx >= 0 ? argv[idx + 1] : undefined) ?? '(none)';
+  const runDeadline = Date.now() + (event === 'Interrupt' ? INTERRUPT_BUDGET_MS : event === 'SessionEnd' ? SESSION_END_BUDGET_MS : RUN_BUDGET_MS);
   try {
     let json: Record<string, unknown> | undefined;
     let parseError: string | undefined;
@@ -521,7 +627,7 @@ export async function runHook(argv: string[], stdinText: string, env: NodeJS.Pro
     const sessionId = str(json?.session_id);
     if (projectDir) storageDir = storageDirFor(projectDir, env);
 
-    if (event !== 'UserPromptSubmit' && event !== 'PreToolUse' && event !== 'PostToolUse' && event !== 'PostToolUseFailure' && event !== 'Stop') {
+    if (!EVENTS.has(event)) {
       await log(storageDir, event, `unknown event`);
       return;
     }
@@ -553,11 +659,9 @@ export async function runHook(argv: string[], stdinText: string, env: NodeJS.Pro
       for (const dir of new Set([...windows.keys(), ...(st0.linked ?? [])])) {
         const win = windows.get(dir);
         try {
-          const unlock = async () => {
-            if ((await readState(dir)).lockedBy === sd) await writeState(dir, { running: false }); // left over from a turn whose Stop never ran
-          };
+          const unlock = () => releaseFrom(dir, sd); // left over from a turn whose Stop never ran
           const done = await withSnapshotLock(dir, async () => {
-            if (win) await autoKeepLinked(dir, sd, win, keepBy, shadowLog, sessionId);
+            if (win) await autoKeepLinked(dir, sd, win, keepBy, shadowLog, sessionId, sessionId ? pendingSince(st0, sessionId) : undefined);
             await unlock();
             return true;
           }, Math.max(0, Math.min(LOCK_WAIT_MS, keepBy - Date.now()))); // all folders' waits stay inside the keep budget
@@ -570,8 +674,14 @@ export async function runHook(argv: string[], stdinText: string, env: NodeJS.Pro
         }
       }
       // Under its own lock: a linked session's read-modify-write must not restore old lock fields over the reset.
-      // A folder still running here means the previous turn never ended normally: remember the oldest such start (0: unknown).
-      const reset = (prior: ReviewState) => writeState(sd, { running: true, turnStartedAt: Date.now(), carry, ...(prior.running ? { unfinishedSince: prior.unfinishedSince ?? prior.turnStartedAt ?? 0 } : {}) }); // also clears any old snapshot, windows, links and prevTurn
+      // openTurn: a turn of this session that is still open never ended normally, so its start is remembered. The turns of
+      // other sessions stay; a crashed one becomes interrupted.
+      const reset = async (prior: ReviewState): Promise<number> => {
+        const now = Date.now();
+        const { turns, unfinishedSince } = sessionId ? dropDeadTurns(openTurn(prior, sessionId, now), now, sessionId) : { turns: prior.turns, unfinishedSince: pendingSince(prior) };
+        await writeState(sd, { running: true, turnStartedAt: now, carry, turns, unfinishedSince }); // also clears any old snapshot, windows, links and prevTurn
+        return now;
+      };
       const resetDone = await withSnapshotLock(sd, async () => {
         const prior = await readState(sd);
         await autoKeepSession(sd, keepBy, shadowLog, sessionId); // before the reset: the extension never sees this turn lock up with old changes
@@ -581,51 +691,79 @@ export async function runHook(argv: string[], stdinText: string, env: NodeJS.Pro
       if (resetDone === undefined) {
         // Never delete baselines without the folder's lock: the fallback only resets.
         shadowLog('snapshot lock busy; reset without it; pending changes were not auto-kept');
-        await reset(await readState(sd));
+        const startedAt = await reset(await readState(sd));
+        // The holder can be a late Interrupt hook that had read the state just before this write and wrote it back just
+        // after. It then frees the lock at once, so look again; a holder that is still busy will see this turn.
+        if (sessionId) {
+          await withSnapshotLock(sd, async () => {
+            const cur = await readState(sd);
+            if (turnStart(cur, sessionId) !== startedAt) await reset(cur);
+          }, RECHECK_WAIT_MS);
+        }
       }
       await flush();
       return;
     }
-    if (event === 'Stop') {
+    if (event === 'SessionEnd') {
+      await endSession(sd, ctx);
+      await flush();
+      return;
+    }
+    if (event === 'Stop' || event === 'Interrupt' || event === 'StopFailure') {
       const stopState = await readState(sd);
+      const end: Ending = { sd, sessionId, startedAt: sessionId ? turnStart(stopState, sessionId) : 0, how: event === 'Stop' ? 'finished' : 'interrupted' };
+      if (end.how === 'interrupted') {
+        // Without a session the turn cannot be marked as interrupted, and unlocking alone would let the next prompt keep it.
+        if (!sessionId) shadowLog('no session_id; the turn stays open');
+        // Claude Code does not wait for these hooks: the next prompt can be recorded before this one has read the state.
+        else if (end.startedAt > launchedAt) shadowLog('a new prompt was recorded first; nothing to end');
+        if (!sessionId || end.startedAt > launchedAt) {
+          await flush();
+          return;
+        }
+      }
       const linked = stopState.linked ?? [];
       const stopBy = runDeadline - UNLOCK_RESERVE_MS;
       // The session's linked list stays recorded until every linked folder is done, so a hook killed mid-way
       // leaves it for the next UserPromptSubmit to clean up.
-      const had = await finishFolder(sd, projectDir, true, shadowLog, share(stopBy, 1 + linked.length), undefined, linked, sessionId);
+      const had = await finishFolder(sd, projectDir, true, ctx, share(stopBy, 1 + linked.length), end);
       for (let i = 0; i < linked.length; i++) {
         const dir = linked[i];
-        await finishFolder(dir, readRootMarker(dir).projectDir, true, shadowLog, share(stopBy, linked.length - i), sd, undefined, sessionId);
+        await finishFolder(dir, readRootMarker(dir).projectDir, true, ctx, share(stopBy, linked.length - i), end);
       }
       const carried = stopState.carry;
       if (linked.length > 0 || carried) {
         try {
           // The links (plus folders carried over from an interrupted turn) become prevTurn: the next UserPromptSubmit
-          // auto-keeps what was captured in those folders.
+          // auto-keeps what was captured in those folders. After an interrupted turn they are carried on instead.
           const startedAt = stopState.turnStartedAt ?? carried?.startedAt;
           let prevTurn: ReviewState['prevTurn'];
-          if (startedAt) {
+          if (end.how === 'interrupted') {
+            // nothing to keep yet
+          } else if (startedAt) {
             prevTurn = { linked: [...new Set([...linked, ...(carried?.linked ?? [])])], startedAt, endedAt: Date.now() };
             if (carried) prevTurn.starts = Object.fromEntries(carried.linked.map((d) => [d, carried.startedAt]));
           } else shadowLog('no turn start recorded; changes in linked folders will not be auto-kept');
           await lockedOrAnyway(sd, 'clearing links', shadowLog, () =>
-            updateState(sd, (cur) =>
-              cur.lockedBy && cur.running
-                ? { ...cur, linked: undefined, carry: undefined, prevTurn } // another session locked this folder meanwhile: keep its lock
-                : { running: false, updatedAt: '', turnStartedAt: cur.turnStartedAt, prevTurn },
-            ),
+            updateState(sd, (cur) => {
+              if (!sameTurn(cur, end)) return false; // the new prompt has read the links itself
+              const st = cur.lockedBy && cur.running ? cur : closeTurn(cur, end); // another session locked this folder meanwhile: keep its lock
+              return { ...st, linked: undefined, ...(end.how === 'interrupted' ? { carry: nextCarry(stopState) } : { carry: undefined, prevTurn }) };
+            }),
           );
         } catch (e) {
           shadowLog(`clearing links failed: ${(e as Error)?.message ?? String(e)}`);
         }
       }
-      if (had) await maybeGc(projectDir, sd, { log: shadowLog }).catch(() => {});
+      // Only when nothing runs here; not after an interruption: the next prompt may come at any moment.
+      if (had && end.how === 'finished' && !(await readState(sd)).running) await maybeGc(projectDir, sd, { log: shadowLog }).catch(() => {});
       await flush();
       return;
     }
 
     if (!json) return await log(storageDir, event, parseError ?? 'no input');
     const tool = str(json.tool_name);
+    await touchSession(sd, sessionId, shadowLog);
     if (isWindowed(tool)) {
       const input = (json.tool_input ?? {}) as Record<string, unknown>;
       let key = str(json.tool_use_id);
@@ -727,7 +865,7 @@ function startedByLoader(): boolean {
 if (typeof require !== 'undefined' && (require.main === module || startedByLoader())) {
   (async () => {
     try {
-      await runHook(process.argv.slice(2), await readStdin(), process.env);
+      await runHook(process.argv.slice(2), await readStdin(), process.env, Math.floor(performance.timeOrigin));
     } catch {
       // never break Claude
     }

@@ -194,6 +194,46 @@ describe('hooksUpToDate (activation refresh)', () => {
   });
 });
 
+describe('turn-end events (Claude Code 2.1.335 and later)', () => {
+  const norm = (p: string): string => p.replace(/\\/g, '/').toLowerCase();
+  const want = norm('C:/ext');
+  const five = ['PostToolUse', 'PostToolUseFailure', 'PreToolUse', 'Stop', 'UserPromptSubmit'];
+  const eight = ['Interrupt', 'PostToolUse', 'PostToolUseFailure', 'PreToolUse', 'SessionEnd', 'Stop', 'StopFailure', 'UserPromptSubmit'];
+  const events = (s: object) => Object.keys((s as any).hooks).sort();
+  test('turnEnd false or absent writes exactly the five events; true writes eight', () => {
+    expect(events(mergeHooks({}, P, { turnEnd: false }))).toEqual(five);
+    expect(JSON.stringify(mergeHooks({}, P, { turnEnd: false }))).toBe(JSON.stringify(mergeHooks({}, P)));
+    expect(events(mergeHooks({}, P, { turnEnd: true }))).toEqual(eight);
+  });
+  test('the new entries have no matcher; only SessionEnd has a timeout', () => {
+    const h = (mergeHooks({}, P, { turnEnd: true }) as any).hooks;
+    for (const ev of ['Interrupt', 'StopFailure']) expect(h[ev]).toEqual([{ hooks: [{ type: 'command', command: hookCommand(P, ev as 'Interrupt') }] }]);
+    expect(h.SessionEnd).toEqual([{ hooks: [{ type: 'command', command: hookCommand(P, 'SessionEnd'), timeout: 10 }] }]);
+    expect(JSON.stringify(h.Stop)).not.toContain('timeout');
+  });
+  test('merging twice gives the same file; remove takes all eight away and keeps the user hooks', () => {
+    const user = { hooks: { SessionEnd: [{ matcher: 'clear', hooks: [{ type: 'command', command: 'echo bye' }] }] } };
+    const once = mergeHooks(user, P, { turnEnd: true });
+    expect(JSON.stringify(mergeHooks(once, P, { turnEnd: true }))).toBe(JSON.stringify(once));
+    expect(removeHooks(once)).toEqual(user);
+    expect(events(mergeHooks(mergeHooks({}, P, { turnEnd: true }), P))).toEqual(five);
+  });
+  test('hooksUpToDate: a missing new event counts only when it is wanted; one that is there but not wanted is fine', () => {
+    const with5 = mergeHooks({}, P);
+    const with8 = mergeHooks({}, P, { turnEnd: true }) as any;
+    expect(hooksUpToDate(with5, want, norm, { turnEnd: true })).toBe(false);
+    expect(hooksUpToDate(with5, want, norm, { turnEnd: false })).toBe(true);
+    expect(hooksUpToDate(with8, want, norm, { turnEnd: true })).toBe(true);
+    expect(hooksUpToDate(with8, want, norm, { turnEnd: false })).toBe(true);
+    expect(hooksUpToDate(with8, want, norm)).toBe(true);
+    for (const ev of ['Interrupt', 'StopFailure', 'SessionEnd']) {
+      const one = JSON.parse(JSON.stringify(with8));
+      one.hooks[ev] = [{ hooks: [{ type: 'command', command: 'echo mine' }] }]; // the user's own hook does not count
+      expect(hooksUpToDate(one, want, norm, { turnEnd: true })).toBe(false);
+    }
+  });
+});
+
 describe('removeHooks with a predicate', () => {
   const vs = 'node "C:/u/.vscode/extensions/x/dist/hook.js" --claude-review Stop';
   const cu = 'node "C:/u/.cursor/extensions/x/dist/hook.js" --claude-review Stop';

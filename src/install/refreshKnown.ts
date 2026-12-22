@@ -12,6 +12,8 @@ export interface RefreshKnownOptions {
   /** This extension's folder (its parent is this editor's extensions folder). */
   extensionDir: string;
   hookJs: string;
+  /** The installed Claude Code knows the turn-end events (`turnEndSupported`). */
+  turnEnd?: boolean;
   root?: string;
   /** Explicit list (tests); default: knownProjects(root). */
   projects?: string[];
@@ -76,8 +78,8 @@ async function decide(text: string | undefined, o: RefreshKnownOptions, own: (c:
     else if (!own(c)) foreignAlive = true;
   }
   if (foreignAlive) return undefined; // mergeHooks would replace that working entry
-  const ownStale = cmds.some(own) && !hooksUpToDate(settings, normPath(o.extensionDir), normPath);
-  return ownStale || dead ? mergeHooks(settings, o.hookJs) : undefined;
+  const ownStale = cmds.some(own) && !hooksUpToDate(settings, normPath(o.extensionDir), normPath, { turnEnd: o.turnEnd });
+  return ownStale || dead ? mergeHooks(settings, o.hookJs, { turnEnd: o.turnEnd }) : undefined;
 }
 
 /** Set when the time limit passed: work that is still running must not write any more. */

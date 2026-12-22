@@ -4,7 +4,8 @@ import path, { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { runHook } from '../../src/hook/hook';
 import { writeBaseline } from '../../src/hook/capture';
-import { readState, writeState } from '../../src/hook/state';
+import { readState, updateState, writeState } from '../../src/hook/state';
+import { endAllTurns } from '../../src/hook/turns';
 import { keepPendingBaselines } from '../../src/shared/keep';
 import { baselinePath, storageDirFor } from '../../src/shared/paths';
 
@@ -329,12 +330,20 @@ describe('nothing from an unfinished turn is kept until a turn ends normally', (
     expect((await readState(sdOf(proj))).unfinishedSince).toBeUndefined();
   });
 
-  test('the Unlock write, writeState(dir, false), drops unfinishedSince', async () => {
+  test("Unlock keeps the crashed turn's changes pending at the next prompt; a normal Stop then frees them", async () => {
+    mark(proj, [proj], { trackBash: false });
     const sd = sdOf(proj);
-    await writeState(sd, { running: true, turnStartedAt: 1_000, unfinishedSince: 500 });
-    expect((await readState(sd)).unfinishedSince).toBe(500);
-    await writeState(sd, false);
-    expect((await readState(sd)).unfinishedSince).toBeUndefined();
+    await prompt('A');
+    await tick();
+    await edit('a.txt'); // then Claude crashes: no hook ends the turn
+    await updateState(sd, endAllTurns); // what Unlock writes
+    expect((await readState(sd)).running).toBe(false);
+    expect((await readState(sd)).unfinishedSince).toBeUndefined(); // the folder's summary goes with the lock; the turn's own stays
+    await prompt('A');
+    expect(has(proj, 'a.txt')).toBe(true);
+    await stop();
+    await prompt('A');
+    expect(has(proj, 'a.txt')).toBe(false);
   });
 
   test('running with no recorded start, then another interruption: nothing is kept until a normal Stop', async () => {
@@ -361,5 +370,141 @@ describe('nothing from an unfinished turn is kept until a turn ends normally', (
     await tick();
     await prompt('A');
     expect(has(proj, 'a.txt')).toBe(true);
+  });
+});
+
+describe('turn endings: Interrupt, StopFailure and turns per session', () => {
+  const tick = () => new Promise((r) => setTimeout(r, 5));
+  const e = () => ({ ...env, CLAUDE_PROJECT_DIR: proj });
+  const run = (event: string, sid: string) => runHook(['--claude-review', event], JSON.stringify({ session_id: sid }), e());
+  const edit = async (rel: string, sid = 'A') => {
+    writeFileSync(join(proj, rel), 'before\n');
+    await runHook(['--claude-review', 'PreToolUse'], JSON.stringify({ session_id: sid, tool_name: 'Edit', tool_input: { file_path: join(proj, rel) } }), e());
+    writeFileSync(join(proj, rel), 'after\n');
+    await tick();
+  };
+
+  test.each(['Interrupt', 'StopFailure'])('%s unlocks the folder at once and the next prompt keeps nothing of that turn', async (event) => {
+    mark(proj, [proj], { trackBash: false });
+    await prompt('A');
+    await tick();
+    await edit('a.txt');
+    await run(event, 'A');
+    const st = await readState(sdOf(proj));
+    expect(st.running).toBe(false);
+    expect(st.turns!.A).toMatchObject({ open: false, unfinishedSince: st.turns!.A.startedAt });
+    expect(has(proj, 'a.txt')).toBe(true);
+    await prompt('A');
+    expect(has(proj, 'a.txt')).toBe(true);
+    expect((await readState(sdOf(proj))).running).toBe(true);
+  });
+
+  test('changes from before the interrupted turn are still kept by the next prompt', async () => {
+    mark(proj, [proj], { trackBash: false });
+    await prompt('A');
+    await tick();
+    await edit('a.txt');
+    await run('Interrupt', 'A');
+    await pending(proj, 'old.txt', 'A', Date.now() - 60_000);
+    await prompt('A');
+    expect(has(proj, 'old.txt')).toBe(false);
+    expect(has(proj, 'a.txt')).toBe(true);
+  });
+
+  test.each(['Interrupt', 'StopFailure'])('%s twice, then a normal Stop, then a prompt keeps everything', async (event) => {
+    mark(proj, [proj], { trackBash: false });
+    await prompt('A');
+    await tick();
+    await edit('a.txt');
+    await run(event, 'A');
+    await prompt('A');
+    await tick();
+    await edit('b.txt');
+    await run(event, 'A');
+    await prompt('A');
+    expect([has(proj, 'a.txt'), has(proj, 'b.txt')]).toEqual([true, true]);
+    await edit('c.txt');
+    await run('Stop', 'A');
+    expect(['a.txt', 'b.txt', 'c.txt'].every((f) => has(proj, f))).toBe(true);
+    await prompt('A');
+    expect(['a.txt', 'b.txt', 'c.txt'].some((f) => has(proj, f))).toBe(false);
+  });
+
+  test('a copy without an id from an interrupted turn stays pending too', async () => {
+    mark(proj, [proj], { trackBash: false });
+    const t0 = Date.now() - 10_000;
+    await pending(proj, 'before.txt', undefined, t0 - 1_000);
+    await pending(proj, 'after.txt', undefined, t0 + 1_000);
+    await writeState(sdOf(proj), { running: true, turnStartedAt: t0 }); // an older version's turn, interrupted after the update
+    await run('Interrupt', 'A');
+    expect((await readState(sdOf(proj))).running).toBe(false);
+    await prompt('A');
+    expect(has(proj, 'before.txt')).toBe(false);
+    expect(has(proj, 'after.txt')).toBe(true);
+  });
+
+  test('two sessions: a normal Stop of B neither unlocks A nor frees the changes of the interrupted A', async () => {
+    mark(proj, [proj], { trackBash: false });
+    await prompt('A');
+    await tick();
+    await edit('a.txt', 'A');
+    await run('Interrupt', 'A');
+    await prompt('B');
+    await tick();
+    await edit('b.txt', 'B');
+    await run('Stop', 'B');
+    await prompt('A');
+    expect(has(proj, 'a.txt')).toBe(true); // 0.6.0 had one marker per folder, and B's Stop dropped it
+    expect(has(proj, 'b.txt')).toBe(true);
+    await run('Stop', 'A');
+    await prompt('B');
+    expect(has(proj, 'b.txt')).toBe(false);
+    expect(has(proj, 'a.txt')).toBe(true);
+  });
+
+  test('a finished turn is kept by the next prompt of its session while another session is mid-turn', async () => {
+    mark(proj, [proj], { trackBash: false });
+    await prompt('A');
+    await tick();
+    await prompt('B');
+    await tick();
+    await edit('a.txt', 'A'); // captured after B's turn began
+    await edit('b.txt', 'B');
+    await run('Stop', 'A');
+    await prompt('A');
+    expect(has(proj, 'a.txt')).toBe(false);
+    expect(has(proj, 'b.txt')).toBe(true);
+  });
+
+  test('state.json from 0.6.0 (no turns) unlocks at Stop and keeps by the 0.6.0 rule', async () => {
+    mark(proj, [proj], { trackBash: false });
+    const sd = sdOf(proj);
+    const t0 = Date.now() - 20_000;
+    const old = { running: true, updatedAt: 'x', turnStartedAt: t0 + 10_000, unfinishedSince: t0 };
+    await pending(proj, 'older.txt', 'A', t0 - 1_000);
+    await pending(proj, 'first.txt', 'A', t0 + 1_000);
+    await pending(proj, 'second.txt', 'A', t0 + 11_000);
+    writeFileSync(join(sd, 'state.json'), JSON.stringify(old));
+    await prompt('A'); // the old turn was interrupted
+    expect([has(proj, 'older.txt'), has(proj, 'first.txt'), has(proj, 'second.txt')]).toEqual([false, true, true]);
+    writeFileSync(join(sd, 'state.json'), JSON.stringify(old));
+    await run('Stop', 'A'); // the old turn ended normally
+    expect((await readState(sd)).running).toBe(false);
+    await prompt('A');
+    expect([has(proj, 'first.txt'), has(proj, 'second.txt')]).toEqual([false, false]);
+  });
+
+  test("own copies of an interrupted turn in a linked folder stay pending after another session's normal Stop", async () => {
+    const sd = sdOf(proj);
+    const other = sdOf(proj2);
+    mark(proj, [proj], { trackBash: false });
+    const t0 = Date.now() - 10_000;
+    await pending(proj2, 'a.txt', 'A', t0 + 100);
+    await pending(proj2, 'a-old.txt', 'A', t0 - 100);
+    const turns = { A: { startedAt: t0, seenAt: t0, open: false, unfinishedSince: t0 }, B: { startedAt: t0 + 50, seenAt: t0, open: false } };
+    await writeState(sd, { running: false, turnStartedAt: t0 + 50, turns, prevTurn: { linked: [other], startedAt: t0 + 50, endedAt: t0 + 1_000, starts: { [other]: t0 } } });
+    await prompt('A');
+    expect(has(proj2, 'a.txt')).toBe(true);
+    expect(has(proj2, 'a-old.txt')).toBe(false);
   });
 });

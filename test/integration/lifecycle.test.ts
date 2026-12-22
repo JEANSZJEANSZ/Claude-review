@@ -84,6 +84,44 @@ suite('turn lifecycle', () => {
     assert.strictEqual(fs.readFileSync(path.join(wsDir(), 'a.txt'), 'utf8'), 'changed by claude\n');
   });
 
+  test('after an interrupted turn the actions work at once', async () => {
+    const api = await testApi();
+    const file = path.join(wsDir(), 'a.txt');
+    const env = { ...process.env, CLAUDE_PROJECT_DIR: wsDir() };
+    const run = (event: string, extra: object = {}) => runHook(['--claude-review', event], JSON.stringify({ session_id: 'esc', ...extra }), env);
+    await run('UserPromptSubmit');
+    await run('PreToolUse', { tool_name: 'Edit', tool_input: { file_path: file } });
+    fs.writeFileSync(file, 'changed by claude\n');
+    await allRunning(true);
+    await run('Interrupt'); // Esc
+    await allRunning(false);
+    await waitFor(() => [...api.stores.values()].some((s: any) => s.files.length === 1));
+    w.showWarningMessage = async () => 'Reject All';
+    await vscode.commands.executeCommand('claudeReview.rejectAll');
+    await waitFor(() => fs.readFileSync(file, 'utf8') === 'original\n');
+    await waitFor(() => !fs.existsSync(baselinePath(storage(), 'a.txt')));
+  });
+
+  test("Unlock leaves a crashed turn's changes pending at the next prompt", async () => {
+    const api = await testApi();
+    const file = path.join(wsDir(), 'a.txt');
+    const env = { ...process.env, CLAUDE_PROJECT_DIR: wsDir() };
+    const run = (event: string, extra: object = {}) => runHook(['--claude-review', event], JSON.stringify({ session_id: 'crash', ...extra }), env);
+    let clock = Date.now();
+    api.lifecycle.setNow(() => clock);
+    await run('UserPromptSubmit');
+    await run('PreToolUse', { tool_name: 'Edit', tool_input: { file_path: file } });
+    fs.writeFileSync(file, 'changed by claude\n');
+    await allRunning(true);
+    await waitFor(() => [...api.stores.values()].some((s: any) => s.files.length === 1));
+    clock = Date.now() + 31 * 60_000;
+    w.showWarningMessage = async () => 'Unlock';
+    await vscode.commands.executeCommand('claudeReview.unlock');
+    await allRunning(false);
+    await run('UserPromptSubmit');
+    assert.ok(fs.existsSync(baselinePath(storage(), 'a.txt')), 'the crashed turn is not auto-kept');
+  });
+
   test('stale running offers unlock', async () => {
     const api = await testApi();
     let clock = Date.now();

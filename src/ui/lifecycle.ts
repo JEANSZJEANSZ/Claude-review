@@ -1,5 +1,7 @@
 import * as vscode from 'vscode';
-import { writeState } from '../hook/state';
+import { withSnapshotLock } from '../hook/shadow';
+import { updateState } from '../hook/state';
+import { endAllTurns } from '../hook/turns';
 import { storageDirFor } from '../shared/paths';
 import type { ReviewStatusBar } from './statusBar';
 import type { StoreSet } from './stores';
@@ -88,7 +90,14 @@ export class Lifecycle implements vscode.Disposable {
     if (ok !== 'Unlock' || !this.stale) return;
     try {
       for (const folder of this.set.folders()) {
-        if (this.set.storeFor(folder)?.running) await writeState(storageDirFor(folder.uri.fsPath, process.env), false);
+        if (!this.set.storeFor(folder)?.running) continue;
+        const dir = storageDirFor(folder.uri.fsPath, process.env);
+        const unlock = async () => {
+          // A hook that wrote while we waited for the lock means Claude is alive (NaN, no readable time: unlock).
+          await updateState(dir, (st) => (this.now() - Date.parse(st.updatedAt) <= STALE_MS ? false : endAllTurns(st)));
+          return true;
+        };
+        if ((await withSnapshotLock(dir, unlock)) === undefined) await unlock(); // the user asked: a stuck lock does not stop it
       }
     } catch (e) {
       void vscode.window.showErrorMessage(`Claude Review: could not unlock: ${e instanceof Error ? e.message : String(e)}`);

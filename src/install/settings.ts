@@ -1,7 +1,11 @@
-export type HookEvent = 'UserPromptSubmit' | 'PreToolUse' | 'PostToolUse' | 'PostToolUseFailure' | 'Stop';
+export type HookEvent = 'UserPromptSubmit' | 'PreToolUse' | 'PostToolUse' | 'PostToolUseFailure' | 'Stop' | 'Interrupt' | 'StopFailure' | 'SessionEnd';
 
 const MARKER = '--claude-review';
 const EVENTS: HookEvent[] = ['UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'PostToolUseFailure', 'Stop'];
+/** Events that end a turn without Stop: Esc, an API error, the end of the session. Only for a Claude Code that knows them (claudeVersion.ts). */
+const TURN_END_EVENTS: HookEvent[] = ['Interrupt', 'StopFailure', 'SessionEnd'];
+/** Seconds. All SessionEnd hooks share 1.5 s unless an entry asks for more. */
+const SESSION_END_TIMEOUT_S = 10;
 /** Events whose entry carries the tool matcher. */
 const TOOL_EVENTS: HookEvent[] = ['PreToolUse', 'PostToolUse', 'PostToolUseFailure'];
 const PRE_TOOL_MATCHER = 'Write|Edit|MultiEdit|NotebookEdit|Bash|PowerShell|mcp__.*';
@@ -82,13 +86,18 @@ export function removeHooks(settings: object, shouldRemove?: (command: string) =
   return strip(settings as Json, shouldRemove);
 }
 
-export function mergeHooks(settings: object, hookJsPath: string): object {
+export interface HookOptions {
+  /** Also write (or require) the turn-end events: the installed Claude Code knows them. */
+  turnEnd?: boolean;
+}
+
+export function mergeHooks(settings: object, hookJsPath: string, opts: HookOptions = {}): object {
   const out = strip(settings as Json);
   if (out.hooks === undefined) out.hooks = {};
-  for (const ev of EVENTS) {
+  for (const ev of opts.turnEnd ? [...EVENTS, ...TURN_END_EVENTS] : EVENTS) {
     const group: Json = {};
     if (TOOL_EVENTS.includes(ev)) group.matcher = PRE_TOOL_MATCHER;
-    group.hooks = [{ type: 'command', command: hookCommand(hookJsPath, ev) }];
+    group.hooks = [{ type: 'command', command: hookCommand(hookJsPath, ev), ...(ev === 'SessionEnd' ? { timeout: SESSION_END_TIMEOUT_S } : {}) }];
     if (out.hooks[ev] === undefined) out.hooks[ev] = [];
     out.hooks[ev].push(group);
   }
@@ -108,9 +117,20 @@ export function allCommands(settings: object): string[] {
   return res;
 }
 
-/** True when every entry of ours points into `want` (already normalised with `norm`), has the current matcher and goes through the loader. Else the activation refresh rewrites it, once. */
-export function hooksUpToDate(settings: object, want: string, norm: (p: string) => string): boolean {
+/**
+ * True when every entry of ours points into `want` (already normalised with `norm`), has the current matcher and goes through the loader. Else the activation refresh rewrites it, once.
+ * With `turnEnd` the turn-end events must be there too. Without it they may be: two editors with different Claude Code
+ * versions must not undo each other's change.
+ */
+export function hooksUpToDate(settings: object, want: string, norm: (p: string) => string, opts: HookOptions = {}): boolean {
+  if (opts.turnEnd && !TURN_END_EVENTS.every((ev) => hasEvent(settings, ev))) return false;
   return allCommands(settings).every((c) => norm(c).includes(want)) && hasCurrentMatcher(settings) && hasTolerantCommand(settings);
+}
+
+/** True when an entry of ours is there for this event. */
+function hasEvent(settings: object, ev: HookEvent): boolean {
+  const groups = (settings as Json).hooks?.[ev];
+  return Array.isArray(groups) && groups.some((g) => g && Array.isArray(g.hooks) && g.hooks.some(isOurs));
 }
 
 export function isEnabled(settings: object): boolean {
