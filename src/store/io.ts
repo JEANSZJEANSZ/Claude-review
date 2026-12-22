@@ -24,6 +24,8 @@ export interface CurrentFileIO {
    * what was remembered about that read. Must not throw.
    */
   release?(absPath: string): void;
+  /** Whether an editor holds changes of this file that are not saved. Restore leaves such a file alone. */
+  hasUnsavedChanges?(absPath: string): boolean;
 }
 
 /** Not on Windows. A file system without permission bits must not make the write fail. */

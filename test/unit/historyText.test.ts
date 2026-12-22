@@ -45,7 +45,7 @@ describe('the restore question', () => {
   it('asks for a plain restore with one button', () => {
     const q = ask(plan({ files: [file('a.ts'), file('b.ts')], turns: 3 }));
     expect(q.message).toBe('Restore 2 files to before "Add the login page"?');
-    expect(q.detail).toBe('This undoes 3 prompts.');
+    expect(q.detail).toBe('This undoes 3 prompts. Your current files are saved first, and "Undo restore" brings them back.');
     expect(q.buttons).toEqual([RESTORE_ALL]);
   });
 
@@ -92,6 +92,28 @@ describe('the restore question', () => {
 
   it('words the undo of a restore', () => {
     expect(ask(plan({ turns: 0 }), { undo: true }).message).toBe('Undo the restore to before "Add the login page"? This changes 1 file.');
+  });
+});
+
+describe('the question, more', () => {
+  const many = (action: 'write' | 'remove', edited: boolean) => Array.from({ length: 23 }, (_, i) => file(`f${i + 10}`, edited, action));
+
+  it('names up to 20 deleted and 20 edited files', () => {
+    for (const files of [many('remove', false), many('write', true)]) expect(ask(plan({ files })).detail).toContain('f28, f29 and 3 more.');
+  });
+
+  it('says that later restores are taken back', () => {
+    expect(ask(plan({ restores: 2 }), { undo: true }).detail).toContain('This also takes back 2 later restores.');
+  });
+
+  it('words unsaved and unreadable files', () => {
+    const text = all(ask(plan({ blocked: [{ relPath: 'a', reason: 'unsaved' }, { relPath: 'b', reason: 'unsaved' }, { relPath: 'c', reason: 'no-access' }] })));
+    expect(text).toContain('2 files stay as they are, because they have unsaved changes: a, b. Save or revert them, then restore again.');
+    expect(text).toContain('1 file stays as it is, because it cannot be read right now: c.');
+    expect(all(ask(plan({ blocked: [{ relPath: 'a', reason: 'unsaved' }] })))).toContain('because it has unsaved changes: a. Save or revert it, then restore again.');
+    expect(restoreReport([{ name: 'app', result: { restored: [], skipped: [{ relPath: 'a', reason: 'unsaved' }] } }], []).text).toBe(
+      'No file was restored. Not restored: a (it has unsaved changes; save or revert it, then restore again).',
+    );
   });
 });
 

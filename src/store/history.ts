@@ -103,7 +103,8 @@ export async function readCopy(storageDir: string, turnId: string, relPath: stri
 export async function readAfter(storageDir: string, turnId: string, relPath: string): Promise<BaselineRecord | 'current' | undefined> {
   const own = await readCopy(storageDir, turnId, relPath);
   if (!own) return undefined;
-  const from = contentTime(own);
+  // A copy is never older than its turn: a clock that was set back during a turn says otherwise.
+  const from = Math.max(contentTime(own), Number(turnId.slice(0, 13)));
   let next: { rec: BaselineRecord; at: number; turnId: string } | undefined;
   const damaged: number[] = []; // start of the turns with a damaged copy: it is not older than that
   for (const { record } of await listTurns(storageDir)) {
@@ -114,7 +115,7 @@ export async function readAfter(storageDir: string, turnId: string, relPath: str
       damaged.push(record.startedAt);
       continue;
     }
-    const at = contentTime(rec);
+    const at = Math.max(contentTime(rec), record.startedAt);
     if (at < from || (at === from && record.turnId < turnId)) continue;
     if (!next || at < next.at || (at === next.at && record.turnId < next.turnId)) next = { rec, at, turnId: record.turnId };
   }

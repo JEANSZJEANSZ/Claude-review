@@ -6,7 +6,7 @@ import crypto from 'node:crypto';
 import { promises as fsp, type Stats } from 'node:fs';
 import path from 'node:path';
 import { StaleHunkError } from '../core/apply';
-import { decodeBaseline } from '../core/text';
+import { decodeBaseline, decodeTextBuffer, sameIgnoringEol } from '../core/text';
 import { encodeContent } from '../hook/capture';
 import { withSnapshotLock } from '../hook/shadow';
 import { readState } from '../hook/state';
@@ -38,7 +38,9 @@ export interface RestorePlan {
   /** Files that already are as they were before the prompt. */
   same: number;
   /** Files that are left alone. `relPath` is absent when only a damaged copy names the file. */
-  blocked: { relPath?: string; reason: 'other-chat' | 'unreadable' }[];
+  blocked: { relPath?: string; reason: 'other-chat' | 'unreadable' | 'unsaved' | 'no-access' }[];
+  /** Earlier restores that are taken back too; only set when a restore is undone. */
+  restores?: number;
   /** Some changes since then may not have been saved. */
   incomplete: boolean;
   /** Prompts that are undone, and how many of them belong to another session than the chosen one. */
@@ -50,14 +52,16 @@ export interface RestoreResult {
   /** The history entry that undoes this restore; absent when nothing was changed. */
   restoreTurnId?: string;
   restored: string[];
-  skipped: { relPath: string; reason: 'edited' | 'changed-meanwhile' | 'running' | 'failed'; message?: string }[];
+  skipped: { relPath: string; reason: 'edited' | 'changed-meanwhile' | 'running' | 'failed' | 'unsaved'; message?: string }[];
 }
 
+/** A copy file written this much before the chosen prompt cannot show a later state: more than any file system clock is off. */
+const MTIME_SLACK_MS = 5000;
 /** While a restore holds the folder's lock it renews it this often: a lock older than two minutes counts as left behind. */
 const LOCK_RENEW_MS = 10_000;
 const isWin = process.platform === 'win32';
 /** Names that Windows opens as a device, or changes before it opens them: `a.` and `a ` are `a`, `a:b` is a stream of `a`. */
-const WIN_UNSAFE = /:|[. ]$|^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i;
+const WIN_UNSAFE = /:|[. ]$|^(con|prn|aux|nul|com[\d\u00b9\u00b2\u00b3]|lpt[\d\u00b9\u00b2\u00b3])(\.|$)/i;
 
 const errCode = (e: unknown): string | undefined => (e as NodeJS.ErrnoException | undefined)?.code;
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
@@ -89,7 +93,7 @@ async function lstatIfThere(p: string): Promise<Stats | undefined> {
 async function place(projectDir: string, relPath: string): Promise<Place | undefined> {
   const abs = path.join(projectDir, relPath);
   const parts = relPath.split('/');
-  if (toRelPath(projectDir, abs) !== relPath || parts.some((p) => p === '' || p === '.' || p === '..' || (isWin && WIN_UNSAFE.test(p)))) return undefined;
+  if (relPath.includes('\0') || toRelPath(projectDir, abs) !== relPath || parts.some((p) => p === '' || p === '.' || p === '..' || (isWin && WIN_UNSAFE.test(p)))) return undefined;
   const root = await fsp.realpath(projectDir);
   let dir = projectDir;
   for (const part of parts.slice(0, -1)) {
@@ -119,8 +123,11 @@ async function contentOf(io: CurrentFileIO, at: Place, read?: Set<string>): Prom
   return io.read(at.abs, read ? { forWrite: true } : undefined);
 }
 
-/** Remove a folder that holds nothing but folders. Throws, with everything in place, when there is a file in it. */
-async function removeEmptyFolders(dir: string): Promise<void> {
+/**
+ * Remove a folder that holds nothing but folders, and return what was removed. Throws, with everything in place, when
+ * there is a file in it.
+ */
+async function removeEmptyFolders(dir: string): Promise<string[]> {
   const folders: string[] = [];
   const walk = async (d: string): Promise<void> => {
     for (const e of await fsp.readdir(d, { withFileTypes: true })) {
@@ -130,7 +137,22 @@ async function removeEmptyFolders(dir: string): Promise<void> {
     folders.push(d); // children first
   };
   await walk(dir);
-  for (const d of folders) await fsp.rmdir(d); // refuses a folder that got a file meanwhile
+  const removed: string[] = [];
+  try {
+    for (const d of folders) {
+      await fsp.rmdir(d); // refuses a folder that got a file meanwhile
+      removed.push(d);
+    }
+  } catch (e) {
+    await putBackFolders(removed);
+    throw e;
+  }
+  return removed;
+}
+
+/** `folders`: children first. */
+async function putBackFolders(folders: string[]): Promise<void> {
+  for (const d of [...folders].reverse()) await fsp.mkdir(d, { recursive: true }).catch(() => undefined);
 }
 
 // ---- the history ----
@@ -190,37 +212,49 @@ async function compute(o: { projectDir: string; storageDir: string; turnId: stri
 
   const copies = new Map<string, Copy[]>(); // at or after `since`
   const damaged = new Set<string>();
+  /** Per other prompt that ran while the chosen one started: the files it had copied before that moment. */
+  const early = new Map<StoredTurn, Set<string>>();
   const names = new Map<string, string>(); // file id -> relPath, from any source
   const overlapping: StoredTurn[] = []; // other prompts that ran while the chosen one started
   const undone = new Set<StoredTurn>();
   let incomplete = false;
   for (const turn of turns) {
     const r = turn.record;
-    if (r.startedAt < since && (r.endedAt === undefined ? ends.get(r.turnId)! <= since : r.endedAt < since)) continue; // nothing of it is from that time on
+    // Over before that moment. A background agent can still have added copies to it afterwards, so those count.
+    const over = r.startedAt < since && (r.endedAt === undefined ? ends.get(r.turnId)! <= since : r.endedAt < since);
     const later = r.startedAt >= since;
-    if (!later && r.kind === 'turn' && r.turnId !== o.turnId) overlapping.push(turn);
-    if (later) {
-      undone.add(turn);
-      if (r.incomplete) incomplete = true;
+    const overlaps = !over && !later && r.kind === 'turn' && r.turnId !== o.turnId;
+    if (overlaps) {
+      overlapping.push(turn);
+      early.set(turn, new Set());
     }
+    if (later) undone.add(turn);
+    if (r.incomplete && (later || overlaps)) incomplete = true;
     const entries = fileEntries(r);
     for (const [id, e] of entries) if (!names.has(id)) names.set(id, e.relPath);
     for (const id of turn.copies) {
-      const rec = await readCopyFile(path.join(turnDir(o.storageDir, r.turnId), 'files', `${id}.json`));
+      const file = path.join(turnDir(o.storageDir, r.turnId), 'files', `${id}.json`);
+      // Old copies are many and can be large. One that was written before `since` cannot show a later state.
+      if (over && (await fsp.stat(file).then((s) => s.mtimeMs < since - MTIME_SLACK_MS, () => false))) continue;
+      const rec = await readCopyFile(file);
       if (rec === 'missing' || rec === 'unreadable') {
         damaged.add(id); // it may show the state that is asked for: no other copy stands in for it
         continue;
       }
       names.set(id, rec.relPath);
-      const at = contentTime(rec);
-      if (at < since) continue;
+      // A copy is never older than its turn: a clock that was set back during a turn says otherwise.
+      const at = Math.max(contentTime(rec), r.startedAt);
+      if (at < since) {
+        early.get(turn)?.add(id);
+        continue;
+      }
       const list = copies.get(id) ?? [];
       list.push({ turn, relPath: rec.relPath, at, hash: recordHash(rec), mode: rec.mode });
       copies.set(id, list);
       if (!later) undone.add(turn);
     }
     // A copy that turn.json names and that is gone counts like a damaged one.
-    if (later) for (const [id, e] of entries) if (e.before !== e.after && !turn.copies.includes(id)) damaged.add(id);
+    if (later || overlaps) for (const [id, e] of entries) if (e.before !== e.after && !turn.copies.includes(id)) damaged.add(id);
   }
   for (const list of copies.values()) list.sort((a, b) => a.at - b.at || (a.turn.record.turnId < b.turn.record.turnId ? -1 : 1));
 
@@ -228,10 +262,12 @@ async function compute(o: { projectDir: string; storageDir: string; turnId: stri
   for (const turn of overlapping) {
     const entries = fileEntries(turn.record);
     const end = ends.get(turn.record.turnId)!;
+    const anotherChat = sessionPart(turn.record.turnId) !== sessionPart(chosen.turnId);
     for (const id of new Set([...turn.copies, ...entries.keys()])) {
       const e = entries.get(id);
       if (e && e.after !== undefined && e.before === e.after) continue; // it did not change the file
-      if (!copies.get(id)?.some((c) => c.at <= end)) otherChat.add(id);
+      // It may have changed the file again after that moment, so a later copy does not say how the file was then.
+      if ((anotherChat && early.get(turn)!.has(id)) || !copies.get(id)?.some((c) => c.at <= end)) otherChat.add(id);
     }
   }
 
@@ -246,12 +282,24 @@ async function compute(o: { projectDir: string; storageDir: string; turnId: stri
     }
     const list = copies.get(id)!;
     const target = list[0];
-    const where = await place(o.projectDir, target.relPath);
-    if (!where || where.kind === 'other') {
-      plan.blocked.push({ relPath: target.relPath, reason: 'unreadable' });
+    let where: Place | undefined;
+    let current: string | null;
+    try {
+      where = await place(o.projectDir, target.relPath);
+      if (!where || where.kind === 'other') {
+        plan.blocked.push({ relPath: target.relPath, reason: 'unreadable' });
+        continue;
+      }
+      // Before the comparison: the unsaved text can equal the old state while the file on disk does not.
+      if (o.io.hasUnsavedChanges?.(where.abs)) {
+        plan.blocked.push({ relPath: target.relPath, reason: 'unsaved' });
+        continue;
+      }
+      current = hashOf(await contentOf(o.io, where));
+    } catch {
+      plan.blocked.push({ relPath: target.relPath, reason: 'no-access' }); // the other files can still be restored
       continue;
     }
-    const current = hashOf(await contentOf(o.io, where));
     if (current === target.hash) {
       plan.same++;
       same.set(id, { relPath: target.relPath, copy: target });
@@ -275,6 +323,10 @@ async function compute(o: { projectDir: string; storageDir: string; turnId: stri
   plan.blocked.sort(byPath);
   const prompts = [...undone].filter((t) => t.record.kind === 'turn');
   plan.turns = prompts.length;
+  if (chosen.kind === 'restore') {
+    const restores = [...undone].filter((t) => t.record.kind === 'restore' && t.record.turnId !== chosen.turnId).length;
+    if (restores > 0) plan.restores = restores;
+  }
   if (chosen.kind === 'turn') plan.otherChats = prompts.filter((t) => sessionPart(t.record.turnId) !== sessionPart(chosen.turnId)).length;
   return { plan, chosen, since, targets, same };
 }
@@ -328,6 +380,14 @@ async function newEntry(storageDir: string, at: number): Promise<{ id: string; s
   }
 }
 
+/** Whether the review treats the two copies as equal: it does not show a change of line endings alone. */
+function sameForReview(a: BaselineRecord, b: BaselineRecord): boolean {
+  if (recordHash(a) === recordHash(b)) return true;
+  if (!a.existed || !b.existed) return false;
+  const [x, y] = [a, b].map((r) => decodeTextBuffer(Buffer.from(decodeBaseline(r) as string)));
+  return !!x && !!y && x.encoding === y.encoding && sameIgnoringEol(x.text, y.text);
+}
+
 /** The pending copy of a file, as text, when the restore has to take it out of the review. */
 async function pendingToRemove(storageDir: string, t: Target, since: number): Promise<string | undefined> {
   const text = await readIfThere(baselinePath(storageDir, t.relPath));
@@ -336,7 +396,9 @@ async function pendingToRemove(storageDir: string, t: Target, since: number): Pr
   if (typeof rec === 'string') return undefined; // damaged or being written: it stays
   // An older copy stays, so the review still shows that older change. One equal to the restored file would be dropped by
   // the next refresh, so it is saved too.
-  return contentTime(rec) >= since || recordHash(rec) === t.copy.hash ? text : undefined;
+  if (contentTime(rec) >= since) return text;
+  const target = await readCopyFile(copyPath(storageDir, t.copy.turn.record.turnId, t.relPath));
+  return typeof target !== 'string' && sameForReview(rec, target) ? text : undefined;
 }
 
 /** Put back the pending copy that the restore `turnId` took out, unless the file has one again. */
@@ -400,7 +462,8 @@ async function restoreLocked(announced: RestorePlan, o: Options, read: Set<strin
     const id = fileId(a.relPath);
     const f = fresh.get(id);
     const done = now.same.get(id);
-    if (a.edited && o.skipEdited) skip(a.relPath, 'edited');
+    if (now.plan.blocked.some((b) => b.reason === 'unsaved' && fileId(b.relPath!) === id)) skip(a.relPath, 'unsaved');
+    else if (a.edited && o.skipEdited) skip(a.relPath, 'edited');
     else if (done && done.copy.hash === a.to) asAsked.push(done.relPath);
     else if (!f || f.action !== a.action || f.from !== a.from || f.to !== a.to) skip(a.relPath, 'changed-meanwhile');
     else if (f.edited && !a.edited) skip(a.relPath, o.skipEdited ? 'edited' : 'changed-meanwhile');
@@ -422,11 +485,24 @@ async function restoreLocked(announced: RestorePlan, o: Options, read: Set<strin
   const saved: Item[] = [];
   const record: TurnRecord = { version: 1, turnId: entry.id, kind: 'restore', startedAt: entry.startedAt, prompt: now.chosen.prompt, files: {} };
   const writeRecord = () => writeDurable(turnPath(o.storageDir, entry.id), JSON.stringify(record));
-  const discard = () => retryTransient(() => fsp.rm(entry.dir, { recursive: true, force: true })).catch((e) => log(`restore: ${entry.dir} stays: ${errText(e)}`));
+  // Renamed first: a half-deleted entry that is still listed would block its files in every later restore.
+  const discard = async () => {
+    const trash = path.join(historyDir(o.storageDir), `.del-${entry.id}-${crypto.randomBytes(4).toString('hex')}`);
+    try {
+      await retryTransient(() => fsp.rename(entry.dir, trash));
+      await fsp.rm(trash, { recursive: true, force: true });
+    } catch (e) {
+      log(`restore: ${entry.dir} stays: ${errText(e)}`);
+    }
+  };
   try {
     for (const item of items) {
       const relPath = item.target.relPath;
       const where = await place(o.projectDir, relPath);
+      if (where && o.io.hasUnsavedChanges?.(where.abs)) {
+        skip(relPath, 'unsaved');
+        continue;
+      }
       const buf = where && where.kind !== 'other' ? await contentOf(o.io, where, read) : undefined;
       if (!where || where.kind === 'other' || hashOf(buf) !== item.file.from) {
         skip(relPath, 'changed-meanwhile');
@@ -467,6 +543,8 @@ async function restoreLocked(announced: RestorePlan, o: Options, read: Set<strin
   for (const item of saved) {
     const { relPath, copy } = item.target;
     let tried = false;
+    let folders: string[] = [];
+    let written: Buffer | undefined;
     try {
       stopped ||= await running();
       if (stopped) {
@@ -474,6 +552,11 @@ async function restoreLocked(announced: RestorePlan, o: Options, read: Set<strin
         continue;
       }
       const where = await place(o.projectDir, relPath);
+      const unsaved = () => !!where && !!o.io.hasUnsavedChanges?.(where.abs);
+      if (unsaved()) {
+        skip(relPath, 'unsaved');
+        continue;
+      }
       const current = where && where.kind !== 'other' ? hashOf(await contentOf(o.io, where)) : undefined;
       // On a file system that ignores case, removing `foo` also takes away what was saved as `Foo`.
       if (!where || (current !== item.saved && !(current === null && removed.has(relPath.toLowerCase())))) {
@@ -481,6 +564,10 @@ async function restoreLocked(announced: RestorePlan, o: Options, read: Set<strin
         continue;
       }
       if (item.file.action === 'remove') {
+        if (unsaved()) {
+          skip(relPath, 'unsaved'); // typed while the file was read
+          continue;
+        }
         tried = true;
         await o.io.remove(where.abs);
         removed.add(relPath.toLowerCase());
@@ -490,23 +577,41 @@ async function restoreLocked(announced: RestorePlan, o: Options, read: Set<strin
           skip(relPath, 'changed-meanwhile');
           continue;
         }
-        if (where.kind === 'folder') await removeEmptyFolders(where.abs);
+        if (unsaved()) {
+          skip(relPath, 'unsaved');
+          continue;
+        }
+        const data = decodeBaseline(rec);
+        written = Buffer.from(data as string);
+        if (where.kind === 'folder') folders = await removeEmptyFolders(where.abs);
         tried = true;
-        await o.io.write(where.abs, decodeBaseline(rec), copy.mode === undefined ? undefined : { mode: copy.mode });
+        await o.io.write(where.abs, data, copy.mode === undefined ? undefined : { mode: copy.mode });
       }
       touched.add(item.id);
       result.restored.push(relPath);
     } catch (e) {
-      if (e instanceof StaleHunkError) skip(relPath, 'changed-meanwhile');
-      else skip(relPath, 'failed', errText(e));
+      const stale = e instanceof StaleHunkError;
+      const abs = path.join(o.projectDir, relPath);
+      // Folders that made way for the file come back. A start of the file that the failed write left is in their place.
+      if (folders.length > 0) {
+        const left = await fsp.readFile(abs).catch(() => undefined);
+        if (left && written && written.subarray(0, left.length).equals(left)) await fsp.rm(abs, { force: true }).catch(() => undefined);
+        await putBackFolders(folders);
+      }
       // A failed write can leave half a file behind. Then the saved one is what brings it back.
+      let changed = false;
       if (tried) {
-        const after = await fsp.readFile(path.join(o.projectDir, relPath)).then(sha256, (err) => (errCode(err) === 'ENOENT' || errCode(err) === 'ENOTDIR' ? null : undefined));
-        if (after !== item.saved) {
+        const after = await fsp.readFile(abs).then(sha256, (err) => (['ENOENT', 'ENOTDIR', 'EISDIR'].includes(errCode(err) ?? '') ? null : undefined));
+        changed = after !== item.saved;
+        if (changed) {
           touched.add(item.id);
-          record.files![relPath] = { before: item.saved, after };
+          // After a stale write, other content than the one meant may be the user's: an undo names it as an edit.
+          record.files![relPath] = { before: item.saved, after: stale && after !== item.file.to ? undefined : after };
         }
       }
+      if (stale && changed) skip(relPath, 'failed', 'it may be only partly restored');
+      else if (stale) skip(relPath, 'changed-meanwhile');
+      else skip(relPath, 'failed', errText(e));
       continue;
     }
     // 4. The review no longer shows what was just undone.

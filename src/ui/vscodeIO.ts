@@ -166,6 +166,10 @@ export function createVscodeIO(): CurrentFileIO {
     release(absPath) {
       stamps.delete(keyOf(absPath));
     },
+
+    hasUnsavedChanges(absPath) {
+      return openDoc(absPath)?.isDirty === true;
+    },
   };
 
   /** Revert and close every editor of a removed file, without prompting. */

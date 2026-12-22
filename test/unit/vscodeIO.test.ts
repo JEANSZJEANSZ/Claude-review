@@ -78,6 +78,15 @@ describe('vscodeIO', () => {
     }
   });
 
+  it('says whether an open document has unsaved changes', () => {
+    const io = createVscodeIO();
+    expect(io.hasUnsavedChanges!(file)).toBe(false);
+    const d = open('one\n');
+    expect(io.hasUnsavedChanges!(file)).toBe(false);
+    d.isDirty = true;
+    expect(io.hasUnsavedChanges!(file)).toBe(true);
+  });
+
   it('release does not stand in the way when no document is open', async () => {
     const io = createVscodeIO();
     await io.read(file, { forWrite: true });
