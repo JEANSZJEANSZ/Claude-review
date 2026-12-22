@@ -218,6 +218,8 @@ Stale Review, Clean Up Storage and Remove Hooks From All Folders (see "Storage")
   carry no session id (it deletes their baselines exactly as Keep does; your files on disk are not touched), so the
   Review tab normally shows only the latest prompt's changes. Another Claude session's pending changes in the same
   folder stay until that session's own next prompt, or until you review them if that session has ended.
+  A file that both sessions changed is one entry in the review. It is kept at the next prompt of the session that
+  changed it first, but not while the other session is still working or was interrupted.
   A new chat and `/clear` each start a new session, so an older chat's changes wait for your Keep or Undo.
   Changes the previous turn made in other open folders (routed edits, shell changes in sibling folders) are kept
   too; other pending changes in those folders, and folders another Claude session is using right now, are left
@@ -231,7 +233,7 @@ Stale Review, Clean Up Storage and Remove Hooks From All Folders (see "Storage")
   together with that prompt's changes, until the first prompt after a turn that ends normally. This also holds after
   several interruptions in a row, and in other open folders that turn changed.
   Each Claude session is tracked on its own: a normal end in one session does not free another session's interrupted
-  changes. With Claude Code 2.1.335 or later, a folder also stays locked while another session is still working in it;
+  changes, also not in a file that both changed. With Claude Code 2.1.335 or later, a folder also stays locked while another session is still working in it;
   a session without any sign of life for 30 minutes no longer counts. With older versions, a normal end in one session
   unlocks the folder for all, and shell changes the other session makes after that are not recorded until its next
   prompt. A prompt or the end of a turn in one session does not touch the other session's running
@@ -296,9 +298,14 @@ Undo restores it. Turns that never run a shell pay nothing.
   until the turn ends, and every non-editor change made since it started is counted as Claude's, including your
   own terminal commands.
 - A Claude session started in a folder that is not a workspace folder, and is not inside one, gets no hooks.
-- Two Claude sessions in the same folder at the same time: when the shell calls of both overlap, a changed file is
-  recorded once, for the session whose call started first. So that session's next prompt may keep a change the other one
-  made.
+- Two Claude sessions that change the same file share one entry in the review. Once the other session's turn has ended
+  normally, the next prompt of the session that changed the file first keeps the changes of both. When shell calls
+  overlap, the session whose call started first counts as the first.
+- A file that one session changes while the other session's shell call runs counts for both, so it can stay pending until
+  both turns have ended.
+- When an edit waits for your permission for more than 30 minutes and another session ends its turn meanwhile, the review
+  unlocks but the edit is still recorded. Until that session's next prompt or end (at most one day), your own changes to
+  that file can show up as Claude's.
 - While one session's shell call runs, another session's prompt does not auto-keep what changed since that call started.
   It stays pending until a later prompt.
 - When one session edits a file that the other session's running shell call has already changed, the saved copy holds the
@@ -362,6 +369,7 @@ What is there:
                                refused or could not tell, with the time (see Limitations)
   <project-hash>/              one per workspace folder: a 16-character hash of its path
     baselines/<file-hash>.json one per pending file: original content and encoding
+    changed-by/<file-hash>.jsonl other sessions that changed the file too (session ids and times, no content)
     state.json                 { running, updatedAt, turns, turnStartedAt, unfinishedSince, ... }; turns: each
                                session's latest turn, and since when its changes stay pending; prevTurn: the other
                                folders the last turn changed, and when; carry: the same for a turn interrupted with Esc;

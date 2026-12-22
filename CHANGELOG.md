@@ -22,6 +22,12 @@
 - Two Claude sessions in one folder: interrupted changes of one session are no longer kept because the other session
   ended normally. With Claude Code 2.1.335 or later, the folder also stays locked until both have ended their turn; a
   session that shows no sign of life for 30 minutes no longer counts.
+- Two Claude sessions that change the same file: a prompt in one session no longer keeps the file while the other session
+  is still working or was interrupted. Before, that session's change could not be undone any more.
+- An edit that waited for your permission for more than 30 minutes (up to a day) can be undone, also when another session
+  ended its turn in the meantime.
+- An editor without the Claude Code extension no longer removes the `Interrupt`, `StopFailure` and `SessionEnd` hook
+  entries that another editor added.
 - Two Claude sessions in one folder: a prompt or the end of a turn in one session no longer loses the shell changes of a
   command that the other session is still running, and they are recorded for the right session. When the commands of both
   overlap, a change goes to the session whose command started first. Another open folder that both sessions changed stays
