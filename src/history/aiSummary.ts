@@ -84,13 +84,15 @@ async function section(folder: SummaryFolder, entry: HistoryEntry, relPath: stri
   const after = await readAfter(folder.storageDir, turnId, relPath);
   if (!before || after === undefined) return { omitted: `${name} (not saved)` };
   const known = files?.[relPath]?.after;
+  // Without the hash of the prompt's result, the user's own edits could not be told apart from it.
+  if (known === undefined) return { omitted: `${name} (result not recorded)` };
   let next: Buffer | undefined;
   if (after === 'current') {
     next = known === null ? undefined : await currentBytes(folder.projectDir, relPath);
     if (known !== null && !next) return { omitted: `${name} (cannot be read)` };
   } else next = bytesOf(after);
   // Something else than the prompt's result (the user's own edits, say) is never sent.
-  if (known !== undefined && known !== (next ? sha256(next) : null)) return { omitted: `${name} (changed again since)` };
+  if (known !== (next ? sha256(next) : null)) return { omitted: `${name} (changed again since)` };
 
   const prev = bytesOf(before);
   if ((prev?.length ?? 0) > MAX_FILE_BYTES || (next?.length ?? 0) > MAX_FILE_BYTES) return { omitted: `${name} (too large)` };
