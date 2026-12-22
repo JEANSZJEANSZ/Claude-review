@@ -28,6 +28,8 @@ everything at once. Nothing needs git, and the review works in folders that are 
   Keep or Undo the next change is highlighted. The page updates in place as you or Claude change files. To edit
   code by hand, use Open in Editor. The tab opens once per completed turn, never while Claude is still working.
   Turn this off with the `claudeReview.openOverviewOnStop` setting. It opens as a tab in the current editor group.
+- **History.** Go back to the files as they were before an earlier prompt, also when the changes came from a shell
+  command or were already kept. A restore can be undone. See "History".
 - **Next to the Claude chat.** While changes are pending, a `Claude Review` view appears in Claude Code's own
   sidebar: `N Files · Undo All · Keep All · Review` and the changed files with `+added −removed` counts. Click a
   file to open it; hover it for Undo File / Keep File. It is a separate section of that sidebar (drag its divider
@@ -200,6 +202,46 @@ it to the original, or if it was copied into an untracked file under another nam
 Other commands (in the Command Palette): Accept All, Reject All, Open Review Tab, Show Changes, Unlock
 Stale Review, Clean Up Storage and Remove Hooks From All Folders (see "Storage"). Rebind keys in
 **Keyboard Shortcuts** as usual.
+
+## History
+
+Below the files, the Claude Review tab has a **History** section for each folder: every prompt that changed files, with
+its time and the number of files. The tree has the same list under **History**. With nothing pending, open the tab with
+**Claude Review: Open Review Tab** in the Command Palette. Only prompts sent after the update to 0.7.0 are there.
+
+- **Show changes** shows what a prompt changed, file by file. Files that are not text are named but not shown.
+- **Restore** puts the files back as they were before that prompt, so it undoes that prompt and every later one. A
+  question first says how many files change, which ones are deleted, and which ones may have other edits. You can leave
+  those out with **Restore, skip edited files**.
+- **Undo restore** reverses a restore. Your current files are saved before each restore. The restore is an entry in the
+  History too, and like every entry it is deleted in the end (see the limits below).
+
+What Restore leaves alone, and names:
+
+- a file with unsaved changes in the editor. Save or revert it, then restore again;
+- a file that another Claude chat was also changing at that moment;
+- a file whose saved copy is damaged, or that cannot be read right now.
+
+Good to know:
+
+- Restore does not run while Claude is working, and never writes outside the project folder.
+- It covers the folders that are open in this window. If the prompt also changed a folder that is not open, that folder
+  stays as it is.
+- An edit that you make in a file while Claude is still working on the same prompt can count as part of that prompt.
+  Then the question does not name the file as edited. **Undo restore** brings your edit back.
+- Some changes can be missing: when shell tracking is off or could not finish, and symbolic links. The entry then says
+  so.
+- Empty folders are not saved.
+
+| Setting | Default | |
+|---|---|---|
+| `claudeReview.history.maxTurns` | `20` | How many prompts are kept per folder (at most 200). The oldest are deleted when you send a new prompt. `0` turns History off, and the next prompt deletes what is stored. |
+| `claudeReview.history.maxMB` | `200` | Largest size per folder, in MB (10 to 5000). |
+| `claudeReview.history.aiSummary` | `false` | One sentence from Claude Haiku about what each prompt changed. |
+
+**Summaries are off by default.** They send the diff of each prompt to Claude with your Claude Code login and use your
+limits. Binary files, and files that look like secrets by their name (`.env`, key files), are left out. Secrets inside
+other files are not detected.
 
 ## How it works
 
@@ -375,7 +417,10 @@ What is there:
                                folders the last turn changed, and when; carry: the same for a turn interrupted with Esc;
                                unfinishedSince: start of the oldest turn since the last normal Stop (auto-keep keeps
                                nothing captured after it)
-    config.json                { trackBash, snapshotBudgetSeconds }, written by the extension
+    history/<prompt-id>/       one per prompt that changed files, and per restore: turn.json (the prompt, cut to 500
+                               characters, and file fingerprints) and files/ (each file as it was before)
+    config.json                { trackBash, snapshotBudgetSeconds, historyMaxTurns, historyMaxMB }, written by the
+                               extension
     project.json               the workspace folder's path
     root.json                  the windows that have this folder open (edits made from other folders are routed here)
     last-used.json             time of the last prompt or tool call (written at most once an hour), used by auto-prune
@@ -390,21 +435,24 @@ What is there:
 Baselines hold the "before" content of every pending file. This includes small gitignored files changed by a shell
 command, such as `.env` (see Shell tracking). They stay on your machine and are deleted when the file is resolved. The
 snapshot repos (`shadow.git/`, `shadow-nested/`) also keep copies of those small gitignored files, including the current
-`.env`, after the review is resolved. Nothing here is sent over the network.
+`.env`, after the review is resolved.
+
+The History keeps such copies too, after you keep or undo a change, until its limits delete them. It also keeps the first
+500 characters of each prompt. Nothing here is sent over the network, unless you turn on `claudeReview.history.aiSummary`.
 
 ### Deleting it
 
 Three things delete a folder's stored data:
 
-- **Disable for this Workspace** deletes the data of each folder it disables. If changes are pending, it asks first:
-  **Delete** removes the hooks and the data, **Keep data** removes only the hooks, and **Cancel** changes nothing. If
-  nothing is pending, it deletes the data without asking. Disable does not check whether another VS Code window has
+- **Disable for this Workspace** deletes the data of each folder it disables. If changes are pending or the folder has a
+  History, it asks first: **Delete** removes the hooks and the data, **Keep data** removes only the hooks, and **Cancel**
+  changes nothing. If there is neither, it deletes the data without asking. Disable does not check whether another VS Code window has
   the folder open.
 - **Claude Review: Clean Up Storage** lists every stored folder with its size, when it was last used, its pending
-  count, and `missing` when its workspace folder no longer exists. Pick folders, then **Delete**, or **Compact**.
-  Compact runs `git gc` on the snapshot repos to make them smaller and deletes nothing. A folder with pending changes,
-  or open in a window, asks once more before it is deleted.
-- **Auto-prune** deletes folders that have not been used for `claudeReview.storage.pruneDays` days. It runs when the
+  count, the size of its History, and `missing` when its workspace folder no longer exists. Pick folders, then **Delete**, or **Compact**.
+  Compact runs `git gc` on the snapshot repos to make them smaller and deletes nothing. A folder with pending changes
+  or a History, or open in a window, asks once more before it is deleted.
+- **Auto-prune** deletes folders, with their History, that have not been used for `claudeReview.storage.pruneDays` days. It runs when the
   extension starts, at most once a day, and skips folders with pending changes, a running turn or an open window. A
   turn that crashed no longer counts as running once the folder has not been used for that many days.
 

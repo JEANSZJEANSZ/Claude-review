@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.7.0
+
+- New: **History**. Go back to the files as they were before an earlier prompt, also when the changes came from a shell
+  command or were already kept. The Review tab and the tree list each prompt that changed files, with **Show changes** and
+  **Restore**. History starts with your first prompt after the update.
+- **Restore** first says which files change, which are deleted and which may have other edits; you can leave those out.
+  It saves your current files first, and **Undo restore** brings them back. A file with unsaved changes is left alone.
+- The Review tab shows the last prompt above the files, and stays open while its History section is open.
+- New settings: `claudeReview.history.maxTurns` (20 prompts; 0 turns History off), `claudeReview.history.maxMB` (200) and
+  `claudeReview.history.aiSummary` (off): one sentence from Claude about what each prompt changed. It sends the diff to
+  Claude and uses your limits.
+- The first 500 characters of each prompt are now stored under `~/.claude-review`, together with the copies.
+- Disable and Clean Up Storage ask before they delete a folder's History.
+- Undo of a deleted script keeps it executable (Linux, macOS).
+- Fixed: the review stopped working when a changed file was replaced by a folder.
+
 ## 0.6.1
 
 - Fixed: Undo could delete a file of yours after a shell command replaced it (as `sed -i` does), if the file was ignored
