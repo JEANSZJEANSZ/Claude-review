@@ -13,12 +13,13 @@ vi.mock('node:child_process', async (original) => {
 });
 
 /** The small part of the VS Code API that Disable needs (installer.ts and storageCommands.ts); storageAdmin itself uses none. */
-const vs = vi.hoisted(() => ({ folders: [] as unknown[], commands: new Map<string, () => Promise<void>>(), messages: [] as string[] }));
+const vs = vi.hoisted(() => ({ folders: [] as unknown[], commands: new Map<string, () => Promise<void>>(), messages: [] as string[], answer: undefined as string | undefined }));
 vi.mock('vscode', () => {
-  const show = async (m: string) => void vs.messages.push(m);
+  const show = async (m: string) => (vs.messages.push(m), vs.answer);
   const nothing = () => ({ dispose() {} });
   return {
-    window: { showWarningMessage: show, showInformationMessage: show, showErrorMessage: show, showQuickPick: async (items: unknown) => items },
+    ProgressLocation: { Notification: 15 },
+    window: { withProgress: async (_o: unknown, task: () => Promise<unknown>) => task(), showWarningMessage: show, showInformationMessage: show, showErrorMessage: show, showQuickPick: async (items: unknown) => items },
     workspace: {
       get workspaceFolders() {
         return vs.folders;
@@ -34,6 +35,7 @@ import { writeBaseline } from '../../src/hook/capture';
 import { snapshotAll, withSnapshotLock } from '../../src/hook/shadow';
 import { registerInstaller } from '../../src/install/installer';
 import { mergeHooks } from '../../src/install/settings';
+import { copyPath, turnIdOf, turnPath } from '../../src/shared/history';
 import { baselinePath, storageDirFor } from '../../src/shared/paths';
 import { retryTransient } from '../../src/shared/retry';
 import {
@@ -49,7 +51,7 @@ import {
   pruneDue,
   pruneStorage,
 } from '../../src/store/storageAdmin';
-import { confirmDisableStorage, refusalOf, setDisablePromptForTests } from '../../src/ui/storageCommands';
+import { confirmDisableStorage, refusalOf, runCleanUp, setCleanUpForTests, setDisablePromptForTests } from '../../src/ui/storageCommands';
 
 let home: string;
 let prevHome: string | undefined;
@@ -73,6 +75,18 @@ function mkStorage(
   }
   return dir;
 }
+
+/** One stored prompt with one copy. */
+function addHistory(dir: string, startedAt = 1_766_000_000_000): string {
+  const id = turnIdOf(startedAt, 'S');
+  const file = copyPath(dir, id, 'a.txt');
+  mkdirSync(path.dirname(file), { recursive: true });
+  writeFileSync(file, JSON.stringify({ version: 1, relPath: 'a.txt', existed: true, isBinary: false, encoding: 'utf8', content: 'old', capturedAt: new Date(startedAt).toISOString() }));
+  writeFileSync(turnPath(dir, id), JSON.stringify({ version: 1, turnId: id, kind: 'turn', startedAt, prompt: 'p', bytes: 2 * 1048576 }));
+  return file;
+}
+const NO_HISTORY = { turns: 0, restores: 0, bytes: 0 };
+const ONE_PROMPT = { turns: 1, restores: 0, bytes: 2 * 1048576 };
 
 beforeEach(async () => {
   home = await fsp.mkdtemp(join(os.tmpdir(), 'cr-sadmin-'));
@@ -960,7 +974,7 @@ describe('planDisable', () => {
 
   test('three copies give ask with pending 3', async () => {
     const d = mkStorage({ baselines: 3 });
-    expect(await planDisable(d)).toEqual({ kind: 'ask', pending: 3 });
+    expect(await planDisable(d)).toEqual({ kind: 'ask', pending: 3, history: NO_HISTORY });
   });
 
   test('copies that cannot be listed give refuse/unreadable, never delete', async () => {
@@ -980,7 +994,114 @@ describe('planDisable', () => {
   test('a stale lock (dead pid) does not refuse', async () => {
     const d = mkStorage({ baselines: 1 });
     writeFileSync(join(d, 'snapshot.lock'), '2147483646');
-    expect(await planDisable(d)).toEqual({ kind: 'ask', pending: 1 });
+    expect(await planDisable(d)).toEqual({ kind: 'ask', pending: 1, history: NO_HISTORY });
+  });
+});
+
+describe('history in storage', () => {
+  test('planDisable reports history when nothing is pending', async () => {
+    const d = mkStorage();
+    addHistory(d);
+    expect(await planDisable(d)).toEqual({ kind: 'ask', pending: 0, history: ONE_PROMPT });
+  });
+
+  test('history that cannot be listed gives refuse/unreadable, never delete', async () => {
+    const d = mkStorage();
+    writeFileSync(join(d, 'history'), 'not a folder');
+    expect(await planDisable(d)).toEqual({ kind: 'refuse', reason: 'unreadable' });
+  });
+
+  test('listStorage reports the history size', async () => {
+    const d = mkStorage();
+    addHistory(d);
+    expect((await listStorage())[0].history).toEqual(ONE_PROMPT);
+  });
+
+  test('listStorage still lists a folder whose history cannot be listed, and says so in the row', async () => {
+    const d = mkStorage();
+    writeFileSync(join(d, 'history'), 'not a folder');
+    const [e] = await listStorage();
+    expect(e.history).toEqual(NO_HISTORY);
+    expect(e.historyUnreadable).toBe(true);
+    expect(formatRow(e, Date.now()).description).toContain('history could not be read');
+  });
+
+  test('the Clean Up row names the history and its size', async () => {
+    addHistory(mkStorage());
+    const [e] = await listStorage();
+    expect(formatRow(e, Date.now()).description).toContain('1 prompt in history (2.0 MB)');
+  });
+
+  test('deleteStorage refuses history that was not allowed, also with allowPending', async () => {
+    const d = mkStorage();
+    const copy = addHistory(d);
+    expect(await deleteStorage(d)).toEqual({ ok: false, reason: 'history' });
+    expect(await deleteStorage(d, { allowPending: true, allowOpen: true })).toEqual({ ok: false, reason: 'history' });
+    expect(existsSync(copy)).toBe(true);
+    expect(await deleteStorage(d, { allowHistory: true })).toEqual({ ok: true });
+    expect(existsSync(d)).toBe(false);
+  });
+
+  test('history added between the check and the rename is put back', async () => {
+    const d = mkStorage();
+    const rename = fsp.rename.bind(fsp);
+    let added = '';
+    vi.spyOn(fsp, 'rename').mockImplementation(async (from, to) => {
+      if (!added && String(from) === d) added = addHistory(d);
+      await rename(from, to);
+    });
+    expect(await deleteStorage(d)).toEqual({ ok: false, reason: 'history' });
+    expect(existsSync(added)).toBe(true);
+  });
+
+  test('history alone does not protect an unused folder from auto-prune', async () => {
+    const now = Date.now();
+    const d = mkStorage({ lastUsedAt: now - 40 * 86_400_000 });
+    addHistory(d);
+    expect((await pruneStorage({ pruneDays: 30, now })).deleted).toEqual([d]);
+  });
+
+  test('Compact does not touch history', async () => {
+    const d = mkStorage();
+    const copy = addHistory(d);
+    const before = readFileSync(copy, 'utf8');
+    expect(await compactStorage(d)).toMatchObject({ ok: true });
+    expect(readFileSync(copy, 'utf8')).toBe(before);
+  });
+});
+
+describe('Clean Up Storage with history', () => {
+  const run = () => runCleanUp({ storeFor: () => undefined, resetFolder() {} } as never, { appendLine() {} } as never, undefined, []);
+  afterEach(() => {
+    setCleanUpForTests(undefined);
+    vs.answer = undefined;
+  });
+
+  test('a folder with history asks first, says the history is deleted, and Cancel keeps it', async () => {
+    const d = mkStorage();
+    addHistory(d);
+    setCleanUpForTests(async () => ({ action: 'Delete', picks: [d] }));
+    vs.messages = [];
+    await run();
+    expect(vs.messages[0]).toContain('history of 1 prompt');
+    expect(vs.messages[0]).toContain('The history is deleted too.');
+    expect(existsSync(d)).toBe(true);
+    vs.answer = 'Delete';
+    await run();
+    expect(existsSync(d)).toBe(false);
+  });
+
+  test('history added after the row was shown keeps the folder', async () => {
+    const d = mkStorage();
+    let copy = '';
+    setCleanUpForTests(async () => {
+      copy = addHistory(d);
+      return { action: 'Delete', picks: [d] };
+    });
+    vs.messages = [];
+    await run();
+    expect(existsSync(copy)).toBe(true);
+    expect(vs.messages.join('\n')).toContain('history');
   });
 });
 
@@ -1040,6 +1161,52 @@ describe('Disable for this Workspace', () => {
       'Claude Review disabled in proj-b.',
     ]);
     expect(await refusalOf(a)).toBeUndefined(); // Remove Hooks From All Folders touches no data, so it may go on
+  });
+
+  test('history alone is asked about: Delete removes it, Keep data keeps it', async () => {
+    const { a, b, disable } = setUp();
+    addHistory(storageDirFor(a));
+    const kept = addHistory(storageDirFor(b));
+    const asked: unknown[] = [];
+    setDisablePromptForTests(async (pending, history) => (asked.push([pending, history.turns]), asked.length === 1 ? 'Delete' : 'Keep data'));
+    await disable();
+    expect(asked).toEqual([[0, 1], [0, 1]]);
+    expect(existsSync(storageDirFor(a))).toBe(false);
+    expect(existsSync(kept)).toBe(true);
+    expect(readFileSync(settings(b), 'utf8')).not.toContain('--claude-review');
+  });
+
+  test('the question names the history, and Cancel changes nothing', async () => {
+    const { a, disable } = setUp();
+    const copy = addHistory(storageDirFor(a));
+    await disable(); // the modal is dismissed
+    expect(vs.messages[0]).toBe('proj-a has the history of 1 prompt. Disable and delete it?');
+    expect(existsSync(copy)).toBe(true);
+    expect(readFileSync(settings(a), 'utf8')).toContain('--claude-review');
+  });
+
+  test('a change saved while only the history was asked about is kept', async () => {
+    const { a, disable } = setUp();
+    const copy = addHistory(storageDirFor(a));
+    setDisablePromptForTests(async () => {
+      await writeBaseline(a, storageDirFor(a), 'new.txt', Buffer.from('n'));
+      return 'Delete';
+    });
+    await disable();
+    expect(copies(a)).toBe(1);
+    expect(existsSync(copy)).toBe(true);
+  });
+
+  test('history added while the question is open is kept, asked folder or not', async () => {
+    const { a, b, disable } = setUp();
+    await writeBaseline(b, storageDirFor(b), 'b.txt', Buffer.from('b'));
+    const added: string[] = [];
+    setDisablePromptForTests(async () => {
+      added.push(addHistory(storageDirFor(a)), addHistory(storageDirFor(b)));
+      return 'Delete';
+    });
+    await disable();
+    expect(added.map((f) => existsSync(f))).toEqual([true, true]); // a had nothing to ask about, b was asked about its changes only
   });
 });
 
@@ -1338,7 +1505,7 @@ describe('compactStorage', () => {
 
 describe('formatRow', () => {
   const DAY = 86_400_000;
-  const base = { id: 'abcdef0123456789', dir: '/s/abcdef0123456789', sizeBytes: 12.4 * 1048576, lastUsedAt: 0, pending: 0, missing: false, open: false, running: false };
+  const base = { id: 'abcdef0123456789', dir: '/s/abcdef0123456789', sizeBytes: 12.4 * 1048576, lastUsedAt: 0, pending: 0, missing: false, open: false, running: false, history: { turns: 0, restores: 0, bytes: 0 } };
   const now = 100 * DAY;
   test('path label, size with one decimal, last-used text, pending only when above 0', () => {
     const r = formatRow({ ...base, projectDir: '/p/app', lastUsedAt: now - 3 * DAY - 5, pending: 2 }, now);

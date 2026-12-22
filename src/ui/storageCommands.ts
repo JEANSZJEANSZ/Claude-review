@@ -4,7 +4,8 @@ import { storageDirFor, storageRoot } from '../shared/paths';
 import { isEnabled, parseSettings } from '../install/settings';
 import { knownProjects, removeHooksEverywhere } from '../install/removeAll';
 import { normPath, readCreated, readText, settingsFilePath } from '../install/settingsFile';
-import { MSG_MISSING_HINT, COMPACT_BUDGET_MS, MSG_RUNNING, compactStorage, deleteStorage, formatRow, listStorage, planDisable, pruneDue, pruneStorage, type StorageEntry } from '../store/storageAdmin';
+import { MSG_MISSING_HINT, COMPACT_BUDGET_MS, MSG_RUNNING, approveHistoryDelete, compactStorage, deleteStorage, formatRow, historyText, listStorage, planDisable, pruneDue, pruneStorage, type StorageEntry } from '../store/storageAdmin';
+import { listTurns, type HistorySize } from '../store/history';
 import type { StoreSet } from './stores';
 
 export const LAST_PRUNE_KEY = 'claudeReview.lastPruneAt';
@@ -59,15 +60,21 @@ export async function runPruneIfDue(memento: vscode.Memento, out: vscode.OutputC
 
 export type DisableAnswer = 'Delete' | 'Keep data' | 'Cancel';
 
-let disablePrompt: ((n: number) => Promise<DisableAnswer | undefined>) | undefined;
+type DisablePrompt = (pending: number, history: HistorySize) => Promise<DisableAnswer | undefined>;
+let disablePrompt: DisablePrompt | undefined;
 /** Test seam: replace the Disable modal. */
-export function setDisablePromptForTests(fn: ((n: number) => Promise<DisableAnswer | undefined>) | undefined): void {
+export function setDisablePromptForTests(fn: DisablePrompt | undefined): void {
   disablePrompt = fn;
 }
 
-async function askDisable(n: number): Promise<DisableAnswer | undefined> {
-  if (disablePrompt) return disablePrompt(n);
-  const a = await vscode.window.showWarningMessage(`Disable and delete ${n} pending changes' Undo data?`, { modal: true }, 'Delete', 'Keep data');
+/** 'Keep data' turns the review off and keeps everything that is stored, history included. */
+async function askDisable(n: number, history: HistorySize, folder: string): Promise<DisableAnswer | undefined> {
+  if (disablePrompt) return disablePrompt(n, history);
+  const stored = historyText(history);
+  let question = `Disable and delete ${n} pending changes' Undo data?`;
+  if (stored && n === 0) question = `${folder} has the history of ${stored}. Disable and delete it?`;
+  else if (stored) question += ` ${folder} also has the history of ${stored}, which is deleted too.`;
+  const a = await vscode.window.showWarningMessage(question, { modal: true }, 'Delete', 'Keep data');
   return a === 'Delete' || a === 'Keep data' ? a : 'Cancel'; // a dismissed modal is Cancel
 }
 
@@ -88,7 +95,9 @@ export async function confirmDisableStorage(
   const refused: string[] = [];
   const unreadable: string[] = [];
   for (const folder of folders) {
-    const plan = await planDisable(storageDirFor(folder.uri.fsPath));
+    const dir = storageDirFor(folder.uri.fsPath);
+    approveHistoryDelete(dir, undefined);
+    const plan = await planDisable(dir);
     if (plan.kind === 'refuse') {
       if (plan.reason === 'unreadable') unreadable.push(folder.name);
       else refused.push(`${folder.name} (${refusalReason(plan.reason)})`);
@@ -96,11 +105,19 @@ export async function confirmDisableStorage(
       proceed.push(folder);
       deleteFor.push(folder);
     } else {
-      const answer = await askDisable(plan.pending);
+      // The entries there are now are the ones the question is about.
+      const asked = await listTurns(dir).catch(() => undefined);
+      if (!asked) {
+        unreadable.push(folder.name);
+        continue;
+      }
+      const answer = await askDisable(plan.pending, plan.history, folders.length === 1 ? 'This folder' : folder.name);
       if (answer === 'Delete') {
         proceed.push(folder);
         deleteFor.push(folder);
-        confirmed.push(folder);
+        approveHistoryDelete(dir, asked.map((t) => t.record.turnId));
+        // Only a folder with changes the user was told about may lose changes.
+        if (plan.pending > 0) confirmed.push(folder);
       } else if (answer === 'Keep data') proceed.push(folder);
     }
   }
@@ -163,6 +180,8 @@ function refusalText(e: StorageEntry, reason: string): string {
       return `${nameOf(e)}: Claude was interrupted here and its state still points at saved trees (or cannot be read); not compacted. Send a new prompt or run Unlock, then try again.`;
     case 'pending':
       return `${nameOf(e)}: has pending changes, kept.`;
+    case 'history':
+      return `${nameOf(e)}: has history from a new prompt, kept. Run Clean Up Storage again.`;
     case 'open':
       return `${nameOf(e)}: open in a window, kept.`;
     default:
@@ -171,9 +190,13 @@ function refusalText(e: StorageEntry, reason: string): string {
 }
 
 async function askExtra(rows: StorageEntry[]): Promise<boolean> {
-  const lines = rows.map((e) => `${nameOf(e)} (${[e.pending > 0 ? `${e.pending} pending change${e.pending === 1 ? '' : 's'}` : '', e.open ? 'open in a window' : ''].filter(Boolean).join(', ')})`);
+  const lines = rows.map((e) => {
+    const stored = historyText(e.history);
+    return `${nameOf(e)} (${[e.pending > 0 ? `${e.pending} pending change${e.pending === 1 ? '' : 's'}` : '', stored ? `history of ${stored}` : '', e.open ? 'open in a window' : ''].filter(Boolean).join(', ')})`;
+  });
+  const history = rows.some((e) => historyText(e.history));
   const a = await vscode.window.showWarningMessage(
-    `Delete the Undo data of ${rows.length} folder${rows.length === 1 ? '' : 's'} with pending changes or open in a window? This cannot be undone.\n${lines.join('\n')}`,
+    `Delete the Undo data of ${rows.length} folder${rows.length === 1 ? '' : 's'} with pending changes${history ? ', history' : ''} or open in a window?${history ? ' The history is deleted too.' : ''} This cannot be undone.\n${lines.join('\n')}`,
     { modal: true },
     'Delete',
   );
@@ -221,8 +244,8 @@ export async function runCleanUp(set: StoreSet, out: vscode.OutputChannel, onDel
     return;
   }
 
-  // Delete. Pending or open folders need one more answer; a refusal there skips only those folders.
-  const risky = picks.filter((e) => e.pending > 0 || e.open);
+  // Delete. Folders with pending changes or history, and open ones, need one more answer; a refusal there skips only those folders.
+  const risky = picks.filter((e) => e.pending > 0 || e.open || historyText(e.history));
   const allowed = new Set<string>();
   if (risky.length > 0 && (decision.confirmPending === true || (await askExtra(risky)))) for (const e of risky) allowed.add(e.dir);
   let count = 0;
@@ -231,7 +254,7 @@ export async function runCleanUp(set: StoreSet, out: vscode.OutputChannel, onDel
     const isRisky = risky.includes(e);
     if (isRisky && !allowed.has(e.dir)) continue;
     // Each allowance only for what the user was shown and confirmed for this row (a row that became pending or open since is refused); deleteStorage still re-checks running and the lock under the lock.
-    const r = await deleteStorage(e.dir, { allowPending: isRisky && e.pending > 0, allowOpen: isRisky && e.open });
+    const r = await deleteStorage(e.dir, { allowPending: isRisky && e.pending > 0, allowHistory: isRisky && historyText(e.history) !== '', allowOpen: isRisky && e.open });
     if (!r.ok) {
       refused.push(refusalText(e, r.reason));
       continue;
