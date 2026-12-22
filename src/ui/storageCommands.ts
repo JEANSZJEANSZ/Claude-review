@@ -74,7 +74,8 @@ async function askDisable(n: number): Promise<DisableAnswer | undefined> {
 /**
  * Decide, per folder, what Disable does with its storage. `proceed`: folders whose hooks are to be removed;
  * `deleteFor`: the subset whose storage is deleted after that. A folder in neither is left exactly as it was
- * (Cancel, or Claude is running there). `_set` is part of the agreed signature; the decision reads the disk.
+ * (Cancel, or Claude is running there; with several folders the message names those).
+ * `_set` is part of the agreed signature; the decision reads the disk.
  */
 export async function confirmDisableStorage(
   folders: readonly vscode.WorkspaceFolder[],
@@ -82,11 +83,11 @@ export async function confirmDisableStorage(
 ): Promise<{ proceed: vscode.WorkspaceFolder[]; deleteFor: vscode.WorkspaceFolder[] }> {
   const proceed: vscode.WorkspaceFolder[] = [];
   const deleteFor: vscode.WorkspaceFolder[] = [];
-  let refused = false;
+  const refused: string[] = [];
   for (const folder of folders) {
     const plan = await planDisable(storageDirFor(folder.uri.fsPath));
     if (plan.kind === 'refuse') {
-      refused = true;
+      refused.push(`${folder.name} (${refusalReason(plan.reason)})`);
     } else if (plan.kind === 'delete') {
       proceed.push(folder);
       deleteFor.push(folder);
@@ -98,7 +99,12 @@ export async function confirmDisableStorage(
       } else if (answer === 'Keep data') proceed.push(folder);
     }
   }
-  if (refused) void vscode.window.showInformationMessage(MSG_RUNNING);
+  if (refused.length > 0) {
+    // "this folder" is only clear when there is one. The other text is the one Disable uses for a turn that starts later.
+    void vscode.window.showInformationMessage(
+      folders.length === 1 ? MSG_RUNNING : `Claude Review: not disabled in ${refused.join('; ')}. Try again when Claude has finished.`,
+    );
+  }
   return { proceed, deleteFor };
 }
 
@@ -251,12 +257,14 @@ export function setPlanCheckForTests(fn: ((storageDir: string) => ReturnType<typ
   planCheck = fn;
 }
 
+const refusalReason = (reason: 'running' | 'locked'): string => (reason === 'running' ? 'Claude is running' : 'storage is busy');
+
 /** Why a folder must be left alone, or undefined. Fails closed: a check that throws keeps the folder. */
 export async function refusalOf(dir: string): Promise<string | undefined> {
   try {
     const plan = await (planCheck ? planCheck(storageDirFor(dir)) : planDisable(storageDirFor(dir)));
     if (plan.kind !== 'refuse') return undefined;
-    return plan.reason === 'running' ? 'Claude is running' : 'storage is busy';
+    return refusalReason(plan.reason);
   } catch (e) {
     return `could not check whether Claude is running, left alone (${e instanceof Error ? e.message : String(e)})`;
   }

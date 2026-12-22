@@ -341,6 +341,100 @@ describe('ownCommandFilter with the real hookCommand', () => {
   });
 });
 
+describe('ownCommandFilter per install type', () => {
+  const V = 'marqochocolate.claude-review-0.6.1';
+  const cmd = (folder: string, version = V): string => hookCommand(`${folder}/${version}/dist/hook.js`, 'Stop');
+  const types: [string, string, string[]][] = [
+    ['remote', '/home/u/.vscode-server/extensions', ['/home/u/.vscode/extensions', '/home/u/.cursor-server/extensions', '/home/u/.vscode-server-insiders/extensions']],
+    ['portable', 'D:/VSCode/data/extensions', ['D:/VSCode Insiders/data/extensions', 'E:/VSCode/data/extensions', 'C:/Users/u/.vscode/extensions']],
+    ['custom folder', 'E:/ext dir', ['E:/ext', 'E:/ext dir 2', 'E:/other/ext dir', 'C:/Users/u/.vscode/extensions']],
+  ];
+  for (const [type, folder, others] of types) {
+    it(`${type}: matches its own entries, of any version, and no other editor's`, () => {
+      const f = ownCommandFilter(`${folder}/${V}`);
+      expect(f(cmd(folder))).toBe(true);
+      expect(f(cmd(folder, 'marqochocolate.claude-review-0.5.0'))).toBe(true);
+      for (const o of others) expect(f(cmd(o)), o).toBe(false);
+    });
+  }
+  it('portable and custom folder given with backslashes, as __dirname gives them on Windows', () => {
+    expect(ownCommandFilter(`D:\\VSCode\\data\\extensions\\${V}`)(cmd('D:/VSCode/data/extensions'))).toBe(true);
+    expect(ownCommandFilter(`E:\\ext dir\\${V}`)(cmd('E:/ext dir'))).toBe(true);
+    expect(ownCommandFilter(`E:\\ext dir\\${V}`)(cmd('E:/ext'))).toBe(false);
+  });
+});
+
+describe('ownCommandFilter when the extensions folder is reached through a link', () => {
+  const V = 'marqochocolate.claude-review-0.6.1';
+  const cmd = (folder: string, version = V): string => hookCommand(path.join(folder, version, 'dist', 'hook.js'), 'Stop');
+  const mkExt = (folder: string): string => {
+    fs.mkdirSync(path.join(folder, V, 'dist'), { recursive: true });
+    fs.writeFileSync(path.join(folder, V, 'dist', 'hook.js'), '');
+    return folder;
+  };
+  let real: string;
+  let link: string;
+  let other: string;
+  beforeEach(() => {
+    real = mkExt(path.join(tmp, 'moved', 'extensions'));
+    other = mkExt(path.join(tmp, '.cursor', 'extensions'));
+    link = path.join(tmp, 'link-ext');
+    fs.symlinkSync(real, link, 'junction'); // needs no rights on Windows; a plain directory symlink elsewhere
+  });
+  it('the entry names the link, the script knows the real path; also for a version folder that is gone', () => {
+    const f = ownCommandFilter(path.join(real, V));
+    expect(f(cmd(link))).toBe(true);
+    expect(f(cmd(link, 'marqochocolate.claude-review-0.5.0'))).toBe(true);
+  });
+  it('the entry names the real path, the script knows the link', () => {
+    const f = ownCommandFilter(path.join(link, V));
+    expect(f(cmd(real))).toBe(true);
+    expect(f(cmd(real, 'marqochocolate.claude-review-0.5.0'))).toBe(true);
+  });
+  it('a link higher up in the path counts too', () => {
+    const home = path.join(tmp, 'home-link');
+    fs.symlinkSync(path.join(tmp, 'moved'), home, 'junction');
+    expect(ownCommandFilter(path.join(real, V))(cmd(path.join(home, 'extensions')))).toBe(true);
+    expect(ownCommandFilter(path.join(home, 'extensions', V))(cmd(link))).toBe(true);
+  });
+  it('another editor is kept, given by its real path or by a link', () => {
+    const otherLink = path.join(tmp, 'other-link');
+    fs.symlinkSync(other, otherLink, 'junction');
+    for (const mine of [real, link]) {
+      const f = ownCommandFilter(path.join(mine, V));
+      expect(f(cmd(other))).toBe(false);
+      expect(f(cmd(otherLink))).toBe(false);
+    }
+  });
+  it('a path with a .. segment never matches, even when it leads to the same folder', () => {
+    const f = ownCommandFilter(path.join(real, V));
+    expect(f(hookCommand(`${link}/../link-ext/${V}/dist/hook.js`, 'Stop'))).toBe(false);
+    expect(f(hookCommand(`${link}/${V}/../${V}/dist/hook.js`, 'Stop'))).toBe(false);
+  });
+  it('two editors whose version folders link to one shared folder stay apart', () => {
+    const dev = mkExt(path.join(tmp, 'dev'));
+    const [a, b] = ['a', 'b'].map((n) => path.join(tmp, n, 'extensions'));
+    for (const d of [a, b]) {
+      fs.mkdirSync(d, { recursive: true });
+      fs.symlinkSync(path.join(dev, V), path.join(d, V), 'junction');
+    }
+    expect(ownCommandFilter(path.join(a, V))(cmd(a))).toBe(true);
+    expect(ownCommandFilter(path.join(a, V))(cmd(b))).toBe(false);
+    // node resolves the version folder's link for __dirname, so neither editor can be told: both entries stay
+    const f = ownCommandFilter(path.join(dev, V));
+    expect([f(cmd(a)), f(cmd(b))]).toEqual([false, false]);
+  });
+  it('a link that leads nowhere is not ours and does not throw', () => {
+    const dead = path.join(tmp, 'dead-link');
+    const target = path.join(tmp, 'gone');
+    fs.mkdirSync(target);
+    fs.symlinkSync(target, dead, 'junction');
+    fs.rmdirSync(target);
+    expect(ownCommandFilter(path.join(real, V))(cmd(dead))).toBe(false);
+    expect(ownCommandFilter(path.join(dead, V))(cmd(real))).toBe(false);
+  });
+});
+
 describe('uninstall entry', () => {
   async function bundle(): Promise<string> {
     const out = path.join(tmp, 'bundle', 'dist', 'uninstall.js');
@@ -376,6 +470,29 @@ describe('uninstall entry', () => {
     fs.writeFileSync(path.join(tmp, 'extensions', '.obsolete'), JSON.stringify({ 'marqochocolate.claude-review-0.5.0': true }));
     expect(spawn().status).toBe(0);
     expect(JSON.stringify(read(a))).not.toContain('--claude-review'); // only an obsolete sibling: a real uninstall
+  }, 30000);
+  it('reached through a linked extensions folder: an update keeps the hooks, an uninstall removes only its own', async () => {
+    const V = 'marqochocolate.claude-review-0.6.1';
+    const real = path.join(tmp, 'moved', 'extensions');
+    const link = path.join(tmp, 'link-ext');
+    await build({ entryPoints: [path.resolve('src/uninstall.ts')], outfile: path.join(real, V, 'dist', 'uninstall.js'), bundle: true, platform: 'node', format: 'cjs', logLevel: 'silent' });
+    fs.symlinkSync(real, link, 'junction');
+    const other = path.join(tmp, '.cursor', 'extensions', V, 'dist', 'hook.js');
+    const oldHook = path.join(real, 'marqochocolate.claude-review-0.6.0', 'dist', 'hook.js');
+    for (const h of [other, oldHook]) {
+      fs.mkdirSync(path.dirname(h), { recursive: true });
+      fs.writeFileSync(h, '');
+    }
+    // The editor records the path as it knows it (the link); node gives the script its real path.
+    const a = mkProject('a', twoEditors(other, path.join(link, V, 'dist', 'hook.js')));
+    registerProject(a, root);
+    const before = fs.readFileSync(settingsFilePath(a), 'utf8');
+    const spawn = () => spawnSync(process.execPath, [path.join(link, V, 'dist', 'uninstall.js')], { env: { ...process.env, CLAUDE_REVIEW_HOME: root }, encoding: 'utf8' });
+    expect(spawn().status).toBe(0);
+    expect(fs.readFileSync(settingsFilePath(a), 'utf8')).toBe(before); // a live sibling: an update
+    fs.writeFileSync(path.join(real, '.obsolete'), JSON.stringify({ 'marqochocolate.claude-review-0.6.0': true }));
+    expect(spawn().status).toBe(0);
+    expect(read(a)).toEqual(mergeHooks({}, other));
   }, 30000);
   it('exits 0 when the storage folder is missing', async () => {
     const out = await bundle();
@@ -438,6 +555,17 @@ describe('otherVersionPresent (vscode:uninstall during an update)', () => {
     const ours = mk(tmp, 'marqochocolate.claude-review-0.6.0-win32-x64');
     mk(tmp, 'marqochocolate.claude-review-0.5.0');
     expect(otherVersionPresent(ours)).toBe(true);
+  });
+  it('answers the same when the extensions folder is reached through a link', () => {
+    const real = path.join(tmp, 'moved');
+    const ours = path.basename(mk(real, 'marqochocolate.claude-review-0.6.0'));
+    const link = path.join(tmp, 'link-ext');
+    fs.symlinkSync(real, link, 'junction');
+    for (const d of [real, link]) expect(otherVersionPresent(path.join(d, ours))).toBe(false);
+    mk(real, 'marqochocolate.claude-review-0.5.0');
+    for (const d of [real, link]) expect(otherVersionPresent(path.join(d, ours))).toBe(true);
+    fs.writeFileSync(path.join(real, '.obsolete'), JSON.stringify({ 'marqochocolate.claude-review-0.5.0': true }));
+    for (const d of [real, link]) expect(otherVersionPresent(path.join(d, ours))).toBe(false);
   });
   it('false when the extensions folder cannot be read', () => {
     expect(otherVersionPresent(path.join(tmp, 'nope', 'marqochocolate.claude-review-0.6.0'))).toBe(false);
