@@ -8,9 +8,10 @@ import crypto from 'node:crypto';
 import { promises as fsp } from 'node:fs';
 import path from 'node:path';
 import { baselinePath, toRelPath } from '../shared/paths';
-import type { CallWindow, NoticeKind } from '../shared/types';
+import type { BaselineRecord, CallWindow, NoticeKind } from '../shared/types';
 import { isProbeFile, writeBaseline as writeBaselineRecord } from './capture';
 import { gapsKey, readGaps, saveGaps, type Gaps, type TreeGaps } from './gaps';
+import type { HistorySink } from './historyWriter';
 import { readState } from './state';
 import { editorSaveSkip, readUserSaves } from './userSaves';
 
@@ -80,6 +81,10 @@ export interface ShadowOptions {
   writtenMeanwhile?: (relPath: string, abs: string) => Promise<boolean>;
   /** false: the file system's creation time cannot be trusted, so no file may be recorded as added. Undefined means reliable (tests and older callers). The hook always sets it. */
   birthtimeReliable?: boolean;
+  /** Where the history of the session's turn goes; absent: no history. It never changes which pending copies are made. */
+  history?: HistorySink;
+  /** Set internally by diffSinceSnapshot: start of the call, the time the content of its copies shows. */
+  contentAt?: number;
 }
 
 /** What the snapshot-time scan knew; stored in state so Stop can tell a repo created mid-turn from one the scan missed. */
@@ -565,6 +570,8 @@ async function writeShellBaseline(
   abs: string,
   since: number | undefined,
   opts: ShadowOptions,
+  /** Mode of the file's entry in the pre-call tree. */
+  treeMode?: string,
 ): Promise<'created' | 'exists' | 'skipped'> {
   if (isProbeFile(relPath)) return 'skipped'; // a left-over creation-time probe: never tracked, not a "skip" worth a notice
   if (buf === undefined) {
@@ -575,7 +582,16 @@ async function writeShellBaseline(
       return 'skipped';
     }
   }
-  return writeBaselineRecord(projectDir, storageDir, relPath, buf, opts.sessionId);
+  const mode = treeMode === undefined ? undefined : permissions(treeMode);
+  const result = await writeBaselineRecord(projectDir, storageDir, relPath, buf, opts.sessionId, { contentAt: opts.contentAt, mode });
+  await opts.history?.save(relPath, buf, { contentAt: opts.contentAt, mode, ...(result === 'created' ? { pending: baselinePath(storageDir, relPath) } : {}) });
+  return result;
+}
+
+/** The permission bits a git tree entry stands for; none on Windows. */
+function permissions(treeMode: string): number | undefined {
+  if (process.platform === 'win32') return undefined;
+  return treeMode === '100755' ? 0o755 : treeMode === '100644' ? 0o644 : undefined;
 }
 
 /** An added path that the pre-call snapshot left out, or may have left out: its content was not saved, so it gets no copy. */
@@ -1065,6 +1081,8 @@ async function fillTarget(
     if (freshPrefixes.some((p) => e.rel.startsWith(p))) return false; // newRepoBaselines compares these with this tree
     return !opts.skip?.(prefix + e.rel);
   });
+  // Links get no copy at all, so the history of this turn cannot bring a changed one back.
+  if (raw.some((e) => (e.oldMode === '120000' || e.newMode === '120000') && !opts.skip?.(prefix + e.rel))) await opts.history?.missed();
   // A D/M for an ignored file that is still there but now over the size cap is the unstage above, not a change by
   // Claude: no baseline (Undo would put the old content back over the grown file).
   const big: string[] = [];
@@ -1088,6 +1106,7 @@ async function fillTarget(
   // have been born inside the window. A path the tree merely did not hold (gitignored, capped, un-ignored by a
   // .gitignore edit, moved in or renamed, which keeps the birth time) is a user file and gets no baseline.
   const todo: RawEntry[] = [];
+  const pending: RawEntry[] = []; // changed by the call and pending already: only the history may need them
   for (const e of entries) {
     try {
       await fsp.access(baselinePath(storageDir, prefix + e.rel));
@@ -1096,7 +1115,10 @@ async function fillTarget(
       continue;
     }
     // An existing baseline always wins. A path the tree did not hold may be older than the window: its times decide.
-    if (e.status !== 'A' || (await touchedSince(path.join(t.workTree, ...e.rel.split('/')), since))) status.passed?.push(prefix + e.rel);
+    if (e.status !== 'A' || (await touchedSince(path.join(t.workTree, ...e.rel.split('/')), since))) {
+      status.passed?.push(prefix + e.rel);
+      pending.push(e);
+    }
   }
   const gaps = todo.length > 0 ? await readGaps(storageDir, gapsKey(t.gitDir, tree)) : undefined;
   const mayHaveExisted = await leftOut(t, raw, gaps, todo.some((e) => e.status === 'A'), opts);
@@ -1132,7 +1154,7 @@ async function fillTarget(
           continue;
         }
       } else continue;
-      const r = await writeShellBaseline(projectDir, storageDir, prefix + e.rel, buf, path.join(t.workTree, ...e.rel.split('/')), since, opts);
+      const r = await writeShellBaseline(projectDir, storageDir, prefix + e.rel, buf, path.join(t.workTree, ...e.rel.split('/')), since, opts, e.oldMode);
       if (r === 'created') created++;
       else if (r === 'exists') status.passed?.push(prefix + e.rel);
     } catch (err) {
@@ -1141,7 +1163,73 @@ async function fillTarget(
     }
   }
   if (unread > 0) note(opts, 'fill-incomplete', `${unread} file(s) could not be read before a shell call; changes to them are not shown`);
+  if (opts.history && pending.length > 0) await fillHistory(t, tree, prefix, pending, raw, storageDir, opts, since);
   return created;
+}
+
+/**
+ * History copies for files that have a pending copy, so fillTarget leaves them alone: each turn needs its own starting
+ * point. The added-file rule is the same as for pending copies. A failure only marks the turn incomplete.
+ */
+async function fillHistory(
+  t: Target,
+  tree: string,
+  prefix: string,
+  entries: RawEntry[],
+  raw: RawEntry[],
+  storageDir: string,
+  opts: ShadowOptions,
+  since: number | undefined,
+): Promise<void> {
+  const history = opts.history!;
+  const deadline = opts.deadline ?? Infinity;
+  try {
+    const todo: RawEntry[] = [];
+    // An edit while the window was open saved a later state than the one before the call: say so if they differ.
+    const later: { e: RawEntry; rec: BaselineRecord }[] = [];
+    for (const e of entries) {
+      if (Date.now() > deadline) return await history.missed();
+      if (!(await history.has(prefix + e.rel))) todo.push(e);
+      else if (opts.contentAt !== undefined) {
+        const rec = await history.savedAfter(prefix + e.rel, opts.contentAt);
+        if (rec) later.push({ e, rec });
+      }
+    }
+    if (todo.length === 0 && later.length === 0) return;
+    const gaps = todo.length > 0 ? await readGaps(storageDir, gapsKey(t.gitDir, tree)) : undefined;
+    const mayHaveExisted = await leftOut(t, raw, gaps, todo.some((e) => e.status === 'A'), opts);
+    const blobs = await readBlobs(t, [...new Set([...todo, ...later.map((l) => l.e)].filter((e) => e.status !== 'A').map((e) => e.oldSha))], deadline, opts);
+    for (const { e, rec } of later) {
+      const before = blobs.get(e.oldSha);
+      if (e.status === 'A' ? rec.existed : !before || !rec.existed || !before.equals(Buffer.from(rec.content, rec.encoding))) await history.missed();
+    }
+    for (const e of todo) {
+      if (Date.now() > deadline) return await history.missed();
+      const abs = path.join(t.workTree, ...e.rel.split('/'));
+      if (gaps?.unread(e.rel)) {
+        await history.missed();
+        continue;
+      }
+      if (await opts.writtenMeanwhile?.(prefix + e.rel, abs)) continue;
+      let buf: Buffer | undefined;
+      if (e.status === 'A') {
+        if (mayHaveExisted(e.rel) || !(await bornInWindow(abs, since, opts.birthtimeReliable)).ok) {
+          await history.missed();
+          continue;
+        }
+      } else {
+        buf = blobs.get(e.oldSha);
+        if (!buf) {
+          await history.missed();
+          continue;
+        }
+      }
+      await history.save(prefix + e.rel, buf, { contentAt: opts.contentAt, mode: permissions(e.oldMode) });
+    }
+  } catch (err) {
+    opts.log?.(`history: fill: ${firstLine(err)}`);
+    await history.missed();
+  }
 }
 
 /** The pre-call trees a new repo's files are looked up in: the folder's and each known nested repo's. */
@@ -1203,19 +1291,20 @@ function knownParent(rel: string, knownRepos: string[]): string {
  * symlink. An empty map when the tree has no such folder; undefined when the tree cannot
  * be read (then nobody can say which files are new).
  */
-async function oldFilesUnder(t: Target, tree: string, sub: string, opts: ShadowOptions): Promise<Map<string, { sha: string; link: boolean }> | undefined> {
+async function oldFilesUnder(t: Target, tree: string, sub: string, opts: ShadowOptions): Promise<Map<string, { sha: string; link: boolean; mode: string }> | undefined> {
   try {
     const out = await git(t, ['ls-tree', '-r', '-z', '--full-tree', `${tree}:${sub}`], opts);
-    const map = new Map<string, { sha: string; link: boolean }>();
+    const map = new Map<string, { sha: string; link: boolean; mode: string }>();
     for (const rec of nulList(out)) {
       const m = /^(\d+) (\w+) ([0-9a-f]+)\t(.*)$/s.exec(rec);
-      if (m && m[2] === 'blob') map.set(m[4], { sha: m[3], link: m[1] === '120000' });
+      if (m && m[2] === 'blob') map.set(m[4], { sha: m[3], link: m[1] === '120000', mode: m[1] });
     }
     return map;
   } catch (e) {
     if (e instanceof GitMissingError || e instanceof BudgetError) throw e;
     if (/not a valid object name|not a tree object|does not exist|invalid object name/i.test((e as Error).message)) return new Map();
     opts.log?.(`pre-call tree unreadable for ${sub}: ${firstLine(e)}`);
+    await opts.history?.missed();
     return undefined;
   }
 }
@@ -1286,8 +1375,14 @@ async function freshRepoBaselines(
         const full = `${rel}/${f}`;
         const inTree = old?.get(f);
         // As in fillTarget: no copy of a symlink, nor of a file git could not read.
-        if (inTree?.link || gaps?.unread(`${sub}/${f}`)) continue;
-        if (current.has(f) && (await fsp.lstat(path.join(t.workTree, ...f.split('/'))).then((st) => st.isSymbolicLink(), () => false))) continue;
+        if (inTree?.link || gaps?.unread(`${sub}/${f}`)) {
+          await opts.history?.missed();
+          continue;
+        }
+        if (current.has(f) && (await fsp.lstat(path.join(t.workTree, ...f.split('/'))).then((st) => st.isSymbolicLink(), () => false))) {
+          await opts.history?.missed();
+          continue;
+        }
         if (!inTree && (!allNew || gaps?.left(`${sub}/${f}`))) {
           refuseAdd(full, opts);
           skippedOld++;
@@ -1309,7 +1404,7 @@ async function freshRepoBaselines(
         if (await opts.writtenMeanwhile?.(full, path.join(t.workTree, ...f.split('/')))) continue;
         // Absent from the parent's pre-call tree (or no tree to ask): the added-file guard decides. The parent tree
         // never holds files the parent's own .gitignore excluded, nor those beyond its caps; they are not new.
-        const r = await writeShellBaseline(projectDir, storageDir, full, buf, path.join(t.workTree, ...f.split('/')), since?.at, opts);
+        const r = await writeShellBaseline(projectDir, storageDir, full, buf, path.join(t.workTree, ...f.split('/')), since?.at, opts, inTree?.mode);
         if (r === 'created') created++;
         else if (r === 'exists') status.passed?.push(full);
         else skippedOld++;
@@ -1340,7 +1435,7 @@ export async function diffSinceSnapshot(
 ): Promise<{ created: number; complete: boolean; passed?: string[] }> {
   const started = Date.now();
   const overall = Math.min(started + (options.fillBudgetMs ?? FILL_BUDGET_MS), options.deadline ?? Infinity);
-  const opts: ShadowOptions = { ...options, deadline: overall, clearLockOnFailure: true, addSkips: options.addSkips ?? new Set<string>() };
+  const opts: ShadowOptions = { ...options, deadline: overall, clearLockOnFailure: true, addSkips: options.addSkips ?? new Set<string>(), contentAt: window.startedAt };
   const log = opts.log ?? (() => {});
   const unsure = new Set<string>();
   opts.writtenMeanwhile = snapshotWrites(storageDir, window, opts, unsure);
