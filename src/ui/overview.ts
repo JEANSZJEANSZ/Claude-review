@@ -18,6 +18,11 @@ const COMMANDS = new Map<string, string>([
   ['rejectBinaries', 'claudeReview.rejectBinaries'],
 ]);
 
+const HISTORY_COMMANDS = new Map<string, string>([
+  ['restore', 'claudeReview.restoreCheckpoint'],
+  ['showCheckpoint', 'claudeReview.showCheckpoint'],
+]);
+
 const HUNK_COMMANDS = new Map<string, string>([
   ['keepHunk', 'claudeReview.acceptHunk'],
   ['undoHunk', 'claudeReview.rejectHunk'],
@@ -25,7 +30,7 @@ const HUNK_COMMANDS = new Map<string, string>([
 
 /**
  * The `Claude Review` editor tab: every pending change as a diff with Undo / Keep buttons, file actions and a
- * floating Undo All / Keep All bar. A view over the stores, no state of its own.
+ * floating Undo All / Keep All bar, and the history of each folder. A view over the stores, no state of its own.
  */
 export class OverviewPanel implements vscode.Disposable {
   private panel: vscode.WebviewPanel | undefined;
@@ -37,6 +42,8 @@ export class OverviewPanel implements vscode.Disposable {
   private fullHtml: string | undefined;
   private nonce = '';
   private hadFiles = false;
+  /** Folders whose History section the user has open: the tab stays open then. */
+  private readonly openHistory = new Set<string>();
   private generation = 0;
   private highlighterLoaded = false;
   private highlighterInstance: PageHighlighter | undefined;
@@ -100,6 +107,7 @@ export class OverviewPanel implements vscode.Disposable {
       this.lastProbe = undefined;
       this.lastStop = undefined;
       this.hadFiles = false;
+      this.openHistory.clear();
       panel.webview.onDidReceiveMessage((m) => this.handle(m));
       panel.onDidDispose(() => {
         this.clearTimer();
@@ -111,7 +119,7 @@ export class OverviewPanel implements vscode.Disposable {
 
   /** Handle a webview message (also the test entry point). */
   handle(msg: unknown): void {
-    const m = msg as { type?: unknown; folderKey?: unknown; relPath?: unknown; hunkId?: unknown } | undefined;
+    const m = msg as { type?: unknown; folderKey?: unknown; relPath?: unknown; hunkId?: unknown; turnId?: unknown; open?: unknown } | undefined;
     if (!m || typeof m.type !== 'string') return;
     if (m.type === 'probe') {
       const p = m as { cls?: unknown; color?: unknown; rules?: unknown };
@@ -129,6 +137,21 @@ export class OverviewPanel implements vscode.Disposable {
     if (m.type === 'ready') {
       // The page (re)loaded from its first HTML, e.g. after "Reload Webviews": bring it up to date.
       if (this.panel && this.lastParts && this.lastHtml !== this.loadedHtml) void this.panel.webview.postMessage({ type: 'render', ...this.lastParts });
+      return;
+    }
+    if (m.type === 'history') {
+      if (typeof m.folderKey !== 'string' || typeof m.open !== 'boolean') return;
+      if (!m.open) this.openHistory.delete(m.folderKey);
+      else {
+        this.openHistory.add(m.folderKey);
+        this.clearTimer();
+      }
+      return;
+    }
+    const historyCommand = HISTORY_COMMANDS.get(m.type);
+    if (historyCommand) {
+      if (typeof m.folderKey !== 'string' || typeof m.turnId !== 'string') return;
+      void vscode.commands.executeCommand(historyCommand, { folderKey: m.folderKey, turnId: m.turnId });
       return;
     }
     const hunkCommand = HUNK_COMMANDS.get(m.type);
@@ -181,7 +204,15 @@ export class OverviewPanel implements vscode.Disposable {
         return { folderKey, folderName: p.folder.name, file: p.file, baseText };
       }),
       this.set.showBinaryFiles,
+      this.set.folders().map((f) => ({
+        folderKey: f.uri.toString(),
+        folderName: f.name,
+        running: this.set.storeFor(f)?.running ?? false,
+        entries: this.history.entries(f),
+      })),
     );
+    // A section that is gone cannot be closed by the user any more.
+    for (const key of this.openHistory) if (!model.history.some((h) => h.folderKey === key)) this.openHistory.delete(key);
     const missing = this.attachHighlights(model, sources);
     this.publish(model, panel);
     // Tokenizing is synchronous on the shared extension host: not while Claude is still editing. Stop refreshes.
@@ -201,6 +232,8 @@ export class OverviewPanel implements vscode.Disposable {
     } else this.generation++;
     if (model.fileCount > 0 || model.hiddenBinaryCount > 0) {
       this.hadFiles = true;
+      this.clearTimer();
+    } else if (this.openHistory.size > 0) {
       this.clearTimer();
     } else if (this.hadFiles && !this.closeTimer) {
       this.closeTimer = setTimeout(() => {

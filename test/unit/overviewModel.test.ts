@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { PendingFile } from '../../src/shared/types';
+import type { PendingFile, TurnRecord } from '../../src/shared/types';
 import { buildOverviewModel, renderOverviewHtml, renderOverviewParts } from '../../src/ui/overviewModel';
 
 const hunk = (id: string, base: string[], cur: string[]) => ({ id, baseStart: 0, baseLines: base, curStart: 0, curLines: cur });
@@ -160,5 +160,76 @@ describe('overview model', () => {
     const scripts = html.match(/<script[^>]*>/g) ?? [];
     expect(scripts.length).toBeGreaterThan(0);
     for (const s of scripts) expect(s).toContain('nonce="abc123"');
+  });
+});
+
+describe('overview history', () => {
+  const NOW = new Date(2026, 11, 22, 18, 0).getTime();
+  const past = (turnId: string, over: Partial<TurnRecord> = {}) => ({
+    record: { version: 1 as const, turnId, kind: 'turn' as const, startedAt: NOW - 1000, endedAt: NOW, prompt: 'Add login', ...over },
+    files: [{ relPath: 'a.ts', status: 'modified' as const }],
+    unreadable: 0,
+  });
+  const folder = (entries: ReturnType<typeof past>[], running = false, folderKey = 'file:///ws', folderName = 'ws') => ({ folderKey, folderName, running, entries });
+  const html = (history: ReturnType<typeof folder>[], running = false, files = [entry(file('a.ts'))]) =>
+    renderOverviewHtml(buildOverviewModel(running, files, true, history, NOW), 'n', 'c');
+
+  it('shows the last prompt above the files and a closed History section below them', () => {
+    const out = html([folder([past('t1')])]);
+    expect(out).toContain('Prompt: Add login · 1 file');
+    expect(out.indexOf('Prompt: Add login')).toBeLessThan(out.indexOf('<section class="file"'));
+    expect(out).toContain('<details class="history" data-folder="file:///ws">');
+    expect(out.indexOf('<details class="history"')).toBeGreaterThan(out.indexOf('<section class="file"'));
+    expect(out).toMatch(/data-action="showCheckpoint" data-folder="file:\/\/\/ws" data-turn="t1"[^>]*>Show changes</);
+    expect(out).toMatch(/data-action="restore" data-folder="file:\/\/\/ws" data-turn="t1"[^>]*>Restore</);
+  });
+
+  it('shows the history when nothing is pending', () => {
+    const out = html([folder([past('t1')])], false, []);
+    expect(out).toContain('All changes reviewed.');
+    expect(out).toContain('<details class="history"');
+    expect(out).not.toContain('class="promptline"');
+  });
+
+  it('has no History section for a folder without history', () => {
+    expect(html([folder([])])).not.toContain('<details class="history"');
+  });
+
+  it('a restore entry offers Undo restore', () => {
+    const out = html([folder([past('t2', { kind: 'restore' })])]);
+    expect(out).toContain('Restored to before &quot;Add login&quot;');
+    expect(out).toMatch(/data-action="restore"[^>]*>Undo restore</);
+  });
+
+  it('disables Restore while Claude runs and gives the running turn no Restore button', () => {
+    const out = html([folder([past('t2', { endedAt: undefined }), past('t1')], true)], true);
+    const restores = out.match(/<button[^>]*data-action="restore"[^>]*>/g) ?? [];
+    expect(restores).toHaveLength(1);
+    expect(restores[0]).toContain('data-turn="t1"');
+    expect(restores[0]).toContain('disabled');
+    expect(out).toContain('still running');
+  });
+
+  it('escapes prompt text, summaries and folder names, in attributes too', () => {
+    const bad = '"><img src=x onerror=alert(1)>\'';
+    const e = { ...past('t"1', { prompt: bad }), summary: bad };
+    const out = html([folder([e], false, 'file:///"w', bad), folder([past('t3')], false, 'file:///b', 'b')]);
+    expect(out).not.toContain('<img');
+    expect(out).not.toContain('t"1');
+    expect(out).not.toContain('file:///"w');
+    expect(out).toContain('&quot;&gt;&lt;img src=x onerror=alert(1)&gt;&#39;');
+  });
+
+  it('page script is valid JavaScript', () => {
+    const script = /<script[^>]*>([\s\S]*)<\/script>/.exec(html([folder([past('t1')])]))![1];
+    expect(() => new Function(script)).not.toThrow();
+  });
+
+  it('page script keeps the History section open across redraws and tells the extension', () => {
+    const out = html([folder([past('t1')])]);
+    expect(out).toContain("d.open = state.openHistory.includes(d.dataset.folder)");
+    expect(out).toContain("vscode.postMessage({ type: 'history', folderKey: f, open: d.open })");
+    // A History button must not move the page to the first change on the next update.
+    expect(out).toContain("!el.closest('.history')");
   });
 });

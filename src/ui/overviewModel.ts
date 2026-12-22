@@ -1,6 +1,8 @@
 import { plural } from '../shared/plural';
 import type { FileKind, PendingFile } from '../shared/types';
+import type { HistoryEntry } from '../store/history';
 import { buildDiffRows, deletedFileRows, type DiffRow } from './diffRows';
+import { historyItem, promptLine, type HistoryItem } from './historyModel';
 
 export interface OverviewRow {
   folderKey: string;
@@ -26,6 +28,18 @@ export interface OverviewModel {
   /** Binary files the `showBinaryFiles` setting keeps out of the page. */
   hiddenBinaryCount: number;
   groups: { folderKey: string; folderName: string; rows: OverviewRow[]; binaries: OverviewRow[] }[];
+  /** Folders that have history. */
+  history: { folderKey: string; folderName: string; prompt?: string; items: HistoryItem[] }[];
+}
+
+/** What a folder's history is built from. */
+export interface FolderHistory {
+  folderKey: string;
+  folderName: string;
+  /** Claude is working in this folder. */
+  running: boolean;
+  /** Newest first. */
+  entries: readonly HistoryEntry[];
 }
 
 /** Shortcut texts shown on the controls ('' hides the hint). */
@@ -42,6 +56,8 @@ export function buildOverviewModel(
   running: boolean,
   files: { folderKey: string; folderName: string; file: PendingFile; baseText?: string }[],
   showBinary = true,
+  folders: readonly FolderHistory[] = [],
+  now = Date.now(),
 ): OverviewModel {
   const byFolder = new Map<string, OverviewModel['groups'][number]>();
   let changeCount = 0;
@@ -81,7 +97,15 @@ export function buildOverviewModel(
     g.rows.sort(byPath);
     g.binaries.sort(byPath);
   }
-  return { running, fileCount, changeCount, binaryCount, hiddenBinaryCount, groups };
+  const history = folders
+    .filter((f) => f.entries.length > 0)
+    .map((f) => ({
+      folderKey: f.folderKey,
+      folderName: f.folderName,
+      prompt: promptLine(f.entries, f.running),
+      items: f.entries.map((e) => historyItem(e, f.running, now)),
+    }));
+  return { running, fileCount, changeCount, binaryCount, hiddenBinaryCount, groups, history };
 }
 
 const esc = (s: string): string =>
@@ -137,6 +161,15 @@ body.vscode-light .pill.keep:hover:not([disabled]) { background: #388e3c; }
 .binaries > summary { cursor: pointer; display: flex; align-items: center; gap: 8px; padding: 4px 0; font-weight: 600; opacity: .8; }
 .binaries > summary .sp { flex: 1; }
 .binaries .file { margin: 8px 0; }
+.promptline { margin: 12px 16px 0; color: var(--vscode-descriptionForeground); overflow-wrap: anywhere; }
+.history { margin: 16px 16px 0; }
+.history > summary { cursor: pointer; padding: 4px 0; font-weight: 600; opacity: .8; }
+.history ul { list-style: none; margin: 4px 0 0; padding: 0; border: 1px solid var(--vscode-panel-border); border-radius: 6px; }
+.history li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 10px; }
+.history li + li { border-top: 1px solid var(--vscode-panel-border); }
+.history .when, .history .meta { color: var(--vscode-descriptionForeground); font-variant-numeric: tabular-nums; }
+.history .what { flex: 1 1 16em; min-width: 0; overflow-wrap: anywhere; }
+.history .what .meta { display: block; }
 .note { padding: 10px 14px; color: var(--vscode-descriptionForeground); }
 .empty { padding: 48px 16px; text-align: center; opacity: .8; font-size: 1.1em; }
 .bar { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); z-index: 5; display: flex; align-items: center; gap: 6px; padding: 5px 8px; border-radius: 9px; background: var(--vscode-editorWidget-background, #1f2933); border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border)); box-shadow: 0 4px 16px rgba(0,0,0,.35); }
@@ -150,17 +183,35 @@ const SCRIPT = `
 const vscode = acquireVsCodeApi();
 const state = vscode.getState() || { current: 0 };
 state.openBinaries = state.openBinaries || [];
-/** Binary groups the user opened (by folder), kept across re-renders. */
+state.openHistory = state.openHistory || [];
+/** Binary groups and History sections the user opened (by folder), kept across re-renders. */
 function restoreOpen() {
   document.querySelectorAll('details.binaries').forEach((d) => { d.open = state.openBinaries.includes(d.dataset.folder); });
+  document.querySelectorAll('details.history').forEach((d) => { d.open = state.openHistory.includes(d.dataset.folder); });
 }
 document.addEventListener('toggle', (e) => {
   const d = e.target;
-  if (!d.matches || !d.matches('details.binaries')) return;
+  if (!d.matches || !d.matches('details.binaries, details.history')) return;
   const f = d.dataset.folder;
-  state.openBinaries = state.openBinaries.filter((x) => x !== f).concat(d.open ? [f] : []);
+  const list = d.classList.contains('history') ? 'openHistory' : 'openBinaries';
+  state[list] = state[list].filter((x) => x !== f).concat(d.open ? [f] : []);
   vscode.setState(state);
+  // The tab does not close by itself while a History section is open.
+  if (list === 'openHistory') vscode.postMessage({ type: 'history', folderKey: f, open: d.open });
 }, true);
+/** The focused control of a History section, so that a redraw does not take keyboard focus away. */
+function historyFocus() {
+  const el = document.activeElement;
+  const d = el && el.closest && el.closest('details.history');
+  return d ? { folder: d.dataset.folder, action: el.dataset.action, turn: el.dataset.turn } : null;
+}
+function focusHistory(f) {
+  if (!f) return;
+  const d = [...document.querySelectorAll('details.history')].find((x) => x.dataset.folder === f.folder);
+  if (!d) return;
+  const el = f.action ? [...d.querySelectorAll('button')].find((b) => b.dataset.action === f.action && b.dataset.turn === f.turn) : d.querySelector('summary');
+  if (el) el.focus({ preventScroll: true });
+}
 const hunks = () => [...document.querySelectorAll('.hunk')];
 /** A change's identity across updates: file and content (hunk ids also carry line numbers, which shift). */
 function keyOf(h) {
@@ -240,8 +291,8 @@ function currentIndex() {
 }
 function send(el) {
   const d = el.dataset;
-  if (d.action !== 'open' && !el.closest('.binaries')) after = keysAfter(el);
-  vscode.postMessage({ type: d.action, folderKey: d.folder, relPath: d.path, hunkId: d.hunk });
+  if (d.action !== 'open' && !el.closest('.binaries') && !el.closest('.history')) after = keysAfter(el);
+  vscode.postMessage({ type: d.action, folderKey: d.folder, relPath: d.path, hunkId: d.hunk, turnId: d.turn });
 }
 function act(type) {
   const h = hunks()[state.current];
@@ -280,10 +331,12 @@ window.addEventListener('message', (e) => {
     if (rule.trim()) try { sheet.insertRule(rule + '}', sheet.cssRules.length); } catch (err) { /* skip a bad rule */ }
   }
   document.getElementById('top').innerHTML = m.top;
+  const focused = historyFocus();
   document.getElementById('files').innerHTML = m.files;
   document.getElementById('bar').innerHTML = m.bar;
   document.getElementById('bar').hidden = !m.bar;
   restoreOpen();
+  focusHistory(focused);
   measureTop();
   // After an action from this page, go to the next stop below it (a change, or a file with no changes) and scroll
   // there. On Claude's or other updates, keep the same change current and never scroll.
@@ -391,6 +444,32 @@ function renderBinaries(g: OverviewModel['groups'][number], disabled: boolean, k
   );
 }
 
+/** One folder's collapsed History section: every prompt and restore, newest first. */
+function renderHistory(h: OverviewModel['history'][number], disabled: boolean, showFolder: boolean): string {
+  const folder = `data-folder="${esc(h.folderKey)}"`;
+  const items = h.items.map((i) => {
+    const data = `${folder} data-turn="${esc(i.turnId)}"`;
+    const label = i.restore ? 'Undo restore' : 'Restore';
+    const about = `${i.time}, ${i.text}`;
+    const meta = [i.count, i.running ? 'still running' : '', i.note].filter(Boolean).join(' · ');
+    return (
+      `<li><span class="when">${esc(i.time)}</span>` +
+      `<span class="what"><span title="${esc(i.prompt)}">${esc(i.text)}</span>` +
+      (i.summary ? `<span class="meta">${esc(i.summary)}</span>` : '') +
+      `</span><span class="meta">${esc(meta)}</span>` +
+      `<button class="ghost" data-action="showCheckpoint" ${data} aria-label="${esc(`Show changes: ${about}`)}">Show changes</button>` +
+      (i.running
+        ? ''
+        : `<button class="pill undo" data-action="restore" ${data} aria-label="${esc(`${label}: ${about}`)}" title="${
+            i.restore ? 'Bring back the files as they were before this restore' : 'Put the files back as they were before this prompt'
+          }"${disabled ? ' disabled' : ''}>${label}</button>`) +
+      '</li>'
+    );
+  });
+  const title = showFolder ? `History — ${h.folderName}` : 'History';
+  return `<details class="history" ${folder}><summary>${esc(title)}</summary><ul>${items.join('')}</ul></details>`;
+}
+
 /** The parts of the page that change on every store update. */
 export function renderOverviewParts(
   model: OverviewModel,
@@ -410,8 +489,14 @@ export function renderOverviewParts(
       ? `<button class="ghost" data-action="rejectAll"${dis}>Undo All</button><button class="pill keep" data-action="acceptAll"${dis}>Keep All</button>`
       : '';
   const top = `<h1>${esc(title)}</h1>${actions}`;
-  const showFolders = model.groups.length > 1;
-  const files =
+  // History may belong to a folder without pending files: then the folder names tell the sections apart.
+  const showFolders = new Set([...model.groups, ...model.history].map((g) => g.folderKey)).size > 1;
+  const prompts = new Map(model.history.map((h) => [h.folderKey, h.prompt]));
+  const promptOf = (folderKey: string) => {
+    const line = prompts.get(folderKey);
+    return line ? `<div class="promptline">${esc(line)}</div>` : '';
+  };
+  const pending =
     model.fileCount === 0
       ? `<div class="empty">All changes reviewed.${
           model.hiddenBinaryCount > 0
@@ -422,10 +507,12 @@ export function renderOverviewParts(
           .map(
             (g) =>
               (showFolders ? `<div class="folder">${esc(g.folderName)}</div>` : '') +
+              promptOf(g.folderKey) +
               g.rows.map((r) => renderFile(r, model.running, keys)).join('') +
               renderBinaries(g, model.running, keys),
           )
           .join('');
+  const files = pending + model.history.map((h) => renderHistory(h, model.running, showFolders)).join('');
   const k = (s: string) => (s ? ` title="${esc(s)}"` : '');
   const bar =
     model.changeCount === 0
