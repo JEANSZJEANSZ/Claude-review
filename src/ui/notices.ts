@@ -8,6 +8,7 @@ import { MUTED_KEY, nextTurn, noticesToShow, turnNotices, warningText } from './
 import type { TurnTrack } from './noticesModel';
 import type { ReviewStatusBar } from './statusBar';
 import type { StoreSet } from './stores';
+import { folderGone } from './watchPlan';
 
 const DEBOUNCE_MS = 300;
 
@@ -88,7 +89,13 @@ export class NoticeWatcher implements vscode.Disposable {
     try {
       const dir = storageDirFor(folder.uri.fsPath, process.env);
       fs.mkdirSync(dir, { recursive: true });
-      f.watcher = fs.watch(dir, (_event, name) => {
+      f.watcher = fs.watch(dir, (event, name) => {
+        if (folderGone(event, name, dir)) {
+          // Deleted by another window (Clean Up): watch the folder that takes its place.
+          this.reset(folder);
+          this.sync();
+          return;
+        }
         if (name && name !== 'notices.json') return;
         if (f.timer) clearTimeout(f.timer);
         f.timer = setTimeout(() => {
