@@ -10,6 +10,14 @@ const SEEN_EVERY_MS = 60_000;
 const DAY_MS = 86_400_000;
 
 /**
+ * `historyAt`: the start that history files a turn under, set only when the clock went back and `startedAt` would sort
+ * before a turn that began earlier. The review keeps using `startedAt`: its copies are stamped with the clock as it is.
+ */
+export type HistoryTurnEntry = TurnEntry & { historyAt?: number };
+
+export const historyStart = (t: HistoryTurnEntry): number => t.historyAt ?? t.startedAt;
+
+/**
  * `running`: any open turn, or a running folder that another session locked. A folder that is no longer running drops
  * what belongs to a running one: that lock, the windows and snapshots, and the folder-wide `unfinishedSince`.
  */
@@ -61,7 +69,10 @@ export function openTurn(st: ReviewState, sessionId: string, now: number, prompt
   const own = pendingSince(st, sessionId);
   const marks = [pendingSince(st), own].filter((t): t is number => t !== undefined);
   const others = Object.entries(st.turns ?? {}).filter(([, t]) => t.open || now - t.seenAt < (t.unfinishedSince === undefined ? DAY_MS : 90 * DAY_MS));
-  const entry: TurnEntry = { startedAt: now, seenAt: now, open: true, ...(own !== undefined ? { unfinishedSince: own } : {}), ...(prompt ? { prompt } : {}) };
+  // A start more than a day ahead is from a clock that was plainly wrong: following it would keep every later turn there.
+  const newest = Math.max(0, st.turnStartedAt ?? 0, ...Object.values(st.turns ?? {}).map(historyStart));
+  const later = newest >= now && newest - now <= DAY_MS ? { historyAt: newest + 1 } : {};
+  const entry: HistoryTurnEntry = { startedAt: now, seenAt: now, open: true, ...later, ...(own !== undefined ? { unfinishedSince: own } : {}), ...(prompt ? { prompt } : {}) };
   return settle({
     ...st,
     turnStartedAt: now,

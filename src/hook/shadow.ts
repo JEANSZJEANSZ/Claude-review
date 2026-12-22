@@ -579,13 +579,28 @@ async function writeShellBaseline(
     if (!b.ok) {
       opts.log?.(`skipped add (file older than call): ${relPath}${b.unknown ? ' [birth time unknown]' : ''}`);
       opts.addSkips?.add(relPath);
+      await blockHistory(relPath, abs, since, opts);
       return 'skipped';
     }
   }
   const mode = treeMode === undefined ? undefined : permissions(treeMode);
-  const result = await writeBaselineRecord(projectDir, storageDir, relPath, buf, opts.sessionId, { contentAt: opts.contentAt, mode });
+  let result: 'created' | 'exists';
+  try {
+    result = await writeBaselineRecord(projectDir, storageDir, relPath, buf, opts.sessionId, { contentAt: opts.contentAt, mode });
+  } catch (e) {
+    await opts.history?.save(relPath, buf, { contentAt: opts.contentAt, mode }); // the history does not depend on the review
+    throw e;
+  }
   await opts.history?.save(relPath, buf, { contentAt: opts.contentAt, mode, ...(result === 'created' ? { pending: baselinePath(storageDir, relPath) } : {}) });
   return result;
+}
+
+/**
+ * A file that gets no copy and that the call did touch: what it holds from now on is not how it was, so no later copy of
+ * it in this turn may say so. An untouched one still is, and a later copy of it is right.
+ */
+async function blockHistory(relPath: string, abs: string, since: number | undefined, opts: ShadowOptions): Promise<void> {
+  if (opts.history && (await touchedSince(abs, since))) await opts.history.block(relPath);
 }
 
 /** The permission bits a git tree entry stands for; none on Windows. */
@@ -1135,12 +1150,14 @@ async function fillTarget(
     done++;
     if (gaps?.unread(e.rel)) {
       log(`no baseline (git could not read it before the call): ${prefix + e.rel}`);
+      await blockHistory(prefix + e.rel, path.join(t.workTree, ...e.rel.split('/')), since, opts);
       unread++;
       continue;
     }
     if (await opts.writtenMeanwhile?.(prefix + e.rel, path.join(t.workTree, ...e.rel.split('/')))) continue;
     if (e.status === 'A' && mayHaveExisted(e.rel)) {
       refuseAdd(prefix + e.rel, opts);
+      await blockHistory(prefix + e.rel, path.join(t.workTree, ...e.rel.split('/')), since, opts);
       continue;
     }
     try {
@@ -1187,26 +1204,37 @@ async function fillHistory(
     const todo: RawEntry[] = [];
     // An edit while the window was open saved a later state than the one before the call: say so if they differ.
     const later: { e: RawEntry; rec: BaselineRecord }[] = [];
+    const ended = await history.ended();
+    const again: RawEntry[] = []; // copied already, and changed after the turn ended
     for (const e of entries) {
       if (Date.now() > deadline) return await history.missed();
-      if (!(await history.has(prefix + e.rel))) todo.push(e);
-      else if (opts.contentAt !== undefined) {
+      if (!(await history.has(prefix + e.rel))) {
+        todo.push(e);
+        continue;
+      }
+      if (ended) again.push(e);
+      if (opts.contentAt !== undefined) {
         const rec = await history.savedAfter(prefix + e.rel, opts.contentAt);
         if (rec) later.push({ e, rec });
       }
     }
-    if (todo.length === 0 && later.length === 0) return;
+    if (todo.length === 0 && later.length === 0 && again.length === 0) return;
     const gaps = todo.length > 0 ? await readGaps(storageDir, gapsKey(t.gitDir, tree)) : undefined;
     const mayHaveExisted = await leftOut(t, raw, gaps, todo.some((e) => e.status === 'A'), opts);
-    const blobs = await readBlobs(t, [...new Set([...todo, ...later.map((l) => l.e)].filter((e) => e.status !== 'A').map((e) => e.oldSha))], deadline, opts);
+    const blobs = await readBlobs(t, [...new Set([...todo, ...again, ...later.map((l) => l.e)].filter((e) => e.status !== 'A').map((e) => e.oldSha))], deadline, opts);
     for (const { e, rec } of later) {
       const before = blobs.get(e.oldSha);
       if (e.status === 'A' ? rec.existed : !before || !rec.existed || !before.equals(Buffer.from(rec.content, rec.encoding))) await history.missed();
+    }
+    for (const e of again) {
+      const before = e.status === 'A' ? undefined : blobs.get(e.oldSha);
+      if (e.status === 'A' || before) await history.save(prefix + e.rel, before, { contentAt: opts.contentAt });
     }
     for (const e of todo) {
       if (Date.now() > deadline) return await history.missed();
       const abs = path.join(t.workTree, ...e.rel.split('/'));
       if (gaps?.unread(e.rel)) {
+        await history.block(prefix + e.rel); // these were all touched by the call
         await history.missed();
         continue;
       }
@@ -1214,6 +1242,7 @@ async function fillHistory(
       let buf: Buffer | undefined;
       if (e.status === 'A') {
         if (mayHaveExisted(e.rel) || !(await bornInWindow(abs, since, opts.birthtimeReliable)).ok) {
+          await history.block(prefix + e.rel);
           await history.missed();
           continue;
         }
@@ -1385,6 +1414,7 @@ async function freshRepoBaselines(
         }
         if (!inTree && (!allNew || gaps?.left(`${sub}/${f}`))) {
           refuseAdd(full, opts);
+          await blockHistory(full, path.join(t.workTree, ...f.split('/')), since?.at, opts);
           skippedOld++;
           continue;
         }

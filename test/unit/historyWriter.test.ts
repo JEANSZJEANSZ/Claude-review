@@ -4,13 +4,16 @@ import os from 'node:os';
 import path, { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 import { runHook } from '../../src/hook/hook';
-import { endTurnHistory, trimHistory } from '../../src/hook/historyWriter';
-import { readState } from '../../src/hook/state';
-import { turnDir, turnIdOf } from '../../src/shared/history';
+import { endTurnHistory, historyLimits, historySink, markIncomplete, trimHistory, turnOf } from '../../src/hook/historyWriter';
+import { readState, updateState } from '../../src/hook/state';
+import { recordUserSave } from '../../src/hook/userSaves';
+import { copyPath, turnDir, turnIdOf } from '../../src/shared/history';
 import { baselinePath, storageDirFor } from '../../src/shared/paths';
 import { sha256 } from '../../src/shared/record';
 import type { BaselineRecord, TurnRecord } from '../../src/shared/types';
 import { listTurns, readCopy } from '../../src/store/history';
+import { nodeFileIO } from '../../src/store/io';
+import { ReviewStore } from '../../src/store/store';
 
 // Shell calls take real git snapshots.
 let proj: string;
@@ -97,14 +100,19 @@ describe('copies at first touch', () => {
   });
 
   test('Keep of one hunk does not change the history copy', async () => {
-    put('a.txt', '1');
+    const lines = Array.from({ length: 20 }, (_, i) => `l${i}`);
+    put('a.txt', lines.join('\n'));
     await prompt('A');
-    await edit('A', 'a.txt', '2');
-    const file = baselinePath(sdOf(proj), 'a.txt');
-    // The review rewrites a pending copy through a temporary file and a rename (ReviewStore).
-    writeFileSync(`${file}.tmp`, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), content: 'kept hunk' }));
-    await fsp.rename(`${file}.tmp`, file);
-    expect(await content(await idOf('A'), 'a.txt')).toBe('1');
+    await edit('A', 'a.txt', ['first', ...lines.slice(1, -1), 'last'].join('\n'));
+    const id = await idOf('A');
+    await stop('A');
+    const store = new ReviewStore({ projectDir: proj, storageDir: sdOf(proj), io: nodeFileIO });
+    await store.refresh();
+    const file = store.files.find((f) => f.relPath === 'a.txt')!;
+    expect(file.hunks).toHaveLength(2);
+    await store.acceptHunk('a.txt', file.hunks[0].id);
+    expect(JSON.parse(readFileSync(baselinePath(sdOf(proj), 'a.txt'), 'utf8')).content).toContain('first');
+    expect(await content(id, 'a.txt')).toBe(lines.join('\n'));
   });
 
   test('a shell change to a file that is already pending gets a copy for this turn, with the content before the call', async () => {
@@ -236,7 +244,7 @@ describe('copies at first touch', () => {
   }, 60_000);
 
   test('history off saves nothing', async () => {
-    config({ historyMaxTurns: 0 });
+    config({ historyMaxTurns: 0, historyMaxMB: 200 });
     put('a.txt', '1');
     await prompt('A');
     await edit('A', 'a.txt', '2');
@@ -363,7 +371,7 @@ describe('trimming', () => {
   };
 
   test('trimming deletes the oldest first and keeps the newest finished turn', async () => {
-    config({ historyMaxTurns: 2 });
+    config({ historyMaxTurns: 2, historyMaxMB: 200 });
     put('a.txt', '0');
     const first = await turn('A', '1');
     const second = await turn('A', '2');
@@ -382,7 +390,7 @@ describe('trimming', () => {
     await edit('A', 'a.txt', '1');
     const running = await idOf('A');
     const b = await turn('B', '2');
-    config({ historyMaxTurns: 1 });
+    config({ historyMaxTurns: 1, historyMaxMB: 200 });
     await prompt('B');
     expect(await ids()).toEqual([running, b]);
   });
@@ -390,8 +398,281 @@ describe('trimming', () => {
   test('maxTurns 0 deletes the history folder', async () => {
     put('a.txt', '0');
     await turn('A', '1');
-    config({ historyMaxTurns: 0 });
+    config({ historyMaxTurns: 0, historyMaxMB: 200 });
     await prompt('A');
     expect(existsSync(join(sdOf(proj), 'history'))).toBe(false);
+  });
+});
+
+describe('the user edits during or after a turn', () => {
+  const after = async (rel = 'a.txt') => record(await idOf('A')).files![rel].after;
+  const userSaves = async (rel: string, text: string) => {
+    await tick();
+    put(rel, text);
+    recordUserSave(sdOf(proj), rel, Date.now());
+  };
+  const start = async () => {
+    put('a.txt', '1');
+    put('b.txt', '1');
+    await prompt('A');
+    await edit('A', 'a.txt', '2');
+  };
+
+  test('a second end keeps the hashes of files the turn did not touch again', async () => {
+    await start();
+    await stop('A');
+    put('a.txt', 'mine');
+    await edit('A', 'b.txt', '2');
+    await stop('A');
+    expect(await after()).toBe(sha256('2'));
+    expect(await after('b.txt')).toBe(sha256('2'));
+  });
+
+  test('a file the turn touches again after its end gets a new hash', async () => {
+    await start();
+    await stop('A');
+    await edit('A', 'a.txt', '3');
+    await stop('A');
+    expect(await after()).toBe(sha256('3'));
+  });
+
+  test('a touch after the user changed the file leaves its hash unknown', async () => {
+    await start();
+    await stop('A');
+    put('a.txt', 'mine');
+    await edit('A', 'a.txt', 'mine and more');
+    await stop('A');
+    expect(await after()).toBeUndefined();
+  });
+
+  test('a shell change after the end gets a new hash, unless the user changed the file first', async () => {
+    await start();
+    await edit('A', 'b.txt', '2');
+    await stop('A');
+    put('b.txt', 'mine');
+    await updateState(sdOf(proj), (st) => {
+      st.running = true;
+      st.turns!.A.open = true;
+    });
+    await shell('A', 'k1', () => {
+      put('a.txt', '3');
+      put('b.txt', '3');
+    });
+    await stop('A');
+    expect(await after()).toBe(sha256('3'));
+    expect(await after('b.txt')).toBeUndefined();
+  }, 60_000);
+
+  test('an editor save during the turn leaves the hash unknown', async () => {
+    await start();
+    await userSaves('a.txt', 'mine');
+    await stop('A');
+    expect(await after()).toBeUndefined();
+  });
+
+  test('an editor save before the first touch is in the copy, so the hash counts', async () => {
+    put('a.txt', '1');
+    await prompt('A');
+    await userSaves('a.txt', 'mine');
+    await tick();
+    await edit('A', 'a.txt', '2');
+    await stop('A');
+    expect(await after()).toBe(sha256('2'));
+  });
+
+  test("another chat's prompt during the turn does not drop the record of saves", async () => {
+    await start();
+    await userSaves('a.txt', 'mine');
+    await prompt('B');
+    await stop('A');
+    expect(await after()).toBeUndefined();
+  });
+});
+
+describe('limits from config.json', () => {
+  test('a number outside the range is clamped, not replaced by the default', async () => {
+    config({ historyMaxTurns: 500, historyMaxMB: 1 });
+    expect(await historyLimits(sdOf(proj))).toEqual({ maxTurns: 200, maxBytes: 10 * 1024 * 1024, known: true });
+    config({ historyMaxTurns: 'many', historyMaxMB: 9999 });
+    expect(await historyLimits(sdOf(proj))).toEqual({ maxTurns: 20, maxBytes: 5000 * 1024 * 1024, known: true });
+    config({ historyMaxTurns: -1, historyMaxMB: -1 }); // not 0, which would delete everything
+    expect(await historyLimits(sdOf(proj))).toEqual({ maxTurns: 20, maxBytes: 200 * 1024 * 1024, known: true });
+  });
+
+  test('without readable limits history is saved with the defaults and nothing is trimmed', async () => {
+    config({ historyMaxTurns: 1, historyMaxMB: 200 });
+    put('a.txt', '0');
+    for (const t of ['1', '2']) {
+      await prompt('A');
+      await edit('A', 'a.txt', t);
+      await stop('A');
+    }
+    for (const cfg of ['{"historyMax', '{"trackBash":true}']) {
+      writeFileSync(join(sdOf(proj), 'config.json'), cfg);
+      expect((await historyLimits(sdOf(proj))).known).toBe(false);
+      const before = (await ids()).length;
+      await prompt('A');
+      await edit('A', 'a.txt', cfg);
+      await stop('A');
+      expect((await ids()).length).toBe(before + 1);
+    }
+  });
+});
+
+describe('copies that must not stand in for the original', () => {
+  test('a refused added file that is edited later in the same turn stays blocked', async () => {
+    put('old.txt', 'mine', proj2);
+    await new Promise((r) => setTimeout(r, 2500));
+    await prompt('A');
+    await shell('A', 'k1', () => renameSync(join(proj2, 'old.txt'), join(proj, 'old.txt')));
+    await edit('A', 'old.txt', 'later');
+    const id = await idOf('A');
+    expect(await readCopy(sdOf(proj), id, 'old.txt')).toBeUndefined();
+    expect(readFileSync(copyPath(sdOf(proj), id, 'old.txt'), 'utf8')).toBe('');
+  }, 60_000);
+
+  test('the history copy of a shell change is saved also when the pending copy fails', async () => {
+    put('a.txt', '1');
+    await prompt('A');
+    writeFileSync(join(sdOf(proj), 'baselines'), 'in the way');
+    await shell('A', 'k1', () => put('a.txt', '2'));
+    expect(await content(await idOf('A'), 'a.txt')).toBe('1');
+  }, 60_000);
+
+  test('a late copy into a deleted storage folder brings the records back with it', async () => {
+    put('a.txt', '1');
+    const turn = { turnId: turnIdOf(Date.now(), 'A'), sessionId: 'A', startedAt: Date.now(), since: Date.now(), prompt: 'p' };
+    const dir = sdOf(proj);
+    const sink = historySink(dir, proj, turn);
+    await sink.save('a.txt', Buffer.from('1'), {});
+    rmSync(dir, { recursive: true });
+    await sink.save('a.txt', Buffer.from('1'), {});
+    expect(existsSync(join(dir, 'project.json'))).toBe(true);
+    expect(record(turn.turnId).prompt).toBe('p');
+  });
+});
+
+describe('the record of a turn', () => {
+  test('a missed change is noted before the folder is unlocked', async () => {
+    put('a.txt', '1');
+    await prompt('A');
+    await edit('A', 'a.txt', '2');
+    const id = await idOf('A');
+    await run('PreToolUse', 'A', { tool_name: 'Bash', tool_use_id: 'k1', tool_input: { command: 'x' } });
+    rmSync(join(sdOf(proj), 'shadow.git'), { recursive: true, force: true }); // the diff at Stop fails
+    writeFileSync(join(sdOf(proj), 'shadow.git'), 'in the way');
+    let atUnlock: boolean | undefined;
+    const watch = setInterval(() => {
+      try {
+        if (atUnlock === undefined && !JSON.parse(readFileSync(join(sdOf(proj), 'state.json'), 'utf8')).running) atUnlock = record(id).incomplete === true;
+      } catch {
+        // being replaced
+      }
+    }, 0);
+    await stop('A');
+    clearInterval(watch);
+    expect(record(id).incomplete).toBe(true);
+    if (atUnlock !== undefined) expect(atUnlock).toBe(true);
+  }, 60_000);
+
+  test('a late mark does not overwrite the end of the turn', async () => {
+    put('a.txt', '1');
+    await prompt('A');
+    await edit('A', 'a.txt', '2');
+    const id = await idOf('A');
+    const turn = turnOf('A', (await readState(sdOf(proj))).turns!.A)!;
+    await Promise.all([
+      endTurnHistory(sdOf(proj), proj, id, { how: 'interrupted', files: true, deadline: Date.now() + 5000 }),
+      ...Array.from({ length: 5 }, () => markIncomplete(sdOf(proj), proj, turn)),
+    ]);
+    expect(record(id)).toMatchObject({ incomplete: true, how: 'interrupted' });
+  });
+
+  test('a clock that went back does not put a new turn before an older one', async () => {
+    put('a.txt', '1');
+    await prompt('A');
+    const ahead = Date.now() + 3_600_000;
+    await updateState(sdOf(proj), (st) => {
+      st.turns!.A.startedAt = ahead;
+    });
+    await prompt('A');
+    await edit('A', 'a.txt', '2');
+    const entry = (await readState(sdOf(proj))).turns!.A;
+    expect(entry.startedAt).toBeLessThan(ahead); // the review keeps the real time
+    expect(await ids()).toEqual([turnIdOf(ahead + 1, 'A')]);
+    await shell('A', 'k1', () => put('new.txt', 'n'));
+    await run('Interrupt', 'A');
+    expect((await readCopy(sdOf(proj), turnIdOf(ahead + 1, 'A'), 'new.txt'))!.existed).toBe(false);
+    expect(record(turnIdOf(ahead + 1, 'A')).endedAt).toBeGreaterThanOrEqual(ahead + 1);
+  }, 60_000);
+
+  test('a start far in the future is not followed', async () => {
+    put('a.txt', '1');
+    await prompt('A');
+    await updateState(sdOf(proj), (st) => {
+      st.turns!.A.startedAt = Date.now() + 3 * 86_400_000;
+    });
+    await prompt('A');
+    await edit('A', 'a.txt', '2');
+    expect(Number((await ids())[0].slice(0, 13))).toBeLessThanOrEqual(Date.now());
+  });
+});
+
+describe('trimming entries without copies and leftovers', () => {
+  const limits = { maxBytes: 1e9, running: new Set<string>() };
+  const turnAt = (at: number, sid = 'A') => ({ turnId: turnIdOf(at, sid), sessionId: sid, startedAt: at, since: at, prompt: 'p' });
+  const saved = async (at: number, sid = 'A') => {
+    await historySink(sdOf(proj), proj, turnAt(at, sid)).save('a.txt', Buffer.from('x'), {});
+    await endTurnHistory(sdOf(proj), proj, turnIdOf(at, sid), { how: 'finished', files: false, deadline: Date.now() + 5000 });
+    return turnIdOf(at, sid);
+  };
+  const empty = async (at: number) => {
+    await markIncomplete(sdOf(proj), proj, turnAt(at));
+    await endTurnHistory(sdOf(proj), proj, turnIdOf(at, 'A'), { how: 'finished', files: false, deadline: Date.now() + 5000 });
+    return turnIdOf(at, 'A');
+  };
+
+  test('entries without copies do not push out real ones', async () => {
+    const a = await saved(1000);
+    const b = await saved(2000);
+    const c = await empty(3000);
+    const d = await empty(4000);
+    await trimHistory(sdOf(proj), { ...limits, maxTurns: 2 });
+    expect(await ids()).toEqual([a, b, c, d]);
+  });
+
+  test('entries without copies are limited too, and the next entry keeps their warning', async () => {
+    const a = await saved(1000);
+    await empty(2000);
+    const c = await empty(3000);
+    const e = await empty(3500);
+    const d = await saved(4000);
+    await trimHistory(sdOf(proj), { ...limits, maxTurns: 2 });
+    expect(await ids()).toEqual([a, c, e, d]);
+    expect(record(c).incomplete).toBe(true);
+  });
+
+  test('trimming a turn without an end marks the turns that ran beside it', async () => {
+    const old = Date.now() - 86_400_000;
+    await historySink(sdOf(proj), proj, turnAt(old, 'B')).save('a.txt', Buffer.from('x'), {});
+    const a = await saved(old + 1000);
+    for (const p of [turnDir(sdOf(proj), turnIdOf(old, 'B')), join(turnDir(sdOf(proj), turnIdOf(old, 'B')), 'files'), join(turnDir(sdOf(proj), turnIdOf(old, 'B')), 'turn.json')]) {
+      await fsp.utimes(p, old / 1000, old / 1000);
+    }
+    await trimHistory(sdOf(proj), { ...limits, maxTurns: 1 });
+    expect(await ids()).toEqual([a]);
+    expect(record(a).incomplete).toBe(true);
+  });
+
+  test('trimming deletes a restore that was stopped while it saved, when it is old', async () => {
+    const history = join(sdOf(proj), 'history');
+    const stale = join(history, '0000000001000-restore0', 'files');
+    const fresh = join(history, `${String(Date.now()).padStart(13, '0')}-restore0`, 'files');
+    mkdirSync(stale, { recursive: true });
+    mkdirSync(fresh, { recursive: true });
+    for (const p of [stale, path.dirname(stale)]) await fsp.utimes(p, 1, 1);
+    await trimHistory(sdOf(proj), { ...limits, maxTurns: 20 });
+    expect(existsSync(path.dirname(stale))).toBe(false);
+    expect(existsSync(fresh)).toBe(true);
   });
 });
