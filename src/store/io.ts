@@ -19,6 +19,11 @@ export interface CurrentFileIO {
   write(absPath: string, data: string | Buffer): Promise<void>;
   /** Delete the file. A missing file is not an error. */
   remove(absPath: string): Promise<void>;
+  /**
+   * The op that read this file with `forWrite` is over, whether or not it wrote or failed: forget
+   * what was remembered about that read. Must not throw.
+   */
+  release?(absPath: string): void;
 }
 
 export const nodeFileIO: CurrentFileIO = {

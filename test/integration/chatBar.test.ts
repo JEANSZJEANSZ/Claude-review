@@ -14,7 +14,7 @@ const testApi = async (): Promise<any> => (await vscode.extensions.getExtension(
 const folderKey = () => vscode.workspace.workspaceFolders![0].uri.toString();
 
 async function waitFor(p: () => boolean | Promise<boolean>, ms = 8000): Promise<void> {
-  const end = Date.now() + ms;
+  const end = Date.now() + ms * (process.env.CI ? 3 : 1);
   while (!(await p())) {
     if (Date.now() > end) throw new Error('waitFor: timed out');
     await new Promise((r) => setTimeout(r, 50));

@@ -1,3 +1,6 @@
+import { createHash } from 'node:crypto';
+import { isTextBuffer } from '../core/text';
+
 /**
  * Pure bookkeeping for the editor-side freshness check in vscodeIO.
  *
@@ -12,12 +15,31 @@ export interface ReadStamp {
   /** The text `read` returned (decoded); undefined for missing or binary files. */
   text: string | undefined;
   /**
-   * The bytes `read` got from disk (null = file missing); undefined when the text came from an
-   * unsaved editor buffer. Lets a clean reload be told apart from a user edit.
+   * Mark of the bytes `read` got from disk (null = file missing); undefined when the text came
+   * from an unsaved editor buffer. Lets a clean reload be told apart from a user edit.
    */
-  disk?: Buffer | null;
+  disk?: DiskMark | null;
   /** True once this stamp was re-based after a clean reload; it is re-based at most once. */
   retried?: boolean;
+}
+
+/** Identifies file content without keeping it: a large binary would otherwise stay in memory. */
+export interface DiskMark {
+  sha256: string;
+  length: number;
+}
+
+export function diskMark(b: Buffer | null): DiskMark | null {
+  return b && { sha256: createHash('sha256').update(b).digest('hex'), length: b.length };
+}
+
+/** The stamp of a read that got `bytes` from disk (undefined = file missing) while the document was at `version`. */
+export function diskStamp(version: number | undefined, bytes: Buffer | undefined): ReadStamp {
+  return {
+    version,
+    text: bytes && isTextBuffer(bytes) ? bytes.toString('utf8') : undefined,
+    disk: diskMark(bytes ?? null),
+  };
 }
 
 export interface DocSnapshot {
@@ -76,7 +98,7 @@ export function canRestampAfterReload(
   if (!docBefore || !docAfter) return false;
   if (docBefore.isDirty || docAfter.isDirty || docBefore.version !== docAfter.version) return false;
   if (stamp.disk === null || diskNow === null) return stamp.disk === diskNow;
-  return stamp.disk.equals(diskNow);
+  return stamp.disk.length === diskNow.length && stamp.disk.sha256 === diskMark(diskNow)!.sha256;
 }
 
 export type Eol ='\n' | '\r\n';
