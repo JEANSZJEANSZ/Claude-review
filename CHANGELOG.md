@@ -9,6 +9,10 @@
 - Two Claude sessions in one folder: interrupted changes of one session are no longer kept because the other session
   ended normally. With Claude Code 2.1.335 or later, the folder also stays locked until both have ended their turn; a
   session that shows no sign of life for 30 minutes no longer counts.
+- Two Claude sessions in one folder: a prompt or the end of a turn in one session no longer loses the shell changes of a
+  command that the other session is still running, and they are recorded for the right session. When the commands of both
+  overlap, a change goes to the session whose command started first. Another open folder that both sessions changed stays
+  locked until both are done.
 - An edit that a background subagent makes after Esc, or after the turn ended, is recorded. Before, its Undo data could
   be deleted before the edit landed.
 - **Unlock Stale Review** keeps the crashed turn's changes pending at the next prompt. It also works after the PC's
@@ -23,6 +27,7 @@
   `claudeReview.storage.pruneDays` days and nothing is pending.
 - Compact Storage stops as soon as Claude needs the folder, so shell changes are much less often missed because of it.
   It also leaves a repo alone while git is still indexing it.
+- Compact Storage no longer refuses a folder because of a shell call that was interrupted more than a day ago.
 - New files made by shell commands now show as added on disks that store times in steps of 1 or 2 seconds. The first
   shell command on such a disk takes about 2 seconds longer.
 - The creation-time test is stricter, so Undo does not delete an old file by mistake: it also rejects drives whose

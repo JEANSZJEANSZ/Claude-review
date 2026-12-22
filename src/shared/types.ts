@@ -63,9 +63,15 @@ export interface ReviewState {
   nestedRepos?: string[];
   /** How complete that scan was and when it ran; absent in a 0.3.1 state. */
   nestedScan?: { truncated: boolean; at: number };
-  /** Open call windows by tool_use_id (per-call snapshots; replaces the turn snapshot above for new turns). */
+  /**
+   * Open call windows by tool_use_id (per-call snapshots; replaces the turn snapshot above for new turns). Can outlive
+   * `running` when another session's call may still run (older Claude Code).
+   */
   calls?: Record<string, CallWindow>;
-  /** Storage dirs of other folders this session edited or snapshotted; locked while running, unlocked at Stop. */
+  /**
+   * Every folder in `turns[...].linked`, for 0.6.0: other folders' storage dirs, locked while running, unlocked at Stop. An
+   * entry no turn names comes from 0.6.0 or from a call without a session id.
+   */
   linked?: string[];
   /**
    * Set at Stop on the session folder: the other folders' storage dirs that turn linked, and the turn's span (epoch ms).

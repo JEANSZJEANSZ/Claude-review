@@ -1152,7 +1152,8 @@ describe('compactStorage', () => {
     for (const extra of [
       { snapshot: 'a'.repeat(40) },
       { nestedSnapshots: { 'sub/x': 'b'.repeat(40) } },
-      { calls: { toolu_1: { id: 'toolu_1', startedAt: 1, snapshot: 'c'.repeat(40) } } },
+      { calls: { toolu_1: { id: 'toolu_1', startedAt: Date.now() - 23 * 3_600_000, snapshot: 'c'.repeat(40) } } },
+      { calls: { toolu_1: { id: 'toolu_1', snapshot: 'c'.repeat(40) } } }, // unknown age
     ]) {
       const d = mkStorage();
       const sha = mkRepo(join(d, 'shadow.git'));
@@ -1171,6 +1172,13 @@ describe('compactStorage', () => {
     await fsp.rm(join(d, 'state.json'));
     expect(await compactStorage(d)).toMatchObject({ ok: true, repos: 1 });
   }, 30_000);
+
+  test('a call window left behind more than a day ago does not block', async () => {
+    const d = mkStorage();
+    mkRepo(join(d, 'shadow.git'));
+    setState(d, { calls: { toolu_1: { startedAt: Date.now() - 25 * 3_600_000 } } });
+    expect(await compactStorage(d)).toMatchObject({ ok: true, repos: 1 });
+  });
 
   test('a clean state (running false, empty calls) is allowed', async () => {
     const d = mkStorage();

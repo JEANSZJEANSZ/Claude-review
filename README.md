@@ -232,7 +232,8 @@ Stale Review, Clean Up Storage and Remove Hooks From All Folders (see "Storage")
   Each Claude session is tracked on its own: a normal end in one session does not free another session's interrupted
   changes. With Claude Code 2.1.335 or later, a folder also stays locked while another session is still working in it;
   a session without any sign of life for 30 minutes no longer counts. With older versions, a normal end in one session
-  unlocks the folder for all.
+  unlocks the folder for all. A prompt or the end of a turn in one session does not touch the other session's running
+  shell calls, and another open folder that both changed stays locked until both are done.
   Changes are also left pending when a folder's lock stays busy or the hook runs out of time (both logged).
 
 ### Shell (Bash / PowerShell) tracking
@@ -285,8 +286,13 @@ Undo restores it. Turns that never run a shell pay nothing.
   until the turn ends, and every non-editor change made since it started is counted as Claude's, including your
   own terminal commands.
 - A Claude session started in a folder that is not a workspace folder, and is not inside one, gets no hooks.
-- With two Claude sessions running shell calls in the same folder at the same time, a shell change can be tagged with
-  the other session's id, so the wrong session's next prompt may keep it.
+- Two Claude sessions in the same folder at the same time: when the shell calls of both overlap, a changed file is
+  recorded once, for the session whose call started first. So that session's next prompt may keep a change the other one
+  made.
+- While one session's shell call runs, another session's prompt does not auto-keep what changed since that call started.
+  It stays pending until a later prompt.
+- A shell call of a session that shows no sign of life for 30 minutes (for example because it waits for your permission)
+  may not be recorded when another session works in the same folder in the meantime.
 - **After an extension update**, the hook entries of projects that are not open in the editor still point into the
   old extension folder until the editor starts again and refreshes them (a few seconds after start; a project that is
   too slow to read is tried once more about a minute later, and opening it in the editor repairs it). Until then,

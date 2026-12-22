@@ -424,7 +424,8 @@ async function isRealDir(p: string): Promise<boolean> {
 
 /**
  * True when state.json says shadow trees may still be needed: a turn snapshot, nested snapshots or an open call window
- * (a crashed run leaves these with `running: false`). An unreadable or invalid state.json also counts ("can't tell").
+ * (a crashed run leaves these with `running: false`). A window that began over a day ago is a leftover: no call runs that
+ * long in a folder without an open turn. An unreadable or invalid state.json also counts ("can't tell").
  * A missing state.json is fine.
  */
 async function stateReferencesTrees(dir: string): Promise<boolean> {
@@ -438,7 +439,12 @@ async function stateReferencesTrees(dir: string): Promise<boolean> {
     const st = JSON.parse(text);
     if (st === null || typeof st !== 'object' || Array.isArray(st)) return true;
     const nonEmptyObj = (v: unknown) => v !== undefined && v !== null && (typeof v !== 'object' || Array.isArray(v) || Object.keys(v as object).length > 0);
-    return Boolean(st.snapshot) || nonEmptyObj(st.nestedSnapshots) || nonEmptyObj(st.calls);
+    const leftover = (w: unknown): boolean => {
+      const at = (w as { startedAt?: unknown } | null)?.startedAt;
+      return typeof at === 'number' && Date.now() - at > 86_400_000;
+    };
+    const calls = nonEmptyObj(st.calls) && !(typeof st.calls === 'object' && !Array.isArray(st.calls) && Object.values(st.calls).every(leftover));
+    return Boolean(st.snapshot) || nonEmptyObj(st.nestedSnapshots) || calls;
   } catch {
     return true;
   }
