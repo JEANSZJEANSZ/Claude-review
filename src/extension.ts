@@ -58,6 +58,10 @@ function trackEnabled(ctx: vscode.ExtensionContext): void {
 
 const HOOK_SETTINGS = ['trackBash', 'snapshotBudgetSeconds', 'history.maxTurns', 'history.maxMB'];
 
+/** A number from settings.json can be out of range; a user who asks for more than the maximum gets the maximum. */
+const inRange = (value: unknown, min: number, max: number, fallback: number): number =>
+  typeof value === 'number' && Number.isFinite(value) ? Math.min(max, Math.max(min, value)) : fallback;
+
 /** Write the settings the hook needs into <storageDir>/config.json of each folder: it cannot read the editor's settings. */
 export function writeHookConfig(folders: readonly vscode.WorkspaceFolder[] = vscode.workspace.workspaceFolders ?? []): void {
   const cfg = vscode.workspace.getConfiguration('claudeReview');
@@ -68,9 +72,19 @@ export function writeHookConfig(folders: readonly vscode.WorkspaceFolder[] = vsc
       const dir = storageDirFor(folder.uri.fsPath);
       fs.mkdirSync(dir, { recursive: true });
       const own = vscode.workspace.getConfiguration('claudeReview.history', folder.uri);
-      const historyMaxTurns = own.get<number>('maxTurns', 20);
-      const historyMaxMB = own.get<number>('maxMB', 200);
-      fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ trackBash, snapshotBudgetSeconds, historyMaxTurns, historyMaxMB }));
+      const historyMaxTurns = Math.floor(inRange(own.get('maxTurns'), 0, 200, 20));
+      const historyMaxMB = inRange(own.get('maxMB'), 10, 5000, 200);
+      const text = JSON.stringify({ trackBash, snapshotBudgetSeconds, historyMaxTurns, historyMaxMB });
+      const file = path.join(dir, 'config.json');
+      // Through a rename: a hook that reads a half-written file would work with the defaults.
+      const temp = `${file}.${process.pid}.tmp`;
+      try {
+        fs.writeFileSync(temp, text);
+        fs.renameSync(temp, file);
+      } catch {
+        fs.rmSync(temp, { force: true });
+        fs.writeFileSync(file, text); // Windows refuses the rename while a hook has the file open
+      }
     } catch {
       // best effort: the hook defaults to on when config.json is missing
     }
