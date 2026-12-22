@@ -60,7 +60,7 @@ const HOOK_SETTINGS = ['trackBash', 'snapshotBudgetSeconds', 'history.maxTurns',
 
 /** A number from settings.json can be out of range; a user who asks for more than the maximum gets the maximum. */
 const inRange = (value: unknown, min: number, max: number, fallback: number): number =>
-  typeof value === 'number' && Number.isFinite(value) ? Math.min(max, Math.max(min, value)) : fallback;
+  typeof value === 'number' && value >= 0 ? Math.min(max, Math.max(min, value)) : fallback;
 
 /** Write the settings the hook needs into <storageDir>/config.json of each folder: it cannot read the editor's settings. */
 export function writeHookConfig(folders: readonly vscode.WorkspaceFolder[] = vscode.workspace.workspaceFolders ?? []): void {

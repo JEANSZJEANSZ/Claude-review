@@ -227,8 +227,9 @@ Good to know:
 - Restore does not run while Claude is working, and never writes outside the project folder.
 - It covers the folders that are open in this window. If the prompt also changed a folder that is not open, that folder
   stays as it is.
-- An edit that you make in a file while Claude is still working on the same prompt can count as part of that prompt.
-  Then the question does not name the file as edited. **Undo restore** brings your edit back.
+- An edit that you make with another program while Claude is still working on the same prompt counts as part of that
+  prompt, so the question does not name the file as edited. Files you save in VS Code are named. **Undo restore** brings
+  your edit back in both cases.
 - Some changes can be missing: when shell tracking is off or could not finish, and symbolic links. The entry then says
   so.
 - Empty folders are not saved.
