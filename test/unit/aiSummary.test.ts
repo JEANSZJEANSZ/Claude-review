@@ -167,6 +167,14 @@ describe('history summary', () => {
     expect(asked).toEqual([]);
   });
 
+  test('a file whose result was not recorded is not sent', async () => {
+    const id = turn({ 'a.ts': ['one\n', 'two\n'] });
+    put(turnPath(sd, id), JSON.stringify({ version: 1, turnId: id, kind: 'turn', startedAt: T, endedAt: T + 100, prompt: 'p' }));
+    writeFileSync(path.join(project, 'a.ts'), 'the user wrote this\n');
+    await run();
+    expect(asked).toEqual([]);
+  });
+
   test('a turn folder that is gone when the answer arrives is not made again', async () => {
     const id = turn({ 'a.ts': ['one\n', 'two\n'] });
     const dir = path.dirname(summaryPath(sd, id));

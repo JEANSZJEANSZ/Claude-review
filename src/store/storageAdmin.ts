@@ -229,11 +229,37 @@ async function moveNoReplace(from: string, to: string): Promise<void> {
   await retryTransient(() => fsp.rm(from, { force: true }));
 }
 
+/** True while a stored file is left under `dir`, or when that cannot be told. */
+async function holdsFiles(dir: string): Promise<boolean> {
+  try {
+    for (const e of await fsp.readdir(dir, { withFileTypes: true })) {
+      if (e.isDirectory() ? await holdsFiles(path.join(dir, e.name)) : !e.name.endsWith('.tmp')) return true;
+    }
+    return false;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code !== 'ENOENT';
+  }
+}
+
+/** Move what `to` does not have out of `from`, folder by folder and file by file. Nothing in `to` is replaced. */
+async function mergeInto(from: string, to: string): Promise<void> {
+  const skip = () => {}; // whatever cannot be moved stays in `from`
+  await fsp.mkdir(to, { recursive: true }).catch(skip);
+  for (const e of await fsp.readdir(from, { withFileTypes: true }).catch(() => [])) {
+    if (e.name.endsWith('.tmp')) continue;
+    const source = path.join(from, e.name);
+    const target = path.join(to, e.name);
+    if (!e.isDirectory()) await moveNoReplace(source, target).catch(skip);
+    else if (existsSync(target) || !(await fsp.rename(source, target).then(() => true, () => false))) await mergeInto(source, target);
+  }
+}
+
 /**
- * Put a folder that was set aside back in its place: a delete found copies in it after the rename. Usually that is one
+ * Put a folder that was set aside back in its place: a delete found copies or history in it after the rename. Usually that is one
  * rename. When a hook has re-created `abs` meanwhile, the copies move into it one by one, and then everything else the
  * new folder does not have (project.json, state.json, config.json, shadow repos, ...); nothing in it is replaced.
- * Returns true when no copy is left in `aside`, so that what remains of it may be removed. Never throws.
+ * History is merged entry by entry, because a hook may have started a new one.
+ * Returns true when no copy and no history is left in `aside`, so that what remains of it may be removed. Never throws.
  */
 async function putBack(aside: string, abs: string): Promise<boolean> {
   try {
@@ -251,14 +277,16 @@ async function putBack(aside: string, abs: string): Promise<boolean> {
   if (copies.length > 0) await fsp.mkdir(path.join(abs, 'baselines'), { recursive: true }).catch(skip);
   for (const f of copies) await moveNoReplace(path.join(aside, 'baselines', f), path.join(abs, 'baselines', f)).catch(skip);
   for (const e of await fsp.readdir(aside, { withFileTypes: true }).catch(() => [])) {
-    if (e.name === 'baselines' || e.name.startsWith('snapshot.lock') || e.name.endsWith('.tmp')) continue;
+    if (e.name === 'baselines' || e.name === 'history' || e.name.startsWith('snapshot.lock') || e.name.endsWith('.tmp')) continue;
     const from = path.join(aside, e.name);
     const to = path.join(abs, e.name);
     if (existsSync(to)) continue;
     // A folder cannot be linked; renaming it onto one that has files in it fails.
     await (e.isDirectory() ? fsp.rename(from, to) : moveNoReplace(from, to)).catch(skip);
   }
-  return copiesIn(aside)?.length === 0;
+  const history = path.join(aside, 'history');
+  if (await holdsFiles(history)) await mergeInto(history, path.join(abs, 'history'));
+  return copiesIn(aside)?.length === 0 && !(await holdsFiles(history));
 }
 
 /**
@@ -298,7 +326,15 @@ export async function deleteStorage(dir: string, opts: DeleteOptions = {}): Prom
         if (why) return { ok: false, reason: why };
       }
       if (liveRoot(abs) !== undefined && !opts.allowOpen) return { ok: false, reason: 'open' };
-      const target = path.join(path.dirname(abs), `${path.basename(abs)}${opts.allowPending ? CONFIRMED_INFIX : ASIDE_INFIX}${crypto.randomBytes(4).toString('hex')}`);
+      // The second kind of name says that whatever is left of the folder may be removed. With the first one, the sweep
+      // puts back what it finds.
+      const suffix = crypto.randomBytes(4).toString('hex');
+      const nameAs = (infix: string) => path.join(path.dirname(abs), `${path.basename(abs)}${infix}${suffix}`);
+      let target = nameAs(opts.allowPending ? CONFIRMED_INFIX : ASIDE_INFIX);
+      const renameAs = async (infix: string) => {
+        const to = nameAs(infix);
+        if (to !== target && (await fsp.rename(target, to).then(() => true, () => false))) target = to;
+      };
       try {
         await retryTransient(() => fsp.rename(abs, target));
       } catch {
@@ -315,9 +351,12 @@ export async function deleteStorage(dir: string, opts: DeleteOptions = {}): Prom
         const why = await historyRefusal(target, approved);
         if (why) {
           if (await putBack(target, abs)) aside = target;
+          else await renameAs(ASIDE_INFIX); // history nobody agreed to delete is still in it
           return { ok: false, reason: why };
         }
       }
+      // History that was agreed to must not come back when the removal below fails.
+      if (await holdsFiles(path.join(target, 'history'))) await renameAs(CONFIRMED_INFIX);
       aside = target;
       return { ok: true };
     },
@@ -412,7 +451,7 @@ export async function pruneStorage(opts: { pruneDays: number; now?: number; root
       try {
         const st = await fsp.lstat(full);
         if (!st.isDirectory() || st.isSymbolicLink()) continue;
-        if (infix === ASIDE_INFIX && copiesIn(full)?.length !== 0) {
+        if (infix === ASIDE_INFIX && (copiesIn(full)?.length !== 0 || (await holdsFiles(path.join(full, 'history'))))) {
           if (!(await putBack(full, path.join(root, id)))) {
             result.skipped.push({ dir: full, reason: 'pending' });
             log(`prune: kept leftover ${d.name} (pending)`);

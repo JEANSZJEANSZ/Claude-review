@@ -1054,6 +1054,46 @@ describe('history in storage', () => {
     expect(existsSync(added)).toBe(true);
   });
 
+  /** A delete during which a prompt saves history, and a hook makes the folder again before it is put back. */
+  async function deleteWhileHooksSave(d: string, again: () => void, opts: Parameters<typeof deleteStorage>[1] = {}) {
+    const rename = fsp.rename.bind(fsp);
+    let late = '';
+    const spy = vi.spyOn(fsp, 'rename').mockImplementation(async (from, to) => {
+      if (late || String(from) !== d) return rename(from, to);
+      late = addHistory(d);
+      await rename(from, to);
+      again();
+    });
+    const result = await deleteStorage(d, opts);
+    spy.mockRestore();
+    return { result, late };
+  }
+  const asides = () => readdirSync(home).filter((n) => /\.delet(ing|ed)-/.test(n));
+
+  test('history is put back next to the history a hook has made meanwhile', async () => {
+    const d = mkStorage();
+    let fresh = '';
+    const { result, late } = await deleteWhileHooksSave(d, () => (fresh = addHistory(d, 1_766_000_005_000)));
+    expect(result).toEqual({ ok: false, reason: 'history' });
+    expect([late, fresh].map((f) => existsSync(f))).toEqual([true, true]);
+    expect(asides()).toEqual([]);
+  });
+
+  test('history that cannot be put back is never deleted, also after a confirmed delete and by auto-prune', async () => {
+    const d = mkStorage();
+    const { result, late } = await deleteWhileHooksSave(
+      d,
+      () => writeFileSync(addHistory(d), 'the entry the hook made'),
+      { allowPending: true },
+    );
+    expect(result).toEqual({ ok: false, reason: 'history' });
+    expect(readFileSync(late, 'utf8')).toBe('the entry the hook made');
+    const kept = () => asides().map((n) => readFileSync(join(home, n, path.relative(d, late)), 'utf8'));
+    expect(kept()).toEqual([expect.stringContaining('"content":"old"')]);
+    await pruneStorage({ pruneDays: 30 });
+    expect(kept()).toEqual([expect.stringContaining('"content":"old"')]);
+  });
+
   test('history alone does not protect an unused folder from auto-prune', async () => {
     const now = Date.now();
     const d = mkStorage({ lastUsedAt: now - 40 * 86_400_000 });
