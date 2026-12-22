@@ -254,3 +254,11 @@ describe('HistoryFeed', () => {
     expect(existsSync(sd)).toBe(true);
   });
 });
+
+test('readAfter: a copy is never older than its turn', async () => {
+  const first = turn(T, { a: '0' });
+  const second = turn(T + 1000, {});
+  put(copyPath(sd, second, 'a'), JSON.stringify(rec('a', '1', T - 2000)));
+  expect(await readAfter(sd, first, 'a')).toMatchObject({ content: '1' });
+});
+

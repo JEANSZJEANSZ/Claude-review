@@ -72,11 +72,9 @@ export function registerHistoryCommands(ctx: vscode.ExtensionContext, stores: St
   const choose = async (arg: unknown, placeHolder: string): Promise<{ found: Found[]; named: boolean } | undefined> => {
     const ref = parseRef(arg);
     if (ref) {
-      let hit = feed.find(ref);
-      if (!hit) {
-        await feed.reload();
-        hit = feed.find(ref);
-      }
+      // A turn that just ended may not be in every folder's list yet, and that folder would be left out silently.
+      await feed.reload();
+      const hit = feed.find(ref);
       if (!hit) {
         void vscode.window.showInformationMessage(MSG_GONE);
         return undefined;

@@ -150,6 +150,17 @@ describe('restore', () => {
     expect(vs.notes).toEqual(['Restored 1 file.']);
   });
 
+  it('reads the history again first, so that a folder whose turn just ended is not left out', async () => {
+    const app = fake('app');
+    const api = fake('api');
+    api.entries = [];
+    const { feed } = register(app, api);
+    feed.reload.mockImplementationOnce(async () => void (api.entries = [entry(ID)]));
+    vs.answers.push(RESTORE_ALL);
+    await restore(ref(app));
+    expect(api.store.restore).toHaveBeenCalled();
+  });
+
   it('takes a tree element id', async () => {
     const app = fake('app');
     register(app);

@@ -1,7 +1,7 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, promises as fsp, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, test } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { captureBaseline, encodeContent } from '../../src/hook/capture';
 import { writeState } from '../../src/hook/state';
 import { withSnapshotLock } from '../../src/hook/shadow';
@@ -278,18 +278,197 @@ describe('restore', () => {
     expect(pendingCopy('a.txt')).toBeDefined();
   });
 
-  test('an open file with unsaved text: that text is saved, and the undo brings it back', async () => {
+  /** An editor that holds unsaved text for the files in `dirty` (by relPath). */
+  const editor = (dirty: Map<string, string>, o: Partial<CurrentFileIO> = {}) =>
+    io({
+      read: async (p, r) => {
+        const t = dirty.get(path.relative(proj, p).replace(/\\/g, '/'));
+        return t === undefined ? nodeFileIO.read(p, r) : Buffer.from(t);
+      },
+      hasUnsavedChanges: (p) => dirty.has(path.relative(proj, p).replace(/\\/g, '/')),
+      ...o,
+    });
+
+  test('a file with unsaved changes is left alone, also when the unsaved text equals the old state', async () => {
+    for (const unsaved of ['typed', '1']) {
+      put('a.txt', '1');
+      put('b.txt', '1');
+      const t = await turn(['a.txt', 'b.txt'], () => (put('a.txt', '2'), put('b.txt', '2')));
+      const open = editor(new Map([['a.txt', unsaved]]));
+      const p = await plan(t, open);
+      expect(p.blocked).toEqual([{ relPath: 'a.txt', reason: 'unsaved' }]);
+      expect(p.same).toBe(0);
+      expect((await apply(p, false, open)).restored).toEqual(['b.txt']);
+      expect(text('a.txt')).toBe('2');
+    }
+  });
+
+  test('a file that got unsaved changes after the question is left alone', async () => {
     put('a.txt', '1');
     const t1 = await turn(['a.txt'], () => put('a.txt', '2'));
-    let unsaved: string | undefined = 'typed';
-    const editor = io({
-      read: async (p, o) => (unsaved === undefined ? nodeFileIO.read(p, o) : Buffer.from(unsaved)),
-      write: async (p, d) => ((unsaved = undefined), nodeFileIO.write(p, d)),
-    });
-    const r = await apply(await plan(t1, editor), false, editor);
-    expect(text('a.txt')).toBe('1');
+    const dirty = new Map<string, string>();
+    const p = await plan(t1, editor(dirty));
+    dirty.set('a.txt', 'typed');
+    expect(await apply(p, false, editor(dirty))).toEqual({ restored: [], skipped: [{ relPath: 'a.txt', reason: 'unsaved' }] });
+    expect(text('a.txt')).toBe('2');
+  });
+
+  test('unsaved changes that appear before the save or before the write stop that file', async () => {
+    for (const cleanChecks of [1, 2]) {
+      put('a.txt', '1');
+      const t = await turn(['a.txt'], () => put('a.txt', '2'));
+      let checks = 0;
+      // the first check is the one of the plan inside apply
+      const typing = io({ hasUnsavedChanges: () => ++checks > cleanChecks });
+      const r = await apply(await plan(t), false, typing);
+      expect(r).toEqual({ restored: [], skipped: [{ relPath: 'a.txt', reason: 'unsaved' }] });
+      expect(text('a.txt')).toBe('2');
+    }
+  });
+
+  test('undoing a restore leaves a file with unsaved changes alone', async () => {
+    put('a.txt', '1');
+    const t1 = await turn(['a.txt'], () => put('a.txt', '2'));
+    const r = await restore(t1);
+    const open = editor(new Map([['a.txt', 'typed']]));
+    expect((await plan(r.restoreTurnId!, open)).blocked).toEqual([{ relPath: 'a.txt', reason: 'unsaved' }]);
+  });
+
+  /** A copy that a background agent adds to a turn that is over. */
+  const late = (id: string, rel: string, data: string, when: number) => json(copyPath(sd, id, rel), copyRec(rel, Buffer.from(data), when));
+
+  test('an edit after the Stop of another chat is part of the restore', async () => {
+    put('z.txt', 'z0');
+    put('w.txt', 'w0');
+    const b = await turn([], () => undefined, { session: 'B' });
+    const a = await turn(['z.txt'], () => undefined);
+    late(b, 'z.txt', 'z0', clock + 100);
+    late(b, 'w.txt', 'w0', clock + 100);
+    json(copyPath(sd, a, 'z.txt'), copyRec('z.txt', Buffer.from('z1'), clock + 200));
+    put('z.txt', 'z2');
+    put('w.txt', 'w1');
+    const p = await plan(a);
+    expect(p.blocked).toEqual([]);
+    expect(p.files.map((f) => f.relPath)).toEqual(['w.txt', 'z.txt']);
+    await apply(p);
+    expect([text('z.txt'), text('w.txt')]).toEqual(['z0', 'w0']);
+  });
+
+  test('a copy that looks older than its turn still counts', async () => {
+    put('a.txt', 'a0');
+    const t1 = await turn(['a.txt'], () => put('a.txt', 'a1'));
+    json(copyPath(sd, t1, 'a.txt'), copyRec('a.txt', Buffer.from('a0'), clock - 2000));
+    expect((await plan(t1)).files).toHaveLength(1);
+  });
+
+  test('an incomplete turn of another chat that was working then is reported', async () => {
+    const start = (clock += 1000);
+    await turn([], () => undefined, { session: 'B', start, json: { endedAt: start + 5000, incomplete: true } });
+    put('a.txt', '1');
+    const t = await turn(['a.txt'], () => put('a.txt', '2'), { start: start + 1000 });
+    expect((await plan(t)).incomplete).toBe(true);
+  });
+
+  test('a file another chat changed before that moment and was still working on is left alone', async () => {
+    put('a.txt', 'v0');
+    const start = (clock += 1000);
+    await turn(['a.txt'], () => put('a.txt', 'v1'), { session: 'B', start, json: { endedAt: start + 5000 } });
+    const t = await turn(['a.txt'], () => put('a.txt', 'v3'), { start: start + 1000 });
+    const p = await plan(t);
+    expect(p.files).toEqual([]);
+    expect(p.blocked).toEqual([{ relPath: 'a.txt', reason: 'other-chat' }]);
+  });
+
+  test('an older pending copy that differs only in line endings is kept for the undo', async () => {
+    put('a.txt', '1\n2\n');
+    const t1 = await turn(['a.txt'], () => put('a.txt', 'changed'));
+    json(baselinePath(sd, 'a.txt'), copyRec('a.txt', Buffer.from('1\r\n2\r\n'), clock - 60_000));
+    const older = pendingCopy('a.txt');
+    const r = await restore(t1);
+    expect(pendingCopy('a.txt')).toBeUndefined();
     await restore(r.restoreTurnId!);
-    expect(text('a.txt')).toBe('typed');
+    expect(pendingCopy('a.txt')).toBe(older);
+  });
+
+  test('a write that is reported stale after it changed the file counts as partly restored', async () => {
+    put('a.txt', '1');
+    const t1 = await turn(['a.txt'], () => put('a.txt', '2'));
+    const stale = io({
+      write: async (p, d) => {
+        await nodeFileIO.write(p, d);
+        throw new StaleHunkError('typed');
+      },
+    });
+    const r = await apply(await plan(t1), false, stale);
+    expect(r.skipped).toEqual([{ relPath: 'a.txt', reason: 'failed', message: 'it may be only partly restored' }]);
+    expect(r.restoreTurnId).toBeDefined();
+  });
+
+  test('the question knows how many later restores are taken back', async () => {
+    put('a.txt', '1');
+    put('b.txt', '1');
+    const t1 = await turn(['a.txt'], () => put('a.txt', '2'));
+    const first = await restore(t1);
+    put('b.txt', '2');
+    const t2 = await turn(['b.txt'], () => put('b.txt', '3'), { start: Date.now() + 5 });
+    await apply(await plan(t2));
+    expect((await plan(first.restoreTurnId!)).restores).toBe(1);
+    expect((await plan(t2)).restores).toBeUndefined();
+  });
+
+  test('a file that cannot be read is left alone, the others are restored', async () => {
+    put('a.txt', '1');
+    put('b.txt', '1');
+    const t1 = await turn(['a.txt', 'b.txt'], () => (put('a.txt', '2'), put('b.txt', '2')));
+    const locked = io({
+      read: async (p, o) => {
+        if (p === at('a.txt')) throw Object.assign(new Error('EACCES: denied'), { code: 'EACCES' });
+        return nodeFileIO.read(p, o);
+      },
+    });
+    const p = await plan(t1, locked);
+    expect(p.blocked).toEqual([{ relPath: 'a.txt', reason: 'no-access' }]);
+    expect((await apply(p, false, locked)).restored).toEqual(['b.txt']);
+  });
+
+  test('a restore that changed nothing is moved out of the history before it is deleted', async () => {
+    put('a.txt', '1');
+    const t1 = await turn(['a.txt'], () => put('a.txt', '2'));
+    const p = await plan(t1);
+    const rm = vi.spyOn(fsp, 'rm').mockImplementation(async () => {
+      throw new Error('stopped');
+    });
+    try {
+      const failing = io({
+        write: async () => {
+          throw new Error('no');
+        },
+      });
+      await apply(p, false, failing);
+    } finally {
+      rm.mockRestore();
+    }
+    expect(await restoreEntries()).toEqual([]);
+    expect(readdirSync(historyDir(sd)).filter((n) => n.includes('restore0') && !n.startsWith('.del-'))).toEqual([]);
+  });
+
+  test('empty folders that stood in the way are back when the write fails', async () => {
+    for (const half of [false, true]) {
+      put('a', 'file');
+      const t = await turn(['a'], () => rmSync(at('a')));
+      mkdirSync(at('a/x/y'), { recursive: true });
+      const failing = io({
+        write: async (p) => {
+          if (half) writeFileSync(p, 'fi');
+          throw new Error('ENOSPC');
+        },
+      });
+      const r = await apply(await plan(t), false, failing);
+      expect(r.skipped).toMatchObject([{ relPath: 'a', reason: 'failed' }]);
+      expect(existsSync(at('a/x/y'))).toBe(true);
+      expect(r.restoreTurnId).toBeUndefined();
+      rmSync(at('a'), { recursive: true });
+    }
   });
 
   test('a file that changes during the restore is skipped', async () => {
@@ -436,7 +615,8 @@ describe('restore', () => {
       const start = (clock += 1000);
       const id = turnIdOf(start, 'S');
       const bad = [`../${path.basename(outside)}/f.txt`, path.join(outside, 'f.txt').replace(/\\/g, '/'), 'link/f.txt'];
-      if (process.platform === 'win32') bad.push('x.txt:stream', 'dot./f.txt');
+      bad.push('nul\0.txt');
+      if (process.platform === 'win32') bad.push('x.txt:stream', 'dot./f.txt', 'COM\u00b9', 'sub/lpt\u00b2.txt');
       for (const rel of bad) json(copyPath(sd, id, rel), copyRec(rel, Buffer.from('overwritten'), start + 10));
       json(turnPath(sd, id), { version: 1, turnId: id, kind: 'turn', startedAt: start, endedAt: start + 500, prompt: 'p' });
       const p = await plan(id);

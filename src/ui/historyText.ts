@@ -10,6 +10,8 @@ export const UNDO_RESTORE = 'Undo restore';
 
 const LINE_MAX = 60;
 const NAMES_MAX = 5;
+/** For files that are deleted or lose edits: the user decides by these names. */
+const LOSS_NAMES_MAX = 20;
 
 export interface FolderPlan {
   name: string;
@@ -44,9 +46,9 @@ export function promptLabel(record: Pick<TurnRecord, 'prompt' | 'startedAt'>): s
   return line ? `"${line}"` : `the prompt of ${timeText(record.startedAt)}`;
 }
 
-export function listNames(names: string[]): string {
-  const shown = noLinks(names.slice(0, NAMES_MAX).join(', '));
-  return names.length > NAMES_MAX ? `${shown} and ${names.length - NAMES_MAX} more` : shown;
+export function listNames(names: string[], max = NAMES_MAX): string {
+  const shown = noLinks(names.slice(0, max).join(', '));
+  return names.length > max ? `${shown} and ${names.length - max} more` : shown;
 }
 
 const joined = (names: string[]): string => (names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`);
@@ -57,17 +59,22 @@ const inFolder = (folder: string, relPath: string, several: boolean): string => 
 const BLOCKED: Record<RestorePlan['blocked'][number]['reason'], string> = {
   'other-chat': 'another chat was changing it then',
   unreadable: 'its saved copy cannot be used',
+  unsaved: 'it has unsaved changes',
+  'no-access': 'it cannot be read right now',
 };
 
 function blockedSentences(plans: FolderPlan[], several: boolean): string[] {
   const out: string[] = [];
-  for (const reason of ['other-chat', 'unreadable'] as const) {
+  for (const reason of ['other-chat', 'unreadable', 'unsaved', 'no-access'] as const) {
     const names = plans.flatMap(({ name, plan }) =>
       plan.blocked.filter((b) => b.reason === reason).map((b) => inFolder(name, b.relPath ?? '(name unknown)', several)),
     );
     if (names.length === 0) continue;
     const stays = names.length === 1 ? 'stays as it is' : 'stay as they are';
-    out.push(`${plural(names.length, 'file')} ${stays}, because ${BLOCKED[reason]}: ${listNames(names)}.`);
+    const one = names.length === 1;
+    const why = one ? BLOCKED[reason] : BLOCKED[reason].replace(/^its saved copy/, 'their saved copies').replace(/^it has/, 'they have').replace(/^it was/, 'they were').replace(/^it cannot/, 'they cannot').replace('changing it', 'changing them');
+    out.push(`${plural(names.length, 'file')} ${stays}, because ${why}: ${listNames(names)}.`);
+    if (reason === 'unsaved') out.push(`Save or revert ${one ? 'it' : 'them'}, then restore again.`);
   }
   return out;
 }
@@ -93,17 +100,20 @@ export function restoreQuestion(o: {
   const detail: string[] = [];
   if (o.turns > 0) detail.push(`This undoes ${plural(o.turns, 'prompt')}.`);
   if (o.otherChats > 0) detail.push(`This also undoes ${plural(o.otherChats, 'prompt')} from another chat.`);
+  const restores = Math.max(0, ...o.plans.map((p) => p.plan.restores ?? 0));
+  if (restores > 0) detail.push(`This also takes back ${plural(restores, 'later restore')}.`);
   if (several) detail.push(`This covers the folders ${joined(o.plans.map((p) => p.name))}.`);
   if (removed.length > 0) {
-    detail.push(`${plural(removed.length, 'file')} that did not exist then ${removed.length === 1 ? 'is' : 'are'} deleted: ${listNames(removed)}.`);
+    detail.push(`${plural(removed.length, 'file')} that did not exist then ${removed.length === 1 ? 'is' : 'are'} deleted: ${listNames(removed, LOSS_NAMES_MAX)}.`);
   }
   if (edited.length > 0) {
     const have = edited.length === 1 ? 'file may have' : 'files may have';
-    detail.push(`${edited.length} ${have} other edits since then: ${listNames(edited)}. "${RESTORE_ALL}" replaces those edits.`);
+    detail.push(`${edited.length} ${have} other edits since then: ${listNames(edited, LOSS_NAMES_MAX)}. "${RESTORE_ALL}" replaces those edits.`);
   }
   detail.push(...blockedSentences(o.plans, several));
   for (const f of o.failed) detail.push(sentence(`The folder ${f.name} cannot be restored and stays as it is: ${noLinks(f.message)}`));
   if (o.plans.some((p) => p.plan.incomplete)) detail.push(INCOMPLETE);
+  detail.push(`Your current files are saved first, and "${UNDO_RESTORE}" brings them back.`);
 
   return {
     message: o.undo ? `Undo the restore to before ${o.label}? This changes ${count}.` : `Restore ${count} to before ${o.label}?`,
@@ -134,6 +144,7 @@ const SKIPPED: Record<Exclude<RestoreResult['skipped'][number]['reason'], 'faile
   edited: 'it has other edits',
   'changed-meanwhile': 'it changed during the restore',
   running: 'Claude started working',
+  unsaved: 'it has unsaved changes; save or revert it, then restore again',
 };
 
 export function restoreReport(
