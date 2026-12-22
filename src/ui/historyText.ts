@@ -123,8 +123,13 @@ export function restoreQuestion(o: {
   };
 }
 
-/** The message when no plan changes any file; undefined when there is something to ask about. */
-export function nothingText(label: string, plans: FolderPlan[], failed: FolderFailure[], undo = false): string | undefined {
+const REVIEW_BACK = 'Changes that were waiting for review then are listed again.';
+
+/**
+ * The message when no plan changes any file; undefined when there is something to ask about. `reviewBack`: an undone
+ * restore gave the review back although no file had to change.
+ */
+export function nothingText(label: string, plans: FolderPlan[], failed: FolderFailure[], undo = false, reviewBack = false): string | undefined {
   if (plans.some((p) => p.plan.files.length > 0)) return undefined;
   const blocked = blockedSentences(plans, plans.length > 1);
   const out =
@@ -132,12 +137,22 @@ export function nothingText(label: string, plans: FolderPlan[], failed: FolderFa
       ? ['Nothing can be restored.', ...blocked]
       : [
           undo
-            ? 'Nothing to undo: the files are already as they were before the restore.'
+            ? 'The files already are as they were before the restore.'
             : `Nothing to restore: the files are already as they were before ${label}.`,
         ];
   for (const f of failed) out.push(sentence(`The folder ${f.name} cannot be restored: ${noLinks(f.message)}`));
+  if (reviewBack) out.push(REVIEW_BACK);
   if (plans.some((p) => p.plan.incomplete)) out.push(INCOMPLETE);
   return out.join(' ');
+}
+
+/** Which of the files that cannot be shown, and which include edits made after the prompt. */
+export function showNote(hidden: string[], later: string[], shown: number): string | undefined {
+  const out: string[] = [];
+  if (hidden.length > 0) out.push(`Not shown: ${listNames(hidden)}.`);
+  else if (shown === 0) out.push('There are no changes to show for this prompt.');
+  if (later.length > 0) out.push(`This view also contains later edits to: ${listNames(later)}.`);
+  return out.length > 0 ? out.join(' ') : undefined;
 }
 
 const SKIPPED: Record<Exclude<RestoreResult['skipped'][number]['reason'], 'failed'>, string> = {

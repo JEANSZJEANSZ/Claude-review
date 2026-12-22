@@ -129,7 +129,7 @@ describe('nothing to restore', () => {
   });
 
   it('does not speak of the prompt when a restore is undone', () => {
-    expect(nothingText('"x"', [{ name: 'app', plan: plan({ files: [] }) }], [], true)).toBe('Nothing to undo: the files are already as they were before the restore.');
+    expect(nothingText('"x"', [{ name: 'app', plan: plan({ files: [] }) }], [], true)).toBe('The files already are as they were before the restore.');
   });
 
   it('is undefined when there is something to do', () => {
