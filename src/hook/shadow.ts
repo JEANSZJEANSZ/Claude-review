@@ -12,6 +12,7 @@ import type { CallWindow, NoticeKind } from '../shared/types';
 import { isProbeFile, writeBaseline as writeBaselineRecord } from './capture';
 import { gapsKey, readGaps, saveGaps, type Gaps, type TreeGaps } from './gaps';
 import { readState } from './state';
+import { editorSaveSkip, readUserSaves } from './userSaves';
 
 export const MAX_FILES = 20000;
 /** Gitignored files above this size are never captured (Bash may touch them, but they are not worth a shadow blob). */
@@ -72,6 +73,11 @@ export interface ShadowOptions {
    * sends it itself with noteAddSkips.
    */
   addSkips?: Set<string>;
+  /**
+   * Set internally by diffSinceSnapshot: whether a file that differs from the snapshot must get no copy because somebody
+   * wrote it while the snapshot was running (see snapshotWrites).
+   */
+  writtenMeanwhile?: (relPath: string, abs: string) => Promise<boolean>;
   /** false: the file system's creation time cannot be trusted, so no file may be recorded as added. Undefined means reliable (tests and older callers). The hook always sets it. */
   birthtimeReliable?: boolean;
 }
@@ -182,18 +188,37 @@ function exists(file: string): Promise<boolean> {
  */
 const RAW_ATTRIBUTES = '* -text -ident !filter !working-tree-encoding\n';
 
+/** What can make git change content. Git for Windows comes with a system file that only sets `diff`. */
+const CONVERTING = /(^|[\s!-])(text|crlf|eol|ident|filter|working-tree-encoding)\b/m;
+
+/** Whether the user's or the system's git attributes file may change content. True when git cannot say where they are (before 2.42). */
+async function globalAttributesConvert(t: Target, opts: ShadowOptions): Promise<boolean> {
+  try {
+    const vars = (await git(t, ['var', '-l'], opts)).toString('utf8');
+    const files = [...vars.matchAll(/^GIT_ATTR_(?:SYSTEM|GLOBAL)=(.+?)\r?$/gm)].map((m) => m[1]);
+    for (const f of files) {
+      const text = await fsp.readFile(path.resolve(t.workTree, f), 'utf8').catch((e) => (e.code === 'ENOENT' || e.code === 'ENOTDIR' ? '' : 'text')); // unreadable: may convert
+      if (CONVERTING.test(text)) return true;
+    }
+    return files.length === 0;
+  } catch (e) {
+    if (e instanceof GitMissingError || e instanceof BudgetError) throw e;
+    return true;
+  }
+}
+
 /**
  * Write RAW_ATTRIBUTES. The index of a shadow repo made before 0.6.1 holds converted content and is built again if the
- * project has a .gitattributes. Not while a call window is open: its tree holds converted content too, and every such
- * file would show up as changed.
+ * project (`listing`: its files) has a .gitattributes, or git is set up to convert content everywhere. Not while a call
+ * window is open: its tree holds converted content too, and every such file would show up as changed.
  */
-async function useRawContent(t: Target, storageDir: string, opts: ShadowOptions): Promise<void> {
+async function useRawContent(t: Target, storageDir: string, listing: Buffer, opts: ShadowOptions): Promise<void> {
   const file = path.join(t.gitDir, 'info', 'attributes');
   if (await exists(file)) return;
   const index = path.join(t.gitDir, 'index');
   if (await exists(index)) {
     if (Object.keys((await readState(storageDir)).calls ?? {}).length > 0) return;
-    if ((await git(t, ['ls-files', '-z', '-c', '--', ':(glob)**/.gitattributes'], opts)).length > 0) await fsp.rm(index, { force: true });
+    if (nulList(listing).some((f) => path.posix.basename(f) === '.gitattributes') || (await globalAttributesConvert(t, opts))) await fsp.rm(index, { force: true });
   }
   await fsp.writeFile(file, RAW_ATTRIBUTES);
 }
@@ -479,6 +504,53 @@ async function bornInWindow(abs: string, since: number | undefined, reliable?: b
   return { ok: born >= since - ADD_BIRTH_SLACK_MS, unknown: false };
 }
 
+/** Whether the clock of the disk that holds `dir` keeps up with ours: not a network drive that is behind, nor one with coarse steps. */
+async function clockKeepsUp(dir: string): Promise<boolean> {
+  const probe = path.join(dir, `.claude-review-probe-${process.pid}-${crypto.randomBytes(4).toString('hex')}`); // see isProbeFile
+  try {
+    const before = Date.now();
+    await fsp.writeFile(probe, '', { flag: 'wx' });
+    return (await fsp.stat(probe)).ctimeMs >= before - START_SLACK_MS;
+  } catch {
+    return false;
+  } finally {
+    await fsp.rm(probe, { force: true }).catch(() => {});
+  }
+}
+
+/**
+ * For files written between the start of a snapshot and `startedAt`, by the user or another program. Git may have read
+ * them before or after that, so what differs from the snapshot may be the user's own text. Two signs:
+ * - All times of the file lie in between: the command, which started later, did not write it. A tool that sets an old
+ *   modified time still moves the change time. But a copy made by Windows (copy, Copy-Item, robocopy) takes over the change
+ *   time of its source, so an older time says nothing, and neither do whole seconds (a disk with steps of 1 or 2 s).
+ * - The editor saved it in between: if the times do not say that this was the last change, nobody knows which text the
+ *   snapshot holds. These files are added to `unsure`, and get no copy unless the command deleted them.
+ */
+function snapshotWrites(storageDir: string, window: { scan?: ScanInfo; startedAt?: number }, opts: ShadowOptions, unsure: Set<string>): ShadowOptions['writtenMeanwhile'] {
+  const { scan, startedAt } = window;
+  if (!scan || startedAt === undefined) return undefined; // an old turn snapshot
+  const log = opts.log ?? (() => {});
+  const saved = editorSaveSkip(readUserSaves(storageDir).filter((s) => s.at < startedAt), scan.at, log);
+  const clocks = new Map<number, Promise<boolean>>(); // per disk, asked only when a file needs it
+  const untouched = async (abs: string): Promise<boolean> => {
+    const st = await fsp.stat(abs).catch(() => undefined);
+    if (!st || [st.ctimeMs, st.mtimeMs].some((ms) => !(ms > 0) || ms % 1000 === 0)) return false;
+    if (st.ctimeMs < scan.at - START_SLACK_MS || Math.max(st.ctimeMs, st.mtimeMs, st.birthtimeMs) >= startedAt - START_SLACK_MS) return false;
+    if (!clocks.has(st.dev)) clocks.set(st.dev, clockKeepsUp(path.dirname(abs)));
+    return clocks.get(st.dev) as Promise<boolean>;
+  };
+  return async (relPath, abs) => {
+    if (await untouched(abs)) {
+      log(`skipped (written while the snapshot ran, not by the call): ${relPath}`);
+      return true;
+    }
+    if (!saved(relPath)) return false;
+    unsure.add(relPath);
+    return exists(abs); // deleted by the command: an older text is better than none, and Undo overwrites nothing
+  };
+}
+
 /**
  * The only way the shell/MCP capture path writes a baseline. `buf` defined: the file's pre-call content
  * (`existed:true`), written as is. `buf` undefined (`existed:false`, Undo deletes the file): written only when the file
@@ -687,11 +759,11 @@ function countText(count: number | undefined): string {
 async function snapshotTarget(t: Target, storageDir: string, excluded: string[], opts: ShadowOptions, info: { count?: number }, found: Map<string, Gaps>): Promise<string> {
   await beginTarget(t);
   await ensureRepo(t, storageDir, excluded, opts);
-  await useRawContent(t, storageDir, opts);
   const listing = await git(t, ['ls-files', '-z', '-o', '-c', '--exclude-standard'], opts);
   const count = countNul(listing);
   info.count = count;
   if (count > (opts.maxFiles ?? MAX_FILES)) throw new TooManyFilesError(count);
+  await useRawContent(t, storageDir, listing, opts);
   await unstageBigIgnored(t, opts);
   const gaps: Gaps = { left: [], unread: [], capped: false };
   // What still differs from the index right after an add that failed for some files are those files.
@@ -1031,6 +1103,7 @@ async function fillTarget(
       unread++;
       continue;
     }
+    if (await opts.writtenMeanwhile?.(prefix + e.rel, path.join(t.workTree, ...e.rel.split('/')))) continue;
     if (e.status === 'A' && mayHaveExisted(e.rel)) {
       refuseAdd(prefix + e.rel, opts);
       continue;
@@ -1218,6 +1291,7 @@ async function freshRepoBaselines(
             if (now && now.equals(buf)) continue; // unchanged by the call
           }
         }
+        if (await opts.writtenMeanwhile?.(full, path.join(t.workTree, ...f.split('/')))) continue;
         // Absent from the parent's pre-call tree (or no tree to ask): the added-file guard decides. The parent tree
         // never holds files the parent's own .gitignore excluded, nor those beyond its caps; they are not new.
         const r = await writeShellBaseline(projectDir, storageDir, full, buf, path.join(t.workTree, ...f.split('/')), since?.at, opts);
@@ -1251,6 +1325,8 @@ export async function diffSinceSnapshot(
   const overall = Math.min(started + (options.fillBudgetMs ?? FILL_BUDGET_MS), options.deadline ?? Infinity);
   const opts: ShadowOptions = { ...options, deadline: overall, clearLockOnFailure: true, addSkips: options.addSkips ?? new Set<string>() };
   const log = opts.log ?? (() => {});
+  const unsure = new Set<string>();
+  opts.writtenMeanwhile = snapshotWrites(storageDir, window, opts, unsure);
   const { tree, repos, scan } = window;
   const since = scan && { ...scan, at: Math.max(scan.at, (window.startedAt ?? 0) - START_SLACK_MS) }; // for new files; `scan` itself decides which repos are new
   let created = 0;
@@ -1299,6 +1375,7 @@ export async function diffSinceSnapshot(
     }
   }
   if (!options.addSkips) noteAddSkips(opts);
+  if (unsure.size > 0) note(opts, 'fill-incomplete', `${unsure.size} file(s) were saved in the editor while a shell call was starting; changes the call made to them may not be shown, or Undo may bring back the text from before that save`);
   const ms = Date.now() - started;
   if (ms > SLOW_MS) log(`fill slow: ${ms} ms`);
   return { created, complete: status.complete };

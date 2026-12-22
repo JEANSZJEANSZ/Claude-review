@@ -1,17 +1,21 @@
 // Files the snapshot before a shell command leaves out must never be recorded as added: Undo would delete them.
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, promises as fsp, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, promises as fsp, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path, { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { MAX_GAPS, readGaps, saveGaps } from '../../src/hook/gaps';
 import { diffSinceSnapshot, fillBaselinesFromSnapshot, maybeGc, snapshotAll, type ShadowOptions, type SnapshotResult } from '../../src/hook/shadow';
+import { runHook } from '../../src/hook/hook';
+import { readNotices } from '../../src/hook/notices';
 import { writeState } from '../../src/hook/state';
+import { recordUserSave } from '../../src/hook/userSaves';
 import { baselinePath, storageDirFor } from '../../src/shared/paths';
 import type { BaselineRecord } from '../../src/shared/types';
 
 // `git add` cannot read `unreadable`: everything else is staged by the real git, then it fails the way git does.
-const inject = vi.hoisted(() => ({ unreadable: '', hang: false, calls: [] as string[][] }));
+// `afterAdd` runs once, right after `git add -A` has read the files: somebody else writes while the snapshot goes on.
+const inject = vi.hoisted(() => ({ unreadable: '', hang: false, noVar: false, afterAdd: undefined as (() => void) | undefined, calls: [] as string[][] }));
 vi.mock('node:child_process', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:child_process')>();
   const real = actual.execFile as unknown as (...a: unknown[]) => unknown;
@@ -29,6 +33,12 @@ vi.mock('node:child_process', async (importOriginal) => {
       const rest = args.includes('-A') ? ['--', '.', `:(exclude)${inject.unreadable}`] : [];
       return real(process.execPath, ['-e', failing, file, inject.unreadable, ...args, ...rest], options, cb);
     }
+    if (inject.noVar && args.includes('var')) return real(process.execPath, ['-e', 'process.exit(129)'], options, cb);
+    if (inject.afterAdd && args.includes('-A')) {
+      const then = inject.afterAdd;
+      inject.afterAdd = undefined;
+      return real(file, args, options, (...r: unknown[]) => (then(), (cb as (...a: unknown[]) => void)(...r)));
+    }
     return real(file, args, options, cb);
   };
   return { ...actual, execFile };
@@ -42,6 +52,8 @@ let storage: string;
 beforeEach(async () => {
   inject.unreadable = '';
   inject.hang = false;
+  inject.noVar = false;
+  inject.afterAdd = undefined;
   inject.calls = [];
   proj = await fsp.mkdtemp(join(os.tmpdir(), 'cr-gproj-'));
   home = await fsp.mkdtemp(join(os.tmpdir(), 'cr-ghome-'));
@@ -431,6 +443,224 @@ describe('a copy is only made of content that was really read', () => {
     await shell(() => write('crlf.txt', 'x\r\n'));
     expect(baseline('crlf.txt')).toMatchObject({ existed: true, content: 'a\r\nb\r\n' });
     expect(baseline('same.txt')).toBeUndefined();
+  });
+});
+
+describe('git attributes outside the project, with a shadow repo made by an older version', () => {
+  const dir = () => join(storage, 'shadow.git');
+  const varCalls = () => inject.calls.filter((a) => a.includes('var')).length;
+  /** The index as 0.6.0 made it: `* text=auto` in `attributes` has changed the content. */
+  async function oldIndex(attributes: string, text = '* text=auto\n'): Promise<void> {
+    write('crlf.txt', 'a\r\nb\r\n');
+    await snapshotAll(proj, storage);
+    mkdirSync(path.dirname(attributes), { recursive: true });
+    writeFileSync(attributes, text);
+    rmSync(join(dir(), 'info', 'attributes'));
+    rmSync(join(dir(), 'index'));
+    execFileSync('git', [`--git-dir=${dir()}`, `--work-tree=${proj}`, '-c', 'core.autocrlf=false', 'add', '-A']);
+    inject.calls = [];
+  }
+  const setFile = (file: string) => execFileSync('git', [`--git-dir=${dir()}`, 'config', 'core.attributesFile', file]);
+  const exact = async () => {
+    await shell(() => write('crlf.txt', 'x\r\n'));
+    expect(baseline('crlf.txt')).toMatchObject({ existed: true, content: 'a\r\nb\r\n' });
+  };
+
+  test('core.attributesFile: the index is built again, once, with one extra git call', async () => {
+    const file = join(home, 'my attributes');
+    execFileSync('git', ['init', '-q', '--bare', '--template=', dir()]);
+    setFile(file);
+    await oldIndex(file);
+    await exact();
+    expect(varCalls()).toBe(1);
+    await snapshotAll(proj, storage);
+    expect(varCalls()).toBe(1);
+  });
+
+  test('the default file below XDG_CONFIG_HOME', async () => {
+    const before = process.env.XDG_CONFIG_HOME;
+    process.env.XDG_CONFIG_HOME = join(home, 'xdg');
+    try {
+      await oldIndex(join(home, 'xdg', 'git', 'attributes'));
+      await exact();
+    } finally {
+      if (before === undefined) delete process.env.XDG_CONFIG_HOME;
+      else process.env.XDG_CONFIG_HOME = before;
+    }
+  });
+
+  test('a git that cannot name these files: the index is built again', async () => {
+    const file = join(home, 'attributes');
+    execFileSync('git', ['init', '-q', '--bare', '--template=', dir()]);
+    setFile(file);
+    await oldIndex(file);
+    inject.noVar = true;
+    await exact();
+  });
+
+  test('files that change no content (Git for Windows has one): the index is kept', async () => {
+    const file = join(home, 'attributes');
+    execFileSync('git', ['init', '-q', '--bare', '--template=', dir()]);
+    setFile(file);
+    await oldIndex(file, '*.doc diff=astextplain\n*.png -diff\n');
+    const rm = vi.spyOn(fsp, 'rm');
+    try {
+      await snapshotAll(proj, storage);
+      expect(rm.mock.calls.map((c) => String(c[0]))).not.toContain(join(dir(), 'index'));
+    } finally {
+      rm.mockRestore();
+    }
+    expect(existsSync(join(dir(), 'info', 'attributes'))).toBe(true);
+  });
+});
+
+describe('a file that somebody else writes while the snapshot runs', () => {
+  const kinds: string[] = [];
+  const opts: ShadowOptions = { notice: (k) => void kinds.push(k) };
+  beforeEach(() => {
+    kinds.length = 0;
+    write('y.txt', 'y0');
+    write('z.txt', 'z0');
+  });
+  /** `meanwhile` runs after git has read the files and before the window's `startedAt`, `command` after it. */
+  async function during(meanwhile: () => void, command: () => void, from = 0): Promise<void> {
+    await pause();
+    const snap = (await snapshotAll(proj, storage))!;
+    await pause();
+    meanwhile();
+    await pause(120);
+    const startedAt = Date.now();
+    await pause();
+    command();
+    await diffSinceSnapshot(proj, storage, { ...snap, scan: { ...snap.scan, at: snap.scan.at - from }, startedAt }, opts);
+  }
+  const save = (rel: string, text: string) => {
+    write(rel, text);
+    recordUserSave(storage, rel, Date.now());
+  };
+  /** Times as another file system reports them, for y.txt and for files the hook makes to look at the clock. */
+  function times(change: (ms: number) => number, files = /y\.txt$|probe/): () => void {
+    const real = fsp.stat.bind(fsp);
+    const spy = vi.spyOn(fsp, 'stat').mockImplementation((async (p: Parameters<typeof fsp.stat>[0]) => {
+      const st = await real(p);
+      if (files.test(String(p))) for (const k of ['ctimeMs', 'mtimeMs', 'birthtimeMs'] as const) Object.defineProperty(st, k, { value: change(st[k]) });
+      return st;
+    }) as typeof fsp.stat);
+    return () => spy.mockRestore();
+  }
+
+  test('saved in the editor, and the command leaves it alone: no copy and no notice', async () => {
+    await during(() => save('y.txt', 'mine'), () => write('z.txt', 'z1'));
+    expect(baseline('y.txt')).toBeUndefined();
+    expect(baseline('z.txt')).toMatchObject({ existed: true, content: 'z0' });
+    expect(kinds).toEqual([]);
+    expect(readdirSync(proj).sort()).toEqual(['y.txt', 'z.txt']);
+  });
+
+  test('written by another program (no recorded save), and the command leaves it alone: no copy', async () => {
+    await during(() => write('y.txt', 'mine'), () => write('z.txt', 'z1'));
+    expect(baseline('y.txt')).toBeUndefined();
+    expect(baseline('z.txt')).toMatchObject({ existed: true, content: 'z0' });
+  });
+
+  test('saved in the editor, then changed by the command: no copy, and a notice', async () => {
+    await during(() => save('y.txt', 'mine'), () => write('y.txt', 'by the command'));
+    expect(baseline('y.txt')).toBeUndefined();
+    expect(kinds).toEqual(['fill-incomplete']);
+  });
+
+  test('saved in the editor, then deleted by the command: a copy, because Undo overwrites nothing, and a notice', async () => {
+    await during(() => save('z.txt', 'mine'), () => rmSync(join(proj, 'z.txt')));
+    expect(baseline('z.txt')).toMatchObject({ existed: true, content: 'z0' });
+    expect(kinds).toEqual(['fill-incomplete']);
+  });
+
+  test('a new file saved in the editor, then replaced by the command: no copy, or Undo would delete it', async () => {
+    await during(() => save('new.txt', 'mine'), () => replace('new.txt', 'by the command'));
+    expect(baseline('new.txt')).toBeUndefined();
+    expect(kinds).toEqual(['fill-incomplete']);
+  });
+
+  test('git init by the command: the same rule', async () => {
+    write('sub/y.txt', 'y0');
+    write('sub/z.txt', 'z0');
+    await during(() => save('sub/y.txt', 'mine'), () => (gitInit('sub'), write('sub/z.txt', 'z1')));
+    expect(baseline('sub/y.txt')).toBeUndefined();
+    expect(baseline('sub/z.txt')).toMatchObject({ existed: true, content: 'z0' });
+  });
+
+  const old = new Date(Date.now() - 86_400_000);
+  const real: Record<string, () => void> = {
+    'a write': () => write('y.txt', 'y1'),
+    'a replace by rename': () => replace('y.txt', 'y1'),
+    'a write that sets an old modified time (cp -p, tar)': () => (write('y.txt', 'y1'), utimesSync(join(proj, 'y.txt'), old, old)),
+    // Windows copies the change time too: y.txt then looks as if nobody had touched it since the source was made.
+    'a copy of an old file (copy, Copy-Item, robocopy)': () => copyFileSync(join(home, 'template.txt'), join(proj, 'y.txt')),
+  };
+  for (const [what, command] of Object.entries(real)) {
+    test(`a change by the command is recorded: ${what}`, async () => {
+      writeFileSync(join(home, 'template.txt'), 'y1');
+      utimesSync(join(home, 'template.txt'), old, old); // git compares the modified time in whole seconds
+      await pause(150);
+      await during(() => {}, command);
+      expect(baseline('y.txt')).toMatchObject({ existed: true, content: 'y0' });
+    });
+  }
+
+  const disks: Record<string, (ms: number) => number> = {
+    'steps of 1 second': (ms) => Math.floor(ms / 1000) * 1000,
+    'steps of 2 seconds': (ms) => Math.floor(ms / 2000) * 2000,
+    'no times at all': () => 0,
+    'a clock that is 5 seconds behind': (ms) => ms - 5000,
+  };
+  for (const [what, change] of Object.entries(disks)) {
+    test(`a disk with ${what}: a change by the command is recorded, a file saved in the editor gets no copy`, async () => {
+      const undo = times(change);
+      try {
+        await during(() => {}, () => write('y.txt', 'y1'), 20_000);
+        expect(baseline('y.txt')).toMatchObject({ existed: true, content: 'y0' });
+        rmSync(join(storage, 'baselines'), { recursive: true });
+        await during(() => save('y.txt', 'mine'), () => {}, 20_000);
+        expect(baseline('y.txt')).toBeUndefined();
+      } finally {
+        undo();
+      }
+    });
+  }
+
+  test('whole seconds are never trusted, also when the clock test happens to fit', async () => {
+    const undo = times((ms) => Math.floor(ms / 1000) * 1000, /y\.txt$/);
+    try {
+      await during(() => {}, () => write('y.txt', 'y1'), 20_000);
+      expect(baseline('y.txt')).toMatchObject({ existed: true, content: 'y0' });
+    } finally {
+      undo();
+    }
+  });
+
+  test('through the hook, alone and while an older background call is open', async () => {
+    const env = { ...process.env, CLAUDE_REVIEW_HOME: home, CLAUDE_PROJECT_DIR: proj };
+    const ev = (event: string, id?: string, background = false) =>
+      runHook(['--claude-review', event], JSON.stringify({ session_id: 's', ...(id ? { tool_name: 'Bash', tool_use_id: id, tool_input: { command: 'x', run_in_background: background } } : {}) }), env);
+    await ev('UserPromptSubmit');
+    inject.afterAdd = () => save('y.txt', 'mine 1');
+    await ev('PreToolUse', 'one');
+    expect(inject.afterAdd).toBeUndefined();
+    await pause();
+    write('z.txt', 'z1');
+    await ev('PostToolUse', 'one');
+    expect(baseline('y.txt')).toBeUndefined();
+    expect(baseline('z.txt')).toMatchObject({ existed: true, content: 'z0' });
+    await ev('PreToolUse', 'bg', true);
+    inject.afterAdd = () => save('y.txt', 'mine 2');
+    await ev('PreToolUse', 'two');
+    await pause();
+    write('w.txt', 'new');
+    await ev('PostToolUse', 'two');
+    await ev('Stop');
+    expect(baseline('y.txt')).toBeUndefined();
+    expect(baseline('w.txt')).toMatchObject({ existed: false });
+    expect(readNotices(storage)).toEqual([]);
   });
 });
 
