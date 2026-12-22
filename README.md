@@ -225,14 +225,16 @@ Stale Review, Clean Up Storage and Remove Hooks From All Folders (see "Storage")
   next prompt. `hook.log` records `auto-kept N pending file(s) from the previous prompt`.
 - **After Esc or an API error.** With Claude Code 2.1.335 or later the review unlocks right away, so you can Keep or
   Undo at once. Older versions do not report an interrupted turn: the review stays locked until the next turn in this
-  folder ends normally, or until you unlock it (see "Stale review and Unlock").
+  folder ends normally, or until you unlock it (see "Stale review and Unlock"). The version of the Claude Code extension
+  in this editor counts; with only the Claude Code CLI, the rules for older versions apply.
   With every version, the interrupted turn's changes are not auto-kept by the next prompt: they stay pending and show
   together with that prompt's changes, until the first prompt after a turn that ends normally. This also holds after
   several interruptions in a row, and in other open folders that turn changed.
   Each Claude session is tracked on its own: a normal end in one session does not free another session's interrupted
   changes. With Claude Code 2.1.335 or later, a folder also stays locked while another session is still working in it;
   a session without any sign of life for 30 minutes no longer counts. With older versions, a normal end in one session
-  unlocks the folder for all. A prompt or the end of a turn in one session does not touch the other session's running
+  unlocks the folder for all, and shell changes the other session makes after that are not recorded until its next
+  prompt. A prompt or the end of a turn in one session does not touch the other session's running
   shell calls, and another open folder that both changed stays locked until both are done.
   Changes are also left pending when a folder's lock stays busy or the hook runs out of time (both logged).
 
@@ -295,6 +297,8 @@ Undo restores it. Turns that never run a shell pay nothing.
   made.
 - While one session's shell call runs, another session's prompt does not auto-keep what changed since that call started.
   It stays pending until a later prompt.
+- When one session edits a file that the other session's running shell call has already changed, the saved copy holds the
+  file with that change. Undo goes back to that state, not to the one before the shell call.
 - A shell call of a session that shows no sign of life for 30 minutes (for example because it waits for your permission)
   may not be recorded when another session works in the same folder in the meantime.
 - **After an extension update**, the hook entries of projects that are not open in the editor still point into the
@@ -321,8 +325,7 @@ Undo restores it. Turns that never run a shell pay nothing.
 - On a network share whose clock is ahead of your PC's, new files made by shell commands do not show as added, and the
   same warning appears. The clock is only checked when the disk is tested. If it runs ahead later, a file made shortly
   before a shell command can show as added, and Undo deletes it.
-- On Linux, a snapshot does not know the files in a folder you cannot open (for example one owned by root). If one shell
-  call makes the folder readable and also replaces a file in it, that file can show as added, and Undo deletes it.
+- A snapshot does not know the files in a folder you cannot open (for example one owned by root). If one shell call makes the folder readable and also replaces a file in it, that file can show as added, and Undo deletes it.
 - Tools that give new files old timestamps also make them not show as added: on macOS, `tar x`, `unzip`, `cp -p`,
   `rsync -a` and npm's package extraction (setting an old modified time pulls the creation time back); on Windows,
   `robocopy /COPY:T`.

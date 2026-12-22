@@ -13,6 +13,8 @@ import type { CurrentFileIO } from './io';
 
 /** How long a copy captured after the last turn ended waits for its edit. */
 const LATE_COPY_MS = 10 * 60_000;
+/** Copies that Keep All deletes at the same time. */
+const KEEP_GROUP = 16;
 
 /** Thrown by every mutating operation while Claude is running (state.json running=true). */
 export class ReviewLockedError extends Error {
@@ -144,8 +146,8 @@ function analyze(rec: BaselineRecord, cur: Buffer | undefined): Analysis {
 /**
  * Turns saved baselines + current files into pending files and performs every Accept/Reject.
  *
- * - Mutating ops run one at a time (promise-chain mutex). Each op refreshes first, throws
- *   ReviewLockedError while running, and refreshes again afterwards.
+ * - Mutating ops run one at a time (promise-chain mutex). Each op refreshes first (Keep All only when a turn has
+ *   started or ended since the last refresh), throws ReviewLockedError while running, and refreshes again afterwards.
  * - Hunk ops never use the cached `files`: they re-read baseline + current, recompute hunks,
  *   look up the id (missing = StaleHunkError) and apply to the very string they diffed.
  * - `refresh()` calls are serialized among themselves (separate chain, so an op calling
@@ -161,6 +163,8 @@ export class ReviewStore {
   private readonly opReads = new Set<string>();
   private _files: readonly PendingFile[] = [];
   private _running = false;
+  /** At least one refresh has completed, so `files` is a real list. */
+  private refreshed = false;
   private _stateUpdatedAt = '';
   private _turnStartedAt: number | undefined;
   private baseTexts = new Map<string, string>();
@@ -251,7 +255,7 @@ export class ReviewStore {
   }
 
   acceptAll(): Promise<void> {
-    return this.mutate(() => this.forEachFile('accept', (rel) => this.acceptFileUnlocked(rel)));
+    return this.mutate(() => this.keepListed(), { trustList: true });
   }
 
   rejectAll(): Promise<void> {
@@ -260,7 +264,7 @@ export class ReviewStore {
 
   /** Keep / Undo every binary file of this folder (also those the Review tab hides). */
   acceptBinaries(): Promise<void> {
-    return this.mutate(() => this.forEachFile('accept', (rel) => this.acceptFileUnlocked(rel), true));
+    return this.mutate(() => this.keepListed(true), { trustList: true });
   }
 
   rejectBinaries(): Promise<void> {
@@ -269,9 +273,10 @@ export class ReviewStore {
 
   // ---- internals ----
 
-  private mutate(fn: () => Promise<void>): Promise<void> {
+  /** `trustList`: skip the refresh before the op when no turn has started or ended since the last one. */
+  private mutate(fn: () => Promise<void>, opts: { trustList?: boolean } = {}): Promise<void> {
     const run = this.opChain.then(async () => {
-      await this.refresh();
+      if (!(opts.trustList && (await this.listIsCurrent()))) await this.refresh();
       if (this._running) throw new ReviewLockedError();
       try {
         await fn();
@@ -287,6 +292,37 @@ export class ReviewStore {
     });
     this.opChain = run.catch(() => undefined);
     return run;
+  }
+
+  private async listIsCurrent(): Promise<boolean> {
+    if (!this.refreshed || this._running) return false;
+    const state = await readState(this.storageDir);
+    return !state.running && state.updatedAt === this._stateUpdatedAt;
+  }
+
+  /**
+   * Keep every listed file. Keep only deletes copies and never touches a file, so nothing is read or compared again: with
+   * hundreds of files that took seconds. A change that is not in the list yet stays pending.
+   */
+  private async keepListed(binariesOnly = false): Promise<void> {
+    const listed = this._files.filter((f) => !binariesOnly || f.kind === 'binary').map((f) => f.relPath);
+    const errors: unknown[] = [];
+    const relPaths: string[] = [];
+    for (let i = 0; i < listed.length; i += KEEP_GROUP) {
+      if ((await readState(this.storageDir)).running) {
+        errors.push(new ReviewLockedError());
+        relPaths.push(listed[i]);
+        break;
+      }
+      const group = listed.slice(i, i + KEEP_GROUP);
+      const results = await Promise.allSettled(group.map((rel) => this.deleteBaseline(rel)));
+      results.forEach((res, k) => {
+        if (res.status === 'fulfilled') return;
+        errors.push(res.reason);
+        relPaths.push(group[k]);
+      });
+    }
+    if (errors.length > 0) throw new BatchError(errors, relPaths, `Failed to accept ${errors.length} of ${plural(listed.length, 'file')}`);
   }
 
   private async forEachFile(verb: string, op: (relPath: string) => Promise<void>, binariesOnly = false): Promise<void> {
@@ -425,6 +461,7 @@ export class ReviewStore {
     files.sort((x, y) => (x.relPath < y.relPath ? -1 : x.relPath > y.relPath ? 1 : 0));
 
     this._files = files;
+    this.refreshed = true;
     this._running = running;
     this._stateUpdatedAt = state.updatedAt;
     this._turnStartedAt = state.turnStartedAt;

@@ -11,10 +11,13 @@
   with its pointer text. Copies now hold the exact bytes. The first shell command after the update can take longer in
   these projects.
 - Fixed: Undo of a changed symbolic link could overwrite the file it points to. Such links are no longer shown.
+- **Keep All** no longer takes seconds with many files: 200 files took 2 to 4 seconds in a test, now 0.1. It keeps the
+  changes you see; one that arrives at that moment stays pending.
 - With Claude Code 2.1.335 or later, the review unlocks as soon as you press Esc, a turn ends with an API error, or you
   close or clear a session while Claude works. So Undo works at once. The interrupted turn's changes stay pending, as
   before. Existing projects get the three new hook entries (`Interrupt`, `StopFailure`, `SessionEnd`) when the extension
-  starts. With older versions the review still stays locked after Esc.
+  starts. With older versions the review still stays locked after Esc. The version of the Claude Code extension in this
+  editor counts; with only the Claude Code CLI, the rules for older versions apply.
 - Two Claude sessions in one folder: interrupted changes of one session are no longer kept because the other session
   ended normally. With Claude Code 2.1.335 or later, the folder also stays locked until both have ended their turn; a
   session that shows no sign of life for 30 minutes no longer counts.
@@ -37,8 +40,8 @@
 - Compact Storage stops as soon as Claude needs the folder, so shell changes are much less often missed because of it.
   It also leaves a repo alone while git is still indexing it.
 - Compact Storage no longer refuses a folder because of a shell call that was interrupted more than a day ago.
-- New files made by shell commands now show as added on disks that store times in steps of 1 or 2 seconds. The first
-  shell command on such a disk takes about 2 seconds longer.
+- New files made by shell commands now mostly show as added on disks that store times in steps of 1 or 2 seconds. One
+  made in the first 2 seconds of a command may not. The first shell command on such a disk takes about 2 seconds longer.
 - The creation-time test is stricter, so Undo does not delete an old file by mistake: it also rejects drives whose
   creation time changes when a file is written, and network shares whose clock is ahead of your PC's when tested. Every
   disk is tested once more after the update.

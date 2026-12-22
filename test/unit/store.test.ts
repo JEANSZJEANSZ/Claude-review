@@ -8,7 +8,7 @@ import { StaleHunkError } from '../../src/core/apply';
 import { baselinePath, storageDirFor } from '../../src/shared/paths';
 import type { BaselineRecord } from '../../src/shared/types';
 import { nodeFileIO, type CurrentFileIO } from '../../src/store/io';
-import { ReviewLockedError, ReviewStore } from '../../src/store/store';
+import { BatchError, ReviewLockedError, ReviewStore } from '../../src/store/store';
 
 let proj: string;
 let home: string;
@@ -428,6 +428,85 @@ describe('ReviewStore', () => {
     await store.acceptAll();
     expect(store.files).toEqual([]);
     expect(read(proj, 'a.txt')).toBe('y\n');
+  });
+
+  describe('acceptAll with many files', () => {
+    const N = 40;
+    const rel = (i: number) => `f${String(i).padStart(2, '0')}.txt`;
+    const names = () => Array.from({ length: N }, (_, i) => rel(i)).filter((r) => baselineExists(r));
+
+    async function many(): Promise<{ s: ReviewStore; reads: string[] }> {
+      for (let i = 0; i < N; i++) {
+        write(proj, rel(i), 'x\n');
+        await capture(rel(i));
+        write(proj, rel(i), 'y\n');
+      }
+      const reads: string[] = [];
+      const s = new ReviewStore({ projectDir: proj, storageDir, io: { ...nodeFileIO, read: (p, o) => (reads.push(p), nodeFileIO.read(p, o)) } });
+      await s.refresh();
+      expect(s.files).toHaveLength(N);
+      reads.length = 0;
+      return { s, reads };
+    }
+
+    test('does not read or compare the files again: Keep only deletes the copies', async () => {
+      const { s, reads } = await many();
+      await s.acceptAll();
+      expect(reads).toEqual([]);
+      expect(names()).toEqual([]);
+      expect(s.files).toEqual([]);
+    });
+
+    test('a change the list does not show yet stays pending', async () => {
+      const { s } = await many();
+      write(proj, 'late.txt', 'x\n');
+      await capture('late.txt');
+      write(proj, 'late.txt', 'y\n');
+      await s.acceptAll();
+      expect(names()).toEqual([]);
+      expect(s.files.map((f) => f.relPath)).toEqual(['late.txt']);
+    });
+
+    test('a turn that ran since the list was made: the list is made again first', async () => {
+      const { s } = await many();
+      write(proj, 'late.txt', 'x\n');
+      await capture('late.txt');
+      write(proj, 'late.txt', 'y\n');
+      await writeState(storageDir, false);
+      await s.acceptAll();
+      expect(s.files).toEqual([]);
+      expect(baselineExists('late.txt')).toBe(false);
+    });
+
+    test('stops when Claude starts in the middle; the rest stays pending and is named', async () => {
+      const { s } = await many();
+      const inner = s as unknown as { deleteBaseline(relPath: string): Promise<void> };
+      const real = inner.deleteBaseline.bind(s);
+      inner.deleteBaseline = async (r) => {
+        await real(r);
+        if (r === rel(0)) await writeState(storageDir, true);
+      };
+      const err: unknown = await s.acceptAll().catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(BatchError);
+      expect((err as BatchError).errors[0]).toBeInstanceOf(ReviewLockedError);
+      const left = names();
+      expect(left.length).toBeGreaterThan(0);
+      expect(left.length).toBeLessThan(N);
+      expect((err as BatchError).relPaths).toEqual([left[0]]);
+    });
+
+    test('a copy that cannot be deleted is named, the others are kept', async () => {
+      const { s } = await many();
+      const inner = s as unknown as { deleteBaseline(relPath: string): Promise<void> };
+      const real = inner.deleteBaseline.bind(s);
+      inner.deleteBaseline = async (r) => {
+        if (r === rel(3)) throw new Error('disk error');
+        await real(r);
+      };
+      const err: unknown = await s.acceptAll().catch((e: unknown) => e);
+      expect((err as BatchError).relPaths).toEqual([rel(3)]);
+      expect(s.files.map((f) => f.relPath)).toEqual([rel(3)]);
+    });
   });
 
   test('corrupt baseline JSON is skipped, not deleted', async () => {
