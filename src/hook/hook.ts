@@ -24,7 +24,7 @@ import { SNAPSHOT_BUDGET_MS, diffSinceSnapshot, fillBaselinesFromSnapshot, maybe
 import { readState, readTurn, updateState, writeState } from './state';
 import {
   addLink, callsAfter, claimedLinks, dropDeadTurns, dropLinks, endAllTurns, endTurn, filterCalls, linkedByOther, linksOf, openTurn, othersCalls, pendingSince, releaseLock, rivalCall,
-  touchTurn, turnStart, unfinishedFrom,
+  historyStart, touchTurn, turnStart, unfinishedFrom,
 } from './turns';
 import { clearUserSaves, editorSaveSkip, readUserSaves } from './userSaves';
 
@@ -249,12 +249,14 @@ async function markDropped(ctx: Ctx, dir: string, turn: Turn | undefined): Promi
   }
 }
 
-async function writeMissed(ctx: Ctx): Promise<void> {
+/** Write the noted marks, only that of `only` when given. */
+async function writeMissed(ctx: Ctx, only?: string): Promise<void> {
   for (const [dir, projectDir] of ctx.missed) {
+    if (only !== undefined && dir !== only) continue;
     const turn = await historyTurn(ctx, dir, ctx.sessionId);
     if (turn) await markIncomplete(dir, projectDir, turn, ctx.shadowLog);
+    ctx.missed.delete(dir);
   }
-  ctx.missed.clear();
 }
 
 /** The `notice` callback for one folder: appends to its notices.json; a failed write is only logged. */
@@ -468,6 +470,8 @@ interface Ending {
   sessionId?: string;
   /** Start of the session's turn; 0 when none was recorded. */
   startedAt: number;
+  /** Its history entry. */
+  turnId?: string;
   how: 'finished' | 'interrupted';
 }
 
@@ -524,13 +528,13 @@ async function releaseStrays(sd: string, ctx: Ctx, until: number): Promise<void>
 
 /** Note the end of the turn in one folder's history. Call under that folder's lock. */
 async function endHistory(dir: string, projectDir: string | undefined, ctx: Ctx, end: Ending, until: number): Promise<void> {
-  if (!end.sessionId || !end.startedAt) return;
+  if (!end.turnId) return;
   try {
     // After a new prompt the files no longer show what this turn left behind.
     const files = sameTurn(await readState(end.sd), end);
     // The folder's own share of the run, but never nothing, and never into the time kept back for the unlock.
     const deadline = Math.min(ctx.deadline - UNLOCK_RESERVE_MS, Date.now() + HISTORY_END_MS, Math.max(until, Date.now() + HISTORY_END_MIN_MS));
-    await endTurnHistory(dir, projectDir ?? (await projectOf(dir)), turnIdOf(end.startedAt, end.sessionId), { how: end.how, files, deadline, log: ctx.shadowLog });
+    await endTurnHistory(dir, projectDir ?? (await projectOf(dir)), end.turnId, { how: end.how, files, deadline, log: ctx.shadowLog });
   } catch (e) {
     ctx.shadowLog(`history: ${(e as Error)?.message ?? String(e)}`);
   }
@@ -634,6 +638,7 @@ async function finishFolder(dir: string, projectDir: string | undefined, fill: b
     } catch (e) {
       shadowLog(`stop fill error (${dir}): ${(e as Error)?.message ?? String(e)}`);
     }
+    await writeMissed(ctx, dir); // before the unlock: the views read the history then
     await endHistory(dir, projectDir, ctx, end, deadline);
     await unlock();
     return true;
@@ -664,13 +669,13 @@ async function endSession(sd: string, projectDir: string, ctx: Ctx): Promise<voi
   const goesOn = (st: ReviewState) => st.turns?.[sessionId!]?.open || st.turns?.[sessionId!]?.unreported;
   const st = await readState(sd);
   if (!sessionId || !goesOn(st)) return; // nothing to end: create and write nothing
-  const startedAt = turnStart(st, sessionId);
+  const turn = turnOf(sessionId, st.turns?.[sessionId]);
   // Calls that are still open are never recorded now.
   if (Object.values(st.calls ?? {}).some((w) => w.sessionId === sessionId)) missed(ctx, sd, projectDir);
   await writeMissed(ctx);
-  if (startedAt) {
-    for (const dir of await foldersWithTurn(storageRoot(ctx.env), turnIdOf(startedAt, sessionId))) {
-      await endTurnHistory(dir, undefined, turnIdOf(startedAt, sessionId), { how: 'interrupted', files: false, deadline: ctx.deadline, log: shadowLog });
+  if (turn) {
+    for (const dir of await foldersWithTurn(storageRoot(ctx.env), turn.turnId)) {
+      await endTurnHistory(dir, undefined, turn.turnId, { how: 'interrupted', files: false, deadline: ctx.deadline, log: shadowLog });
     }
   }
   let linked: string[] = [];
@@ -907,7 +912,10 @@ export async function runHook(argv: string[], stdinText: string, env: NodeJS.Pro
       }
       try {
         // Editor saves belong to the call that is about to run, or to one of another session that still runs.
-        if (Object.keys(othersCalls(st0.calls, st0.turns, sessionId, Date.now())).length === 0) clearUserSaves(sd);
+        // Another chat at work also needs the saves since its turn began: they tell which files hold the user's edits.
+        const alive = dropDeadTurns(st0, Date.now(), sessionId);
+        const busy = Object.entries(alive.turns ?? {}).some(([id, t]) => id !== sessionId && t.open) || (st0.running && !!st0.lockedBy && st0.lockedBy !== sd);
+        if (!busy && Object.keys(othersCalls(st0.calls, st0.turns, sessionId, Date.now())).length === 0) clearUserSaves(sd);
       } catch (e) {
         shadowLog(`clearing user saves failed: ${(e as Error)?.message ?? String(e)}`);
       }
@@ -920,13 +928,15 @@ export async function runHook(argv: string[], stdinText: string, env: NodeJS.Pro
       if (carry && leftover.length > 0) shadowLog(`the previous turn did not reach Stop; changes it made in ${plural(leftover.length, 'other folder')} stay pending until the next prompt after a normal Stop`);
       /** Under `dir`'s lock: apply its history limits, keeping every turn that may still run. */
       const trim = async (dir: string): Promise<void> => {
+        const limits = await historyLimits(dir);
+        if (!limits.known) return; // the defaults may be far below what the user set
         const running = new Set<string>();
         const own = await readState(dir);
         const states = [own, await readState(sd), ...(own.lockedBy && own.lockedBy !== sd ? [await readState(own.lockedBy)] : [])];
         for (const st of states) {
-          for (const [id, t] of Object.entries(st.turns ?? {})) if (t.open) running.add(turnIdOf(t.startedAt, id));
+          for (const [id, t] of Object.entries(st.turns ?? {})) if (t.open) running.add(turnIdOf(historyStart(t), id));
         }
-        await trimHistory(dir, { ...(await historyLimits(dir)), running, deadline: keepBy, log: shadowLog });
+        await trimHistory(dir, { ...limits, running, deadline: keepBy, log: shadowLog });
       };
       for (const dir of new Set([...windows.keys(), ...leftover])) {
         const win = windows.get(dir);
@@ -1004,6 +1014,7 @@ export async function runHook(argv: string[], stdinText: string, env: NodeJS.Pro
       // Taken now: what this run records must not move to a turn that begins while it works.
       const turn = turnOf(sessionId, sessionId ? stopState.turns?.[sessionId] : undefined);
       if (turn) ctx.turns.set(turn.sessionId, turn);
+      end.turnId = turn?.turnId;
       const linked = linksOf(stopState, sessionId);
       const stopBy = runDeadline - UNLOCK_RESERVE_MS;
       // The session's linked list stays recorded until every linked folder is done, so a hook killed mid-way
@@ -1038,9 +1049,9 @@ export async function runHook(argv: string[], stdinText: string, env: NodeJS.Pro
         }
       }
       // Folders the turn edited without linking them (another session was busy there) have history of it too.
-      if (sessionId && end.startedAt) {
+      if (end.turnId) {
         const done = new Set([sd, ...linked].map((d) => path.resolve(d)));
-        for (const dir of await foldersWithTurn(storageRoot(env), turnIdOf(end.startedAt, sessionId))) {
+        for (const dir of await foldersWithTurn(storageRoot(env), end.turnId)) {
           if (done.has(path.resolve(dir))) continue;
           await lockedOrAnyway(dir, 'ending the turn', shadowLog, async () => endHistory(dir, await projectOf(dir), ctx, end, stopBy));
         }

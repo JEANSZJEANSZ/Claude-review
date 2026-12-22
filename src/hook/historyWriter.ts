@@ -4,14 +4,16 @@
 import crypto from 'node:crypto';
 import { promises as fsp } from 'node:fs';
 import path from 'node:path';
-import { contentTime, copyPath, historyDir, parseTurnRecord, turnDir, turnIdOf, turnPath } from '../shared/history';
-import { baselinePath, storageDirFor, toRelPath } from '../shared/paths';
+import { contentTime, copyPath, historyDir, isTurnId, parseTurnRecord, turnDir, turnIdOf, turnPath } from '../shared/history';
+import { baselinePath, fileId, storageDirFor, toRelPath } from '../shared/paths';
 import { isBaselineRecord, recordHash, sha256 } from '../shared/record';
 import { retryTransient } from '../shared/retry';
 import type { BaselineRecord, TurnEntry, TurnRecord } from '../shared/types';
 import { listTurns, readCopyFile, type StoredTurn } from '../store/history';
 import { encodeContent } from './capture';
-import { TURN_DEAD_MS } from './turns';
+import { withSnapshotLock } from './shadow';
+import { TURN_DEAD_MS, historyStart } from './turns';
+import { USER_SAVES_CAP, editorSaveSkip, readUserSaves } from './userSaves';
 
 export const DEFAULT_MAX_TURNS = 20;
 export const DEFAULT_MAX_MB = 200;
@@ -22,28 +24,38 @@ type Log = (message: string) => void;
 export interface Turn {
   turnId: string;
   sessionId: string;
+  /** The start that history sorts by (see historyStart). */
   startedAt: number;
+  /** The start by the clock, for comparing with the times of copies. */
+  since: number;
   prompt: string;
 }
 
 /** Undefined when no turn of the session is recorded: then there is nothing to file a copy under. */
 export function turnOf(sessionId: string | undefined, entry: TurnEntry | undefined): Turn | undefined {
   if (!sessionId || !entry || !(entry.startedAt > 0)) return undefined;
-  return { turnId: turnIdOf(entry.startedAt, sessionId), sessionId, startedAt: entry.startedAt, prompt: entry.prompt ?? '' };
+  const startedAt = historyStart(entry);
+  return { turnId: turnIdOf(startedAt, sessionId), sessionId, startedAt, since: entry.startedAt, prompt: entry.prompt ?? '' };
 }
 
-/** The folder's limits from config.json; missing or invalid means the default. maxTurns 0: history is off. */
-export async function historyLimits(storageDir: string): Promise<{ maxTurns: number; maxBytes: number }> {
+/**
+ * The folder's limits from config.json. A number outside its range is moved into it; anything else means the default,
+ * also a negative number: only 0 turns history off.
+ * maxTurns 0: history is off. `known`: config.json says both limits; without that the defaults may be far below what the
+ * user set, so nothing is trimmed.
+ */
+export async function historyLimits(storageDir: string): Promise<{ maxTurns: number; maxBytes: number; known: boolean }> {
   let cfg: { historyMaxTurns?: unknown; historyMaxMB?: unknown } | null = null;
   try {
     cfg = JSON.parse(await fsp.readFile(path.join(storageDir, 'config.json'), 'utf8'));
   } catch {
-    // missing or unreadable
+    // missing, unreadable or being written
   }
-  const num = (v: unknown, min: number, max: number, dflt: number) => (typeof v === 'number' && Number.isFinite(v) && v >= min && v <= max ? v : dflt);
+  const num = (v: unknown, min: number, max: number, dflt: number) => (typeof v === 'number' && v >= 0 ? Math.min(max, Math.max(min, v)) : dflt);
   return {
     maxTurns: Math.floor(num(cfg?.historyMaxTurns, 0, 200, DEFAULT_MAX_TURNS)),
     maxBytes: num(cfg?.historyMaxMB, 10, 5000, DEFAULT_MAX_MB) * 1024 * 1024,
+    known: cfg?.historyMaxTurns !== undefined && cfg?.historyMaxMB !== undefined,
   };
 }
 
@@ -135,12 +147,44 @@ async function readRecord(dir: string, turnId: string): Promise<TurnRecord | und
   }
 }
 
+/** Write a copy. The records are made again with every try, so that a folder deleted meanwhile never comes back without them. */
+async function inEntry(dir: string, projectDir: string, turn: Turn, relPath: string, write: (target: string) => Promise<unknown>): Promise<void> {
+  const target = copyPath(dir, turn.turnId, relPath);
+  await inFolder(path.dirname(target), async () => {
+    await ensureRecord(dir, projectDir, turn, false);
+    await write(target);
+  });
+}
+
+/** How long a change to turn.json waits for another one. */
+const RECORD_WAIT_MS = 5000;
+
+/**
+ * Change turn.json. Its own lock, because hooks write it with and without the folder's lock: a mark must not put back the
+ * record that the end of the turn has just replaced. `change` returning undefined writes nothing.
+ */
+async function updateRecord(dir: string, turnId: string, change: (record: TurnRecord) => TurnRecord | undefined): Promise<void> {
+  if (!(await exists(turnPath(dir, turnId)))) return;
+  const done = await withSnapshotLock(
+    turnDir(dir, turnId),
+    async () => {
+      const record = await readRecord(dir, turnId);
+      const next = record && change(record);
+      if (next) await replaceFile(turnPath(dir, turnId), JSON.stringify(next));
+      return true;
+    },
+    RECORD_WAIT_MS,
+  );
+  if (!done) throw new Error('turn.json is busy');
+}
+
+const markRecord = (dir: string, turnId: string): Promise<void> => updateRecord(dir, turnId, (r) => (r.incomplete ? undefined : { ...r, incomplete: true }));
+
 /** Some changes of this turn may not be saved. Creates the entry, so that a turn whose changes were all missed still says so. */
 export async function markIncomplete(dir: string, projectDir: string, turn: Turn, log: Log = () => {}): Promise<void> {
   try {
     if ((await ensureRecord(dir, projectDir, turn, true)) === 'created') return;
-    const record = await readRecord(dir, turn.turnId);
-    if (record && !record.incomplete) await replaceFile(turnPath(dir, turn.turnId), JSON.stringify({ ...record, incomplete: true }));
+    await markRecord(dir, turn.turnId);
   } catch (e) {
     log(`history: cannot mark the turn incomplete: ${message(e)}`);
   }
@@ -148,11 +192,40 @@ export async function markIncomplete(dir: string, projectDir: string, turn: Turn
 
 const exists = (file: string): Promise<boolean> => fsp.access(file).then(() => true, () => false);
 
+/**
+ * The file as it was before the turn could not be saved. An empty copy reads as damaged, so Restore says that it leaves
+ * the file alone instead of taking a later state for the earlier one.
+ */
+async function block(dir: string, projectDir: string, turn: Turn, relPath: string, log: Log): Promise<void> {
+  await inEntry(dir, projectDir, turn, relPath, (target) => createExclusive(target, '')).catch(() => {});
+  await markIncomplete(dir, projectDir, turn, log);
+}
+
 async function failed(dir: string, projectDir: string, turn: Turn, relPath: string, e: unknown, log: Log): Promise<void> {
   log(`history: cannot save ${relPath}: ${message(e)}`);
-  // An empty copy reads as damaged, so Restore leaves the file alone instead of taking a later state for the earlier one.
-  await createExclusive(copyPath(dir, turn.turnId, relPath), '').catch(() => {});
-  await markIncomplete(dir, projectDir, turn, log);
+  await block(dir, projectDir, turn, relPath, log);
+}
+
+/** An entry of `TurnRecord.files`; `redo`: the turn changed the file again after an end, so the next end hashes it. */
+type FileHashes = { before: string | null; after?: string | null; redo?: true };
+
+/**
+ * The turn is about to change (or has just changed) a file after an end of it was recorded. `pre`: the hash before that
+ * change; `isNew`: the turn's first copy of the file was saved just now. When the file then differs from what the turn left, somebody else wrote it, and its `after` stays unknown.
+ */
+async function reopen(dir: string, turnId: string, relPath: string, pre: string | null, isNew: boolean): Promise<void> {
+  if ((await readRecord(dir, turnId))?.endedAt === undefined) return; // the usual case: the turn has not ended
+  const copy = isNew ? await readCopyFile(copyPath(dir, turnId, relPath)) : undefined;
+  if (typeof copy === 'string') return;
+  await updateRecord(dir, turnId, (r) => {
+    const files: Record<string, FileHashes> = { ...r.files };
+    const key = Object.keys(files).find((k) => fileId(k) === fileId(relPath)) ?? relPath;
+    const entry = files[key];
+    if (copy) files[key] = { before: recordHash(copy), redo: true };
+    else if (entry?.after !== undefined) files[key] = { before: entry.before, ...(entry.after === pre ? { redo: true } : {}) };
+    else return undefined;
+    return { ...r, files };
+  });
 }
 
 function copyRecord(relPath: string, buf: Buffer | undefined, sessionId: string, contentAt: number | undefined, mode: number | undefined): BaselineRecord {
@@ -173,7 +246,7 @@ async function pendingOfTurn(dir: string, turn: Turn, relPath: string): Promise<
   try {
     const rec: unknown = JSON.parse(await fsp.readFile(file, 'utf8'));
     if (!isBaselineRecord(rec) || rec.sessionId !== turn.sessionId) return undefined;
-    return Date.parse(rec.capturedAt) >= turn.startedAt && contentTime(rec) >= turn.startedAt ? file : undefined;
+    return Date.parse(rec.capturedAt) >= turn.since && contentTime(rec) >= turn.since ? file : undefined;
   } catch {
     return undefined;
   }
@@ -185,17 +258,21 @@ async function pendingOfTurn(dir: string, turn: Turn, relPath: string): Promise<
  */
 export async function copyBeforeEdit(dir: string, projectDir: string, turn: Turn, relPath: string, log: Log = () => {}): Promise<void> {
   try {
-    const target = copyPath(dir, turn.turnId, relPath);
-    if (await exists(target)) return;
     const abs = path.join(projectDir, ...relPath.split('/'));
+    const had = await exists(copyPath(dir, turn.turnId, relPath));
+    if (had) {
+      if ((await readRecord(dir, turn.turnId))?.endedAt === undefined) return;
+      const now = await currentHash(projectDir, relPath);
+      if (now !== undefined) await reopen(dir, turn.turnId, relPath, now, false);
+      return;
+    }
     const st = await fsp.lstat(abs).catch((e) => {
       if (errCode(e) === 'ENOENT') return undefined;
       throw e;
     });
     if (st?.isSymbolicLink()) return await markIncomplete(dir, projectDir, turn, log);
     if (st && !st.isFile()) return;
-    await ensureRecord(dir, projectDir, turn, false);
-    await inFolder(path.dirname(target), async () => {
+    await inEntry(dir, projectDir, turn, relPath, async (target) => {
       const pending = await pendingOfTurn(dir, turn, relPath);
       if (pending) {
         try {
@@ -213,6 +290,7 @@ export async function copyBeforeEdit(dir: string, projectDir: string, turn: Turn
       const mode = st && process.platform !== 'win32' ? st.mode & 0o777 : undefined;
       await createExclusive(target, JSON.stringify(copyRecord(relPath, buf, turn.sessionId, undefined, mode)));
     });
+    await reopen(dir, turn.turnId, relPath, null, true);
   } catch (e) {
     await failed(dir, projectDir, turn, relPath, e, log);
   }
@@ -225,6 +303,10 @@ export interface HistorySink {
   save(relPath: string, buf: Buffer | undefined, o: { contentAt?: number; mode?: number; pending?: string }): Promise<void>;
   /** The copy of this turn, when it may have been saved after `at`: an edit while the call's window was open. */
   savedAfter(relPath: string, at: number): Promise<BaselineRecord | undefined>;
+  /** An end of the turn is recorded already: saving a file it changes once more then matters. */
+  ended(): Promise<boolean>;
+  /** The file as it was before the turn cannot be saved, though the turn changed it. */
+  block(relPath: string): Promise<void>;
   missed(): Promise<void>;
 }
 
@@ -234,12 +316,12 @@ export function historySink(dir: string, projectDir: string, turn: Turn, log: Lo
     has: (relPath) => exists(target(relPath)),
     async save(relPath, buf, o) {
       try {
-        // A window that began before the turn is not this turn's: its content says nothing about the turn's start.
-        if (o.contentAt !== undefined && o.contentAt < turn.startedAt) return await markIncomplete(dir, projectDir, turn, log);
-        const file = target(relPath);
-        if (await exists(file)) return;
-        await ensureRecord(dir, projectDir, turn, false);
-        await inFolder(path.dirname(file), async () => {
+        // A window that began before the turn is not this turn's: its content says nothing about the turn's start. A
+        // start that lies ahead of the clock says nothing about that.
+        if (o.contentAt !== undefined && o.contentAt < turn.since && turn.since <= Date.now()) return await markIncomplete(dir, projectDir, turn, log);
+        const pre = buf ? sha256(buf) : null;
+        if (await exists(target(relPath))) return await reopen(dir, turn.turnId, relPath, pre, false);
+        await inEntry(dir, projectDir, turn, relPath, async (file) => {
           if (o.pending) {
             try {
               await fsp.link(o.pending, file);
@@ -250,6 +332,7 @@ export function historySink(dir: string, projectDir: string, turn: Turn, log: Lo
           }
           await createExclusive(file, JSON.stringify(copyRecord(relPath, buf, turn.sessionId, o.contentAt, o.mode)));
         });
+        await reopen(dir, turn.turnId, relPath, pre, true);
       } catch (e) {
         await failed(dir, projectDir, turn, relPath, e, log);
       }
@@ -262,6 +345,10 @@ export function historySink(dir: string, projectDir: string, turn: Turn, log: Lo
       } catch {
         return undefined;
       }
+    },
+    ended: async () => (await readRecord(dir, turn.turnId))?.endedAt !== undefined,
+    async block(relPath) {
+      if (!(await exists(target(relPath)))) await block(dir, projectDir, turn, relPath, log);
     },
     missed: () => markIncomplete(dir, projectDir, turn, log),
   };
@@ -303,6 +390,16 @@ async function currentHash(projectDir: string, relPath: string): Promise<string 
   }
 }
 
+/**
+ * The editor saved the file after the moment the copy shows. Restore would undo that edit, so what the file looks like at
+ * the end says nothing. A full record may have lost older saves.
+ */
+function savedByUser(saves: ReturnType<typeof readUserSaves>, rec: BaselineRecord): boolean {
+  const at = contentTime(rec);
+  if (saves.length >= USER_SAVES_CAP && saves[0].at > at) return true;
+  return editorSaveSkip(saves, at, () => {})(rec.relPath);
+}
+
 /** Size of one copy folder; undefined when out of time. */
 async function sizeOf(folder: string, deadline: number): Promise<number | undefined> {
   let bytes = 0;
@@ -327,24 +424,33 @@ export async function endTurnHistory(
   try {
     const record = await readRecord(dir, turnId);
     if (!record) return; // no entry, or a damaged one: its copies count as incomplete
-    const files: NonNullable<TurnRecord['files']> = {};
+    const again = record.endedAt !== undefined;
+    const hashed: Record<string, FileHashes> = {};
     let bytes: number | undefined;
     if (o.files && projectDir) {
       const folder = path.join(turnDir(dir, turnId), 'files');
+      const stored: Record<string, FileHashes> = record.files ?? {};
+      const byId = new Map(Object.entries(stored).map(([relPath, f]) => [`${fileId(relPath)}.json`, f]));
+      const saves = readUserSaves(dir);
       for (const name of await fsp.readdir(folder).catch(() => [] as string[])) {
         if (Date.now() > o.deadline) break;
-        if (!name.endsWith('.json')) continue;
+        // A later end hashes only what the turn changed since the last one: the rest may hold the user's own edits.
+        if (!name.endsWith('.json') || (again && !byId.get(name)?.redo)) continue;
         const rec = await readCopyFile(path.join(folder, name));
         if (typeof rec === 'string') continue;
-        const after = await currentHash(projectDir, rec.relPath);
-        files[rec.relPath] = { before: recordHash(rec), ...(after !== undefined ? { after } : {}) };
+        const after = savedByUser(saves, rec) ? undefined : await currentHash(projectDir, rec.relPath);
+        hashed[rec.relPath] = { before: recordHash(rec), ...(after !== undefined ? { after } : {}) };
       }
       bytes = await sizeOf(folder, o.deadline);
     }
-    // Read again: the turn may have been marked incomplete while the files were read.
-    const latest = (await readRecord(dir, turnId)) ?? record;
-    const { files: _files, bytes: _bytes, ...rest } = latest;
-    await replaceFile(turnPath(dir, turnId), JSON.stringify({ ...rest, endedAt: Date.now(), how: o.how, ...(o.files ? { files } : {}), ...(bytes !== undefined ? { bytes } : {}) }));
+    await updateRecord(dir, turnId, (latest) => {
+      const { files: kept, bytes: size, ...rest } = latest;
+      const files = again ? { ...kept, ...hashed } : o.files ? hashed : undefined;
+      const total = bytes ?? (o.files ? undefined : size);
+      // Never before the start, also when the clock went back.
+      const endedAt = Math.max(Date.now(), latest.startedAt);
+      return { ...rest, endedAt, how: o.how, ...(files ? { files } : {}), ...(total !== undefined ? { bytes: total } : {}) };
+    });
   } catch (e) {
     o.log?.(`history: cannot write the end of the turn: ${message(e)}`);
   }
@@ -376,6 +482,43 @@ async function active(dir: string, turnId: string): Promise<boolean> {
 }
 
 /**
+ * Entries without copies say only that changes may be missing. They do not count towards the limit, but no more than
+ * that many of them are kept. The next entry takes over the warning of a deleted one. Returns the entries that stay.
+ */
+async function trimEmpty(dir: string, turns: StoredTurn[], max: number, inUse: (t: StoredTurn) => Promise<boolean>): Promise<StoredTurn[]> {
+  const empty = turns.filter((t) => t.copies.length === 0);
+  let excess = empty.length - max;
+  const out = new Set(turns);
+  for (let i = 0; excess > 0 && i < turns.length - 1; i++) {
+    const t = turns[i];
+    if (t.copies.length > 0 || (await inUse(t))) continue;
+    const next = turns[i + 1];
+    if (t.record.incomplete) {
+      await markRecord(dir, next.record.turnId);
+      next.record.incomplete = true;
+    }
+    await removeEntry(dir, t.record.turnId);
+    out.delete(t);
+    excess--;
+  }
+  return turns.filter((t) => out.has(t));
+}
+
+/** A restore writes its turn.json last, so one without it that is this old was stopped while it saved: it changed nothing. */
+const RESTORE_DEAD_MS = 60 * 60_000;
+
+async function removeStaleRestores(dir: string): Promise<void> {
+  for (const name of await fsp.readdir(historyDir(dir)).catch(() => [] as string[])) {
+    if (!isTurnId(name) || !name.endsWith('-restore0')) continue;
+    const base = turnDir(dir, name);
+    if ((await fsp.access(turnPath(dir, name)).then(() => true, (e) => errCode(e) !== 'ENOENT'))) continue;
+    let newest = 0;
+    for (const p of [base, path.join(base, 'files'), path.join(base, 'pending')]) newest = Math.max(newest, await fsp.stat(p).then((s) => s.mtimeMs, () => 0));
+    if (Date.now() - newest > RESTORE_DEAD_MS) await removeEntry(dir, name).catch(() => {});
+  }
+}
+
+/**
  * Delete the oldest entries until both limits hold. Only ever from the old end: Restore to a turn needs every entry
  * after it, so nothing newer than an entry that has to stay is deleted. The newest finished entry stays, and so does a
  * turn that is running. maxTurns 0 deletes the whole history. Call under the folder's lock.
@@ -392,32 +535,34 @@ export async function trimHistory(
     for (const name of await fsp.readdir(historyDir(dir)).catch(() => [] as string[])) {
       if (name.startsWith(TRASH)) await fsp.rm(path.join(historyDir(dir), name), { recursive: true, force: true }).catch(() => {});
     }
-    const turns = await listTurns(dir);
+    await removeStaleRestores(dir);
+    const all = await listTurns(dir);
+    const finished = (t: StoredTurn) => t.record.endedAt !== undefined || t.record.kind === 'restore';
+    const inUse = async (t: StoredTurn) => o.running.has(t.record.turnId) || (!finished(t) && (await active(dir, t.record.turnId)));
+    const turns = await trimEmpty(dir, all, o.maxTurns, inUse);
     const sizes: number[] = [];
     for (const t of turns) sizes.push(await entryBytes(dir, t));
-    let count = turns.length;
+    let count = turns.filter((t) => t.copies.length > 0).length;
     let bytes = sizes.reduce((a, b) => a + b, 0);
-    const finished = (t: StoredTurn) => t.record.endedAt !== undefined || t.record.kind === 'restore';
     let newestFinished = -1;
-    turns.forEach((t, i) => finished(t) && (newestFinished = i));
+    turns.forEach((t, i) => finished(t) && t.copies.length > 0 && (newestFinished = i));
     let reach = 0; // latest end of a deleted turn
     let i = 0;
     for (; i < turns.length && (count > o.maxTurns || bytes > o.maxBytes); i++) {
       const t = turns[i];
-      const id = t.record.turnId;
-      if (i === newestFinished || o.running.has(id)) break;
-      if (!finished(t) && (await active(dir, id))) break;
+      if (i === newestFinished || (await inUse(t))) break;
       if (o.deadline !== undefined && Date.now() > o.deadline) break;
-      await removeEntry(dir, id);
-      count--;
+      // A turn whose end was never reported was over when its chat sent the next prompt.
+      const chat = (x: StoredTurn) => x.record.turnId.slice(14);
+      const end = t.record.endedAt ?? turns.slice(i + 1).find((x) => chat(x) === chat(t))?.record.startedAt ?? Infinity;
+      await removeEntry(dir, t.record.turnId);
+      if (t.copies.length > 0) count--;
       bytes -= sizes[i];
-      reach = Math.max(reach, t.record.endedAt ?? 0);
+      reach = Math.max(reach, end);
     }
     // A turn that began while a deleted one still ran can no longer be restored exactly.
     for (const t of turns.slice(i)) {
-      if (t.record.startedAt >= reach || t.record.incomplete) continue;
-      const record = await readRecord(dir, t.record.turnId);
-      if (record) await replaceFile(turnPath(dir, record.turnId), JSON.stringify({ ...record, incomplete: true }));
+      if (t.record.startedAt < reach && !t.record.incomplete) await markRecord(dir, t.record.turnId);
     }
   } catch (e) {
     o.log?.(`history: trim failed: ${message(e)}`);

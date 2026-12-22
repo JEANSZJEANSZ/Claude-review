@@ -19,6 +19,7 @@ function readTurns(raw: unknown): Record<string, TurnEntry> | undefined {
       ...(time(t.unfinishedSince) ? { unfinishedSince: t.unfinishedSince } : {}),
       ...(t.unreported === true ? { unreported: true } : {}),
       ...(typeof t.prompt === 'string' && t.prompt ? { prompt: t.prompt } : {}),
+      ...(time(t.historyAt) ? { historyAt: t.historyAt } : {}),
       ...(linked.length > 0 ? { linked } : {}),
     };
   }
