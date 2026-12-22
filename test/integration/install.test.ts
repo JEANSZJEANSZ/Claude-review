@@ -34,7 +34,7 @@ async function freshClaudeDir(file: string): Promise<void> {
 }
 
 async function waitFor(p: () => boolean, ms = 5000): Promise<void> {
-  const end = Date.now() + ms;
+  const end = Date.now() + ms * (process.env.CI ? 3 : 1);
   while (!p()) {
     if (Date.now() > end) throw new Error('waitFor: timed out');
     await new Promise((r) => setTimeout(r, 50));

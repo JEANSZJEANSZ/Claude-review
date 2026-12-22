@@ -21,7 +21,7 @@ async function gitApi(): Promise<any> {
 }
 
 async function waitFor(predicate: () => boolean | Promise<boolean>, timeoutMs = 10000): Promise<void> {
-  const end = Date.now() + timeoutMs;
+  const end = Date.now() + timeoutMs * (process.env.CI ? 3 : 1);
   for (;;) {
     if (await predicate()) return;
     if (Date.now() > end) throw new Error('waitFor: timed out');
@@ -299,7 +299,7 @@ suite('generate commit message', () => {
     const origPath = process.env.PATH;
     try {
       fs.writeFileSync(path.join(folder, name), '');
-      process.env.PATH = `;"${folder}";;`;
+      process.env.PATH = ['', `"${folder}"`, '', ''].join(path.delimiter);
       assert.strictEqual(whichOnPath(name), path.join(folder, name));
       assert.strictEqual(whichOnPath('claude-review-no-such-binary'), undefined);
     } finally {

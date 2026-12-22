@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { plural } from '../../src/shared/plural';
-import { canRestampAfterReload, editPreservesBytes, eolOf, isStaleWrite, readSettled } from '../../src/ui/freshness';
+import { canRestampAfterReload, diskMark, diskStamp, editPreservesBytes, eolOf, isStaleWrite, readSettled } from '../../src/ui/freshness';
 
 describe('isStaleWrite', () => {
   const doc = (version: number, text = 'x\n', isDirty = false) => ({ version, text, isDirty });
@@ -64,9 +64,28 @@ describe('plural', () => {
   });
 });
 
+describe('diskMark / diskStamp', () => {
+  it('marks bytes by hash and length; a missing file is null', () => {
+    expect(diskMark(null)).toBeNull();
+    expect(diskMark(Buffer.from('abc'))).toEqual({ sha256: 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad', length: 3 });
+    expect(diskMark(Buffer.alloc(0))!.length).toBe(0);
+  });
+  it("a stamp does not keep the file's bytes", () => {
+    const bytes = Buffer.alloc(5 * 1024 * 1024, 7);
+    bytes[10] = 0; // binary
+    const stamp = diskStamp(3, bytes);
+    expect(JSON.stringify(stamp).length).toBeLessThan(1024);
+    expect(stamp).toEqual({ version: 3, text: undefined, disk: diskMark(bytes) });
+  });
+  it('a stamp keeps the text of a text file: a document opened after the read is compared with it', () => {
+    expect(diskStamp(undefined, Buffer.from('x\n'))).toEqual({ version: undefined, text: 'x\n', disk: diskMark(Buffer.from('x\n')) });
+    expect(diskStamp(2, undefined)).toEqual({ version: 2, text: undefined, disk: null });
+  });
+});
+
 describe('canRestampAfterReload', () => {
   const disk = Buffer.from('one\ntwo\n');
-  const stamp = (over = {}) => ({ version: 3, text: 'one\ntwo\n', disk, ...over });
+  const stamp = (over = {}) => ({ version: 3, text: 'one\ntwo\n', disk: diskMark(disk), ...over });
   const clean = (version: number) => ({ version, isDirty: false });
 
   it('allows a clean reload: version moved, no unsaved edits, disk bytes identical', () => {
@@ -81,6 +100,7 @@ describe('canRestampAfterReload', () => {
   });
   it('refuses when the disk changed again after the read', () => {
     expect(canRestampAfterReload(stamp(), clean(4), Buffer.from('other\n'), clean(4))).toBe(false);
+    expect(canRestampAfterReload(stamp(), clean(4), Buffer.from('one\nTWO\n'), clean(4))).toBe(false); // same length
     expect(canRestampAfterReload(stamp(), clean(4), null, clean(4))).toBe(false);
   });
   it('refuses when the read had no disk bytes (it came from an unsaved buffer)', () => {
