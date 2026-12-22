@@ -147,6 +147,8 @@ export class ReviewStore {
   private readonly io: CurrentFileIO;
   private readonly log: (message: string) => void;
   private readonly loggedInvalid = new Set<string>();
+  /** Files the running op read with forWrite; released when it ends (Keep and failed ops never write them). */
+  private readonly opReads = new Set<string>();
   private _files: readonly PendingFile[] = [];
   private _running = false;
   private _stateUpdatedAt = '';
@@ -266,6 +268,9 @@ export class ReviewStore {
       } catch (e) {
         await this.refresh().catch(() => undefined);
         throw e;
+      } finally {
+        for (const abs of this.opReads) this.io.release?.(abs);
+        this.opReads.clear();
       }
       // The op succeeded: a failing follow-up refresh must not turn it into a reported failure.
       await this.refresh().catch((e) => this.log(`refresh after operation failed: ${e instanceof Error ? e.message : String(e)}`));
@@ -345,6 +350,7 @@ export class ReviewStore {
     if (rec === undefined) throw new BaselineUnavailableError(relPath, 'missing');
     if (rec === 'invalid') throw new BaselineUnavailableError(relPath, 'not-ready');
     const abs = this.absPathFor(rec.relPath)!;
+    this.opReads.add(abs);
     const a = analyze(rec, await this.io.read(abs, { forWrite: true }));
     return { rec, a, abs };
   }
