@@ -29,6 +29,7 @@ export interface CallWindow {
 
 /** One session's latest turn in this folder. */
 export interface TurnEntry {
+  /** Epoch ms; 0 when the turn began under an older version. */
   startedAt: number;
   /** Last hook activity of this session, epoch ms (written at most once a minute). */
   seenAt: number;
@@ -49,8 +50,9 @@ export interface ReviewState {
   /** Epoch ms of the UserPromptSubmit that started this turn; kept by every later write of the turn (and Stop), unlike `updatedAt`. */
   turnStartedAt?: number;
   /**
-   * Epoch ms: the start of the oldest turn since the last normal Stop (set at UserPromptSubmit when the folder was still
-   * running; 0 = that start is unknown). Auto-keep keeps nothing captured at or after it. Dropped by any unlock.
+   * The folder-wide summary of `turns[...].unfinishedSince`, for older versions, copies without an id and sessions
+   * without an entry (epoch ms; 0 = that start is unknown). Auto-keep keeps nothing captured at or after it. Dropped
+   * when nothing runs here any more.
    */
   unfinishedSince?: number;
   /** Shadow-git commit taken at UserPromptSubmit (Bash tracking). */
@@ -71,9 +73,9 @@ export interface ReviewState {
    */
   prevTurn?: { linked: string[]; startedAt: number; endedAt: number; starts?: Record<string, number> };
   /**
-   * Set at UserPromptSubmit when the previous turn never reached Stop (Esc): the other folders it linked and when it
-   * began. Those folders are only unlocked then; the next Stop moves them into `prevTurn` (`starts`) so the prompt after
-   * a normal Stop keeps their changes. Kept by unlocks.
+   * Set when a turn did not end normally (Interrupt, StopFailure, or at the next UserPromptSubmit): the other folders it
+   * linked and when it began. Those folders are only unlocked then; the next Stop moves them into `prevTurn` (`starts`)
+   * so the prompt after a normal Stop keeps their changes. Kept by unlocks.
    */
   carry?: { linked: string[]; startedAt: number };
   /** Set on a folder locked by another session's routed edit or Bash snapshot: that session's storage dir. */

@@ -1,5 +1,44 @@
 # Changelog
 
+## 0.6.1
+
+- With Claude Code 2.1.335 or later, the review unlocks as soon as you press Esc, a turn ends with an API error, or you
+  close or clear a session while Claude works. So Undo works at once. The interrupted turn's changes stay pending, as
+  before. Existing projects get the three new hook entries (`Interrupt`, `StopFailure`, `SessionEnd`) when the extension
+  starts. With older versions the review still stays locked after Esc.
+- Two Claude sessions in one folder: interrupted changes of one session are no longer kept because the other session
+  ended normally. With Claude Code 2.1.335 or later, the folder also stays locked until both have ended their turn; a
+  session that shows no sign of life for 30 minutes no longer counts.
+- An edit that a background subagent makes after Esc, or after the turn ended, is recorded. Before, its Undo data could
+  be deleted before the edit landed.
+- **Unlock Stale Review** keeps the crashed turn's changes pending at the next prompt. It also works after the PC's
+  clock was set back, and says so when it does nothing because Claude is active.
+- Fixed: a prompt sent while the previous turn was still being closed could leave the review unlocked during the new
+  turn.
+- Disable no longer deletes pending changes it did not ask about: changes saved after its check, or saved changes it
+  could not read.
+- A copy that is saved while auto-prune, Clean Up Storage or Disable deletes the folder is no longer lost: the delete is
+  cancelled, unless you confirmed deleting pending changes.
+- Auto-prune now also removes the stored data of a project whose last turn crashed, once it has not been used for
+  `claudeReview.storage.pruneDays` days and nothing is pending.
+- Compact Storage stops as soon as Claude needs the folder, so shell changes are much less often missed because of it.
+  It also leaves a repo alone while git is still indexing it.
+- New files made by shell commands now show as added on disks that store times in steps of 1 or 2 seconds. The first
+  shell command on such a disk takes about 2 seconds longer.
+- The creation-time test is stricter, so Undo does not delete an old file by mistake: it also rejects drives whose
+  creation time changes when a file is written, and network shares whose clock is ahead of your PC's when tested. Every
+  disk is tested once more after the update.
+- Where the creation-time test is refused, it runs once an hour instead of on every shell command.
+- A test file (`.claude-review-probe-...`) left in a project by a stopped hook is usually removed by a later shell
+  command.
+- The Review tab no longer keeps the content of large binary files in memory after Keep, or after a failed Undo.
+- Uninstalling now also removes this editor's hook entries when its extensions folder is reached through a link (a
+  junction or symlink). Before, they stayed.
+- **Disable for this Workspace** on several folders names the folders it left alone because Claude is running there.
+- Fixed (Windows): Clean Up Storage in one window could freeze the Review tab of another window that had the same folder
+  open.
+- Linux: the Review tab no longer misses the start or end of a turn. This could happen with VS Code older than 1.144.
+
 ## 0.6.0
 
 - Removed: the **✨ Commit message** button in the Review tab. The ✨ button in the Source Control title bar stays.
