@@ -120,8 +120,9 @@ export class StoreSet implements vscode.Disposable {
   }
 
   /**
-   * After a folder's storage was deleted: drop its store (and Review tab state), then add it again, which re-arms the
-   * watcher and root.json marker. Nothing of the old store is kept, so no ghost changes show and no old state is written back.
+   * After a folder's storage was deleted, here or by another window: drop its store (and Review tab state), then add it
+   * again, which re-arms the watcher and root.json marker. Nothing of the old store is kept, so no ghost changes show and
+   * no old state is written back.
    */
   resetFolder(folder: vscode.WorkspaceFolder): void {
     if (!this.entries.has(folder.uri.toString())) return;
@@ -176,7 +177,7 @@ export class StoreSet implements vscode.Disposable {
     const store = new ReviewStore({ projectDir: folder.uri.fsPath, storageDir, io: this.io, log: (m) => this.out.appendLine(m) });
     const entry: Entry = { folder, store, disposables: [], timer: undefined };
     entry.disposables.push(store.onDidChange(() => this.emitter.fire()));
-    const watch = watchStorage(storageDir, process.platform, () => this.schedule(entry), (m) => this.out.appendLine(m));
+    const watch = watchStorage(storageDir, process.platform, () => this.schedule(entry), () => this.resetFolder(folder), (m) => this.out.appendLine(m));
     entry.disposables.push({ dispose: () => watch.close() });
     this.entries.set(key, entry);
     this.stores.set(key, store);

@@ -22,10 +22,19 @@ export function watchPlan(storageDir: string, platform: NodeJS.Platform): WatchT
 }
 
 /**
- * Watch a storage dir (made if missing) until `close`. Where a recursive watch fails, the Linux plan is used.
- * Never throws: a dir that cannot be watched is logged.
+ * True for an `fs.watch` event about the watched folder itself: it was deleted or renamed. A watch that stays open then
+ * is dead, and on Windows it reports the same event without end.
  */
-export function watchStorage(storageDir: string, platform: NodeJS.Platform, onEvent: () => void, log: (message: string) => void): { close(): void } {
+export function folderGone(event: string, name: string | null, dir: string): boolean {
+  return event === 'rename' && !!name && path.basename(name) === path.basename(dir);
+}
+
+/**
+ * Watch a storage dir (made if missing) until `close`. Where a recursive watch fails, the Linux plan is used.
+ * `onGone`: the storage dir itself was deleted or renamed (Clean Up in another window). All watches are closed then, and
+ * `onEvent` is not called any more. Never throws: a dir that cannot be watched is logged.
+ */
+export function watchStorage(storageDir: string, platform: NodeJS.Platform, onEvent: () => void, onGone: () => void, log: (message: string) => void): { close(): void } {
   /** Keyed by dir: starting a dir again replaces its watch. */
   const watchers = new Map<string, fs.FSWatcher>();
   const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -34,6 +43,11 @@ export function watchStorage(storageDir: string, platform: NodeJS.Platform, onEv
     watchers.get(dir)?.close();
     watchers.delete(dir);
     const w = fs.watch(dir, { recursive }, (event, name) => {
+      if (dir === storageDir && folderGone(event, name, dir)) {
+        close();
+        onGone();
+        return;
+      }
       // `baselines` was deleted or made: a watch on a deleted folder stays dead (and floods events on Windows), so watch
       // the one that is there now. Both watches can report it; its own watch gives a full path on Windows.
       if (!recursive && event === 'rename' && (!name || path.basename(name) === BASELINES)) renewBaselines();
@@ -41,6 +55,11 @@ export function watchStorage(storageDir: string, platform: NodeJS.Platform, onEv
     });
     w.on('error', (err) => log(`watch error ${dir}: ${err.message}`));
     watchers.set(dir, w);
+  };
+
+  const close = (): void => {
+    for (const w of watchers.values()) w.close();
+    watchers.clear();
   };
 
   const startAll = (plan: WatchTarget[]): void => {
@@ -70,10 +89,5 @@ export function watchStorage(storageDir: string, platform: NodeJS.Platform, onEv
     log(`cannot watch ${storageDir}: ${message(e)}`);
   }
 
-  return {
-    close: () => {
-      for (const w of watchers.values()) w.close();
-      watchers.clear();
-    },
-  };
+  return { close };
 }

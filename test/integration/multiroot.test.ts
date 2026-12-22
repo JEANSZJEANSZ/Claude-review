@@ -179,7 +179,7 @@ suite('multi-root', () => {
         assert.deepStrictEqual(asked.sort(), [1, 2]);
         assert.ok(!fs.existsSync(files()[0]) && !fs.existsSync(files()[1]), 'both folders disabled');
         assert.strictEqual(count(alpha), 1, 'alpha data kept');
-        assert.ok(!fs.existsSync(path.join(sd(beta), 'baselines')), 'beta data deleted');
+        assert.strictEqual(count(beta), 0, 'beta data deleted');
       } finally {
         api.storage.setDisablePrompt(undefined);
         for (const m of made) fs.rmSync(m, { force: true });
@@ -222,7 +222,7 @@ suite('multi-root', () => {
 
         assert.deepStrictEqual(asked, [1], 'asked about alpha only');
         assert.ok(!fs.existsSync(files()[0]), 'alpha is disabled');
-        assert.ok(!fs.existsSync(path.join(sd(alpha), 'baselines')), 'alpha data deleted');
+        assert.strictEqual(count(alpha), 0, 'alpha data deleted');
         assert.strictEqual(fs.readFileSync(files()[1], 'utf8'), settingsBefore, 'beta keeps its hooks: the running turn still needs its Stop hook');
         assert.strictEqual(count(beta), 2, 'beta data kept');
         assert.strictEqual((await readState(sd(beta))).running, true, 'beta still counts as running');

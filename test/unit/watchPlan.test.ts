@@ -24,6 +24,7 @@ let seen: string[];
 /** Recursive watches fail while true, like on a file system without them. */
 let noRecursive: boolean;
 let onEvent: ReturnType<typeof vi.fn<() => void>>;
+let onGone: ReturnType<typeof vi.fn<() => void>>;
 let logged: string[];
 let handle: { close(): void } | undefined;
 
@@ -35,6 +36,7 @@ beforeEach(async () => {
   seen = [];
   noRecursive = false;
   onEvent = vi.fn<() => void>();
+  onGone = vi.fn<() => void>();
   logged = [];
   const real = await vi.importActual<typeof import('node:fs')>('node:fs');
   vi.mocked(fs.watch).mockReset();
@@ -55,7 +57,7 @@ afterEach(() => {
   fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
 });
 
-const start = (platform: NodeJS.Platform) => (handle = watchStorage(dir, platform, onEvent, (m) => logged.push(m)));
+const start = (platform: NodeJS.Platform) => (handle = watchStorage(dir, platform, onEvent, onGone, (m) => logged.push(m)));
 const openDirs = () => opened.filter((o) => o.open).map((o) => o.dir);
 
 /** Do `act`, wait until `file` is reported and `onEvent` ran, then let late events of this step pass. */
@@ -107,10 +109,12 @@ describe('watchStorage', () => {
     for (const name of ['a.json', 'b.json']) {
       await reports(baselines, () => fs.rmSync(baselines, { recursive: true }));
       await reports(baselines, () => fs.mkdirSync(baselines));
+      await vi.waitFor(() => expect(openDirs()).toEqual([dir, baselines]), 3000);
       const copy = path.join(baselines, name);
       await reports(copy, () => fs.writeFileSync(copy, '{}'));
     }
     expect(openDirs()).toEqual([dir, baselines]);
+    expect(onGone).not.toHaveBeenCalled();
   });
 
   it('linux plan: does not make a deleted baselines folder again', async () => {
@@ -145,6 +149,24 @@ describe('watchStorage', () => {
     fs.rmSync(baselines, { recursive: true });
     await new Promise((r) => setTimeout(r, 150));
     expect(opened.map((o) => [o.dir, o.recursive])).toEqual([[dir, true]]);
+  });
+
+  // Clean Up in another window: renamed aside, then removed. On Windows a watch on the deleted folder floods events. This
+  // system's own plan: Windows does not rename a folder with a watch inside it. macOS: what it reports is not known.
+  it.skipIf(process.platform === 'darwin')('a storage folder deleted by another process is reported once, and every watch is closed', async () => {
+    fs.mkdirSync(baselines);
+    start(process.platform);
+    await new Promise((r) => setTimeout(r, 150));
+    const aside = `${dir}.deleting-1`;
+    fs.renameSync(dir, aside);
+    fs.rmSync(aside, { recursive: true });
+    await vi.waitFor(() => expect(onGone).toHaveBeenCalled(), 3000);
+    onEvent.mockClear();
+    await new Promise((r) => setTimeout(r, 150));
+    expect(onGone).toHaveBeenCalledTimes(1);
+    expect(onEvent).not.toHaveBeenCalled();
+    expect(openDirs()).toEqual([]);
+    expect(fs.existsSync(dir)).toBe(false);
   });
 
   it('uses the linux plan where a recursive watch fails', () => {

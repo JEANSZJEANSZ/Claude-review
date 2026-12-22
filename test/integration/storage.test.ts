@@ -179,7 +179,7 @@ suite('storage Disable', () => {
     await vscode.commands.executeCommand('claudeReview.disable');
     assert.strictEqual(text, "Disable and delete 2 pending changes' Undo data?");
     assert.ok(!hooksOn(), 'hooks removed');
-    assert.ok(!fs.existsSync(path.join(storage(), 'baselines')), 'baselines gone');
+    assert.strictEqual(baselineCount(), 0, 'copies gone');
     // The store was re-armed: marker and config are back, and a new baseline shows up.
     await waitFor(() => readRootMarker(storage()).owners[String(process.pid)] !== undefined);
     assert.ok(fs.existsSync(path.join(storage(), 'config.json')), 'config.json rewritten');
@@ -238,7 +238,7 @@ suite('storage Disable', () => {
     });
     await vscode.commands.executeCommand('claudeReview.disable');
     assert.ok(!hooksOn());
-    assert.ok(!fs.existsSync(path.join(storage(), 'baselines')));
+    assert.strictEqual(baselineCount(), 0);
     assert.ok(infos.some((m) => m.startsWith('Claude Review disabled in')), infos.join('|'));
   });
 
