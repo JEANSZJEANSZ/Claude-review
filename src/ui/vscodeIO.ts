@@ -6,6 +6,7 @@ import { retryTransient } from '../shared/retry';
 import type { CurrentFileIO } from '../store/io';
 import {
   canRestampAfterReload,
+  diskStamp,
   editPreservesBytes,
   isStaleWrite,
   readSettled,
@@ -125,11 +126,7 @@ export function createVscodeIO(): CurrentFileIO {
         // The editor may have changed while we awaited the disk. Re-read (bounded); if it never
         // settles, stamp the PRE-read state so write sees the newer version and refuses.
         if (readSettled(before, docState(openDoc(absPath))) || attempt >= MAX_READ_ATTEMPTS) {
-          stamp({
-            version: before?.version,
-            text: bytes && isTextBuffer(bytes) ? bytes.toString('utf8') : undefined,
-            disk: bytes ?? null,
-          });
+          stamp(diskStamp(before?.version, bytes));
           return bytes;
         }
       }
@@ -158,6 +155,10 @@ export function createVscodeIO(): CurrentFileIO {
       }
       // Reject wins over unsaved edits: a dirty buffer would recreate the file on Save.
       await discardOpenDocument(absPath);
+    },
+
+    release(absPath) {
+      stamps.delete(keyOf(absPath));
     },
   };
 
