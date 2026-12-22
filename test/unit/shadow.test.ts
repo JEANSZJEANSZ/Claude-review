@@ -832,18 +832,18 @@ describe('nested git repos under a non-repo folder', () => {
     expect(logs.join('\n')).not.toMatch(/commit checked out/);
   });
 
-  gitTest('C2: without a parent tree, files older than the window are not marked as added (birth-time guard)', async () => {
+  gitTest('C2: without a parent tree, files of a repo made in an existing folder are not marked as added', async () => {
     write('scratch/old.txt', 'o');
     await new Promise((r) => setTimeout(r, 2500));
     const snap = await snapshotAll(proj, storage);
     execFileSync('git', ['init', '-q'], { cwd: join(proj, 'scratch') });
     write('scratch/new.txt', 'n');
     const logs: string[] = [];
-    expect(await newRepoBaselines(proj, storage, [], { log: (m) => logs.push(m) }, snap!.scan)).toBe(1);
+    expect(await newRepoBaselines(proj, storage, [], { log: (m) => logs.push(m) }, snap!.scan)).toBe(0);
     expect(baseline('scratch/old.txt')).toBeUndefined();
-    expect(baseline('scratch/new.txt')).toMatchObject({ existed: false });
-    expect(logs.join('\n')).toContain('new repo scratch: 1 file(s) older than the window');
-    expect(logs.join('\n')).toContain('skipped add (file older than call): scratch/old.txt');
+    expect(baseline('scratch/new.txt')).toBeUndefined(); // nobody can tell it from a file that `sed -i` replaced
+    expect(logs.join('\n')).toContain('new repo scratch: 2 file(s) older than the window');
+    expect(logs.join('\n')).toContain('skipped add (not in the snapshot, but may have existed): scratch/old.txt');
   });
 
   gitTest('newRepoBaselines logs and skips a new repo over the file cap', async () => {
@@ -1500,12 +1500,12 @@ describe('added-file guard: existed:false only for files born inside the window'
     expect(baseline('backend/dist/bundle.js')).toBeUndefined();
     expect(baseline('backend/app.py')).toBeUndefined(); // in the parent tree and unchanged
     expect(r.created).toBe(1);
-    expect(logs.join('\n')).toContain('skipped add (file older than call): backend/data.db');
-    expect(logs.join('\n')).toContain('skipped add (file older than call): backend/dist/bundle.js');
+    expect(logs.join('\n')).toContain('skipped add (not in the snapshot, but may have existed): backend/data.db');
+    expect(logs.join('\n')).toContain('skipped add (not in the snapshot, but may have existed): backend/dist/bundle.js');
     expect(kinds.filter((k) => k === 'fill-incomplete')).toHaveLength(1);
   });
 
-  gitTest('a .gitignore edit that un-ignores files: they are not added; the .gitignore and a new file are recorded', async () => {
+  gitTest('a .gitignore edit that un-ignores files: they are not added; the .gitignore and a new file elsewhere are recorded', async () => {
     write('.gitignore', 'build/\n*.db\n');
     write('a.txt', 'x');
     write('build/out.bin', 'built');
@@ -1515,13 +1515,14 @@ describe('added-file guard: existed:false only for files born inside the window'
     const opts = { log: (m: string) => logs.push(m) };
     const snap = await snapshotAll(proj, storage, opts);
     writeFileSync(join(proj, '.gitignore'), '# cleared\n');
-    write('build/new.bin', 'fresh');
+    write('build/new.bin', 'fresh'); // the snapshot did not look into build/, so this may be a file that was replaced
+    write('new.bin', 'fresh');
     await diffSinceSnapshot(proj, storage, snap!, opts);
-    expect(await added()).toEqual(['build/new.bin']);
+    expect(await added()).toEqual(['new.bin']);
     expect(baseline('.gitignore')).toMatchObject({ existed: true, content: 'build/\n*.db\n' });
     expect(baseline('build/out.bin')).toBeUndefined();
     expect(baseline('big.db')).toBeUndefined();
-    expect(logs.join('\n')).toContain('skipped add (file older than call): build/out.bin');
+    expect(logs.join('\n')).toContain('skipped add (not in the snapshot, but may have existed): build/out.bin');
   });
 
   gitTest('birth time 0 (unknown): no existed:false baseline, the skip is logged', async () => {
