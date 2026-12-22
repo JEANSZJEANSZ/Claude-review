@@ -110,13 +110,13 @@ describe('editor saves during a shell call (hook)', () => {
     expect(log()).toContain('skipped (saved in editor): a.txt');
   });
 
-  gitTest('a save before the window started does not skip: baseline written', async () => {
+  gitTest('a save before the snapshot started does not skip: baseline written', async () => {
     write('a.txt', 'v0');
     await plain('UserPromptSubmit');
     await call('PreToolUse', 'Bash', 'A');
-    const startedAt = (await readState(storage)).calls!.A.startedAt;
+    const { scan } = (await readState(storage)).calls!.A;
     write('a.txt', 'by shell');
-    writeFileSync(userSavesPath(storage), JSON.stringify([{ relPath: 'a.txt', at: startedAt - 1000 }]));
+    writeFileSync(userSavesPath(storage), JSON.stringify([{ relPath: 'a.txt', at: scan.at - 1000 }]));
     await call('PostToolUse', 'Bash', 'A');
     expect(baseline('a.txt')!.content).toBe('v0');
     expect(log()).not.toContain('saved in editor');
