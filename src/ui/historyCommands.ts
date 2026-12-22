@@ -175,10 +175,11 @@ export function registerHistoryCommands(ctx: vscode.ExtensionContext, stores: St
 
     const results: { target: Target; name: string; result: RestoreResult }[] = [];
     const failed: FolderFailure[] = [];
+    const at = Date.now(); // one id in every folder: a row in History then undoes the restore in all of them
     for (const { target, plan } of ready) {
       if (plan.files.length === 0) continue;
       try {
-        results.push({ target, name: target.folder.name, result: await target.store.restore(plan, { skipEdited }) });
+        results.push({ target, name: target.folder.name, result: await target.store.restore(plan, { skipEdited, at }) });
       } catch (e) {
         log(e);
         failed.push({ name: target.folder.name, message: errText(e) });

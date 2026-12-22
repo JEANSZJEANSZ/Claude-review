@@ -294,7 +294,7 @@ export function registerInstaller(ctx: vscode.ExtensionContext, out: vscode.Outp
             if (res.ok) deleted.push(folder);
             else {
               out.appendLine(`Undo data kept for ${folder.uri.fsPath}: ${res.reason}`);
-              const why = res.reason === 'running' || res.reason === 'locked' ? MSG_RUNNING : res.reason === 'pending' ? 'It has changes to review.' : `it could not be deleted (${res.reason}).`;
+              const why = res.reason === 'running' || res.reason === 'locked' ? MSG_RUNNING : res.reason === 'pending' ? 'It has changes to review.' : res.reason === 'history' ? 'It has history from a new prompt.' : `it could not be deleted (${res.reason}).`;
               void vscode.window.showWarningMessage(`Claude Review: hooks removed in ${folder.name}, but its Undo data was kept. ${why}`);
             }
           }

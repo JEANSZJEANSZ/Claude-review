@@ -287,10 +287,10 @@ export class ReviewStore {
   }
 
   /** Runs one at a time with Keep and Undo. */
-  async restore(plan: RestorePlan, o: { skipEdited: boolean }): Promise<RestoreResult> {
+  async restore(plan: RestorePlan, o: { skipEdited: boolean; at?: number }): Promise<RestoreResult> {
     let result: RestoreResult | undefined;
     await this.mutate(async () => {
-      result = await applyRestore(plan, { projectDir: this.projectDir, storageDir: this.storageDir, skipEdited: o.skipEdited, io: this.io, log: this.log });
+      result = await applyRestore(plan, { projectDir: this.projectDir, storageDir: this.storageDir, ...o, io: this.io, log: this.log });
     });
     return result!;
   }

@@ -145,7 +145,7 @@ describe('restore', () => {
     vs.answers.push(RESTORE_ALL);
     await restore(ref(app));
     expect(vs.asked[0].message).toBe('Restore 1 file to before "Add it"?');
-    expect(app.store.restore).toHaveBeenCalledWith(expect.objectContaining({ turnId: ID }), { skipEdited: false });
+    expect(app.store.restore).toHaveBeenCalledWith(expect.objectContaining({ turnId: ID }), { skipEdited: false, at: expect.any(Number) });
     expect(feed.reload).toHaveBeenCalled();
     expect(vs.notes).toEqual(['Restored 1 file.']);
   });
@@ -172,7 +172,7 @@ describe('restore', () => {
     register(app);
     vs.answers.push(SKIP_EDITED);
     await restore(ref(app));
-    expect(app.store.restore.mock.calls[0][1]).toEqual({ skipEdited: true });
+    expect(app.store.restore.mock.calls[0][1]).toEqual({ skipEdited: true, at: expect.any(Number) });
   });
 
   it('is refused while Claude runs', async () => {
@@ -205,6 +205,8 @@ describe('restore', () => {
     expect(vs.asked).toHaveLength(1);
     expect(app.store.restore).toHaveBeenCalled();
     expect(api.store.restore).toHaveBeenCalled();
+    // The same moment, so that the entries of both folders get one id.
+    expect(app.store.restore.mock.calls[0][1].at).toBe(api.store.restore.mock.calls[0][1].at);
   });
 
   it('goes on with the other folders when one fails', async () => {
@@ -240,7 +242,7 @@ describe('undo restore', () => {
     expect(vs.asked).toHaveLength(1);
     for (const f of [app, api]) {
       expect(f.store.previewRestore).toHaveBeenLastCalledWith(UNDO_ID);
-      expect(f.store.restore).toHaveBeenLastCalledWith(expect.objectContaining({ turnId: UNDO_ID }), { skipEdited: false });
+      expect(f.store.restore).toHaveBeenLastCalledWith(expect.objectContaining({ turnId: UNDO_ID }), { skipEdited: false, at: expect.any(Number) });
     }
   });
 

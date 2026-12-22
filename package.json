@@ -234,7 +234,7 @@
         },
         {
           "command": "claudeReview.openOverview",
-          "when": "view == claudeReview.files && claudeReview.hasPending",
+          "when": "view == claudeReview.files",
           "group": "navigation@0"
         }
       ],
@@ -430,7 +430,8 @@
         "claudeReview.history.aiSummary": {
           "type": "boolean",
           "default": false,
-          "description": "Write one sentence about what each prompt changed, next to it in the History. This sends the diff of the prompt to Claude with your Claude Code login, and uses your limits."
+          "scope": "application",
+          "description": "Write one sentence about what each prompt changed, next to it in the History. This sends the diff of the prompt to Claude with your Claude Code login, and uses your limits. Files that look like secrets by their name are left out. Workspace settings cannot turn it on."
         },
         "claudeReview.showBinaryFiles": {
           "type": "boolean",

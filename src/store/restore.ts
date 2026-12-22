@@ -161,6 +161,21 @@ interface Computed {
 
 const sessionPart = (turnId: string): string => turnId.slice(turnId.indexOf('-') + 1);
 
+/**
+ * When each prompt was over at the latest. A chat works on one prompt at a time, so one whose end was never reported (Esc
+ * with an older Claude Code, a crash) was over when that chat sent the next. Infinity: not known.
+ */
+function endsOf(turns: StoredTurn[]): Map<string, number> {
+  const ends = new Map<string, number>();
+  const next = new Map<string, number>(); // chat -> start of its next prompt
+  for (const { record: r } of [...turns].reverse()) {
+    const chat = sessionPart(r.turnId);
+    ends.set(r.turnId, r.endedAt ?? next.get(chat) ?? Infinity);
+    next.set(chat, r.startedAt);
+  }
+  return ends;
+}
+
 /** The turn.json entries by file id. */
 function fileEntries(record: TurnRecord): Map<string, { relPath: string; before?: string | null; after?: string | null }> {
   return new Map(Object.entries(record.files ?? {}).map(([relPath, f]) => [fileId(relPath), { relPath, ...(f ?? {}) }]));
@@ -171,6 +186,7 @@ async function compute(o: { projectDir: string; storageDir: string; turnId: stri
   const chosen = turns.find((t) => t.record.turnId === o.turnId)?.record;
   if (!chosen) throw new Error('This entry is no longer in the history.');
   const since = chosen.startedAt;
+  const ends = endsOf(turns);
 
   const copies = new Map<string, Copy[]>(); // at or after `since`
   const damaged = new Set<string>();
@@ -180,7 +196,7 @@ async function compute(o: { projectDir: string; storageDir: string; turnId: stri
   let incomplete = false;
   for (const turn of turns) {
     const r = turn.record;
-    if (r.startedAt < since && r.endedAt !== undefined && r.endedAt < since) continue; // nothing of it is from that time on
+    if (r.startedAt < since && (r.endedAt === undefined ? ends.get(r.turnId)! <= since : r.endedAt < since)) continue; // nothing of it is from that time on
     const later = r.startedAt >= since;
     if (!later && r.kind === 'turn' && r.turnId !== o.turnId) overlapping.push(turn);
     if (later) {
@@ -211,7 +227,7 @@ async function compute(o: { projectDir: string; storageDir: string; turnId: stri
   const otherChat = new Set<string>();
   for (const turn of overlapping) {
     const entries = fileEntries(turn.record);
-    const end = turn.record.endedAt ?? Infinity;
+    const end = ends.get(turn.record.turnId)!;
     for (const id of new Set([...turn.copies, ...entries.keys()])) {
       const e = entries.get(id);
       if (e && e.after !== undefined && e.before === e.after) continue; // it did not change the file
@@ -297,10 +313,10 @@ const readIfThere = async (file: string): Promise<string | undefined> => {
   }
 };
 
-/** A new, empty history entry. Two restores never share one. */
-async function newEntry(storageDir: string): Promise<{ id: string; startedAt: number; dir: string }> {
+/** A new, empty history entry, of the time `at` when that is free. Two restores never share one. */
+async function newEntry(storageDir: string, at: number): Promise<{ id: string; startedAt: number; dir: string }> {
   await fsp.mkdir(historyDir(storageDir), { recursive: true });
-  for (let startedAt = Date.now(); ; startedAt++) {
+  for (let startedAt = at; ; startedAt++) {
     const id = restoreIdOf(startedAt);
     const dir = turnDir(storageDir, id);
     try {
@@ -359,6 +375,8 @@ interface Options {
   skipEdited: boolean;
   io: CurrentFileIO;
   log?: (message: string) => void;
+  /** Epoch ms of the restore; now when absent. The same for every folder of one restore, so that their entries have one id. */
+  at?: number;
 }
 
 async function restoreLocked(announced: RestorePlan, o: Options, read: Set<string>): Promise<RestoreResult> {
@@ -400,7 +418,7 @@ async function restoreLocked(announced: RestorePlan, o: Options, read: Set<strin
   }
 
   // 1. Save every current file that will change. Nothing is changed unless all of that worked.
-  const entry = await newEntry(o.storageDir);
+  const entry = await newEntry(o.storageDir, o.at ?? Date.now());
   const saved: Item[] = [];
   const record: TurnRecord = { version: 1, turnId: entry.id, kind: 'restore', startedAt: entry.startedAt, prompt: now.chosen.prompt, files: {} };
   const writeRecord = () => writeDurable(turnPath(o.storageDir, entry.id), JSON.stringify(record));

@@ -6,7 +6,7 @@ import { captureBaseline, encodeContent } from '../../src/hook/capture';
 import { writeState } from '../../src/hook/state';
 import { withSnapshotLock } from '../../src/hook/shadow';
 import { StaleHunkError } from '../../src/core/apply';
-import { copyPath, historyDir, turnIdOf, turnPath } from '../../src/shared/history';
+import { copyPath, historyDir, restoreIdOf, turnIdOf, turnPath } from '../../src/shared/history';
 import { baselinePath, storageDirFor } from '../../src/shared/paths';
 import { sha256 } from '../../src/shared/record';
 import type { BaselineRecord, TurnRecord } from '../../src/shared/types';
@@ -199,6 +199,30 @@ describe('restore', () => {
     const p = await plan(t);
     expect(p).toMatchObject({ turns: 2, otherChats: 1, blocked: [] });
     expect(p.files).toHaveLength(2);
+  });
+
+  test('a prompt whose end was not reported is over when the same chat sends the next one', async () => {
+    for (const f of ['a.txt', 'b.txt', 'c.txt']) put(f, '1');
+    const noEnd = { json: { endedAt: undefined } };
+    await turn(['a.txt'], () => put('a.txt', '2'), noEnd);
+    await turn(['b.txt'], () => put('b.txt', '2'), { session: 'other', ...noEnd });
+    await turn(['c.txt'], () => put('c.txt', '2'), { session: 'other', ...noEnd });
+    const t = await turn(['a.txt'], () => put('a.txt', '3'));
+    const p = await plan(t);
+    // The other chat may still have been changing c.txt, but not a.txt or b.txt.
+    expect(p.blocked).toEqual([{ relPath: 'c.txt', reason: 'other-chat' }]);
+    expect(summary(p)).toEqual([['a.txt', 'write', false]]);
+  });
+
+  test('restores of the same moment in two folders get the same id; a second one here gets its own', async () => {
+    put('a.txt', '1');
+    const t = await turn(['a.txt'], () => put('a.txt', '2'));
+    const when = Date.now();
+    const first = await applyRestore(await plan(t), { ...opts(), skipEdited: false, at: when });
+    expect(first.restoreTurnId).toBe(restoreIdOf(when));
+    const undone = await applyRestore(await plan(first.restoreTurnId!), { ...opts(), skipEdited: false, at: when });
+    expect(undone.restoreTurnId).toBe(restoreIdOf(when + 1));
+    expect(text('a.txt')).toBe('2');
   });
 
   test.skipIf(process.platform !== 'darwin')('a rename that only changes the case does not remove the file', async () => {

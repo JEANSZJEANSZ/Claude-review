@@ -56,7 +56,7 @@ const inFolder = (folder: string, relPath: string, several: boolean): string => 
 
 const BLOCKED: Record<RestorePlan['blocked'][number]['reason'], string> = {
   'other-chat': 'another chat was changing it then',
-  unreadable: 'its saved copy is damaged',
+  unreadable: 'its saved copy cannot be used',
 };
 
 function blockedSentences(plans: FolderPlan[], several: boolean): string[] {

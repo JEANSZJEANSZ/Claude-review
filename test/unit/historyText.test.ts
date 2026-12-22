@@ -71,7 +71,7 @@ describe('the restore question', () => {
   it('names blocked files with the reason', () => {
     const text = all(ask(plan({ blocked: [{ relPath: 'x.ts', reason: 'other-chat' }, { reason: 'unreadable' }] })));
     expect(text).toContain('1 file stays as it is, because another chat was changing it then: x.ts.');
-    expect(text).toContain('1 file stays as it is, because its saved copy is damaged: (name unknown).');
+    expect(text).toContain('1 file stays as it is, because its saved copy cannot be used: (name unknown).');
   });
 
   it('warns when changes may be missing', () => {
@@ -103,7 +103,7 @@ describe('nothing to restore', () => {
   });
 
   it('names what is blocked', () => {
-    expect(of(plan({ files: [], blocked: [{ relPath: 'a', reason: 'unreadable' }] }))).toBe('Nothing can be restored. 1 file stays as it is, because its saved copy is damaged: a.');
+    expect(of(plan({ files: [], blocked: [{ relPath: 'a', reason: 'unreadable' }] }))).toBe('Nothing can be restored. 1 file stays as it is, because its saved copy cannot be used: a.');
   });
 
   it('does not speak of the prompt when a restore is undone', () => {
