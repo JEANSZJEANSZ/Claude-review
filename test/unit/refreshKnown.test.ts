@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { refreshKnownProjects } from '../../src/install/refreshKnown';
+import { refreshKnownProjects, refreshWithRetry } from '../../src/install/refreshKnown';
 import { allCommands, mergeHooks } from '../../src/install/settings';
 import { registerProject, settingsFilePath } from '../../src/install/settingsFile';
 
@@ -130,7 +130,7 @@ describe('refreshKnownProjects', () => {
   });
 
   const tmpFiles = (dir: string) => fs.readdirSync(path.join(dir, '.claude')).filter((n) => n.endsWith('.tmp'));
-  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
   it('writes through a temp file in the same folder and leaves none behind', async () => {
     const dir = project('a', mergeHooks({}, oldHook()));
@@ -159,7 +159,7 @@ describe('refreshKnownProjects', () => {
     const dir = project('a', mergeHooks({}, oldHook()));
     const before = text(dir);
     const r = await run({ perProjectMs: 20, beforeWrite: () => sleep(200) });
-    expect(r.failed.length).toBe(1);
+    expect(r.retry).toEqual([dir]);
     await sleep(400);
     expect(text(dir)).toBe(before);
     expect(tmpFiles(dir)).toEqual([]);
@@ -179,5 +179,109 @@ describe('refreshKnownProjects', () => {
     expect(fs.lstatSync(settingsFilePath(dir)).isSymbolicLink()).toBe(true);
     expect(allCommands(JSON.parse(fs.readFileSync(target, 'utf8'))).every((c) => c.includes(newHook.replaceAll('\\', '/')))).toBe(true);
     expect(fs.readdirSync(tmp).filter((n) => n.endsWith('.tmp'))).toEqual([]);
+  });
+});
+
+describe('timeouts and the one retry', () => {
+  const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+  const base = () => ({ extensionDir: newExt, hookJs: newHook, root, deadlineMs: 5000, perProjectMs: 600 });
+
+  it('a timed-out project is returned for retry, not as failed, and nothing is written for it', async () => {
+    const dir = project('a', mergeHooks({}, oldHook()));
+    const before = text(dir);
+    const r = await refreshKnownProjects({ ...base(), beforeWrite: () => sleep(2000) });
+    expect(r.retry).toEqual([dir]);
+    expect(r.failed).toEqual([]);
+    await sleep(2200);
+    expect(text(dir)).toBe(before);
+  });
+
+  it('a malformed file is failed, not retried', async () => {
+    project('a', '{ nope');
+    const r = await refreshKnownProjects(base());
+    expect(r.failed.length).toBe(1);
+    expect(r.retry).toEqual([]);
+  });
+
+  it('projects not reached within the total limit are returned for retry too', async () => {
+    const a = project('a', mergeHooks({}, oldHook()));
+    const b = project('b', mergeHooks({}, oldHook()));
+    const r = await refreshKnownProjects({ ...base(), deadlineMs: -1 });
+    expect(r.retry).toEqual([a, b]);
+    expect(r.timedOut).toBe(2);
+  });
+
+  it('a slow project first in the list does not stop the next one', async () => {
+    const slow = project('a', mergeHooks({}, oldHook()));
+    const fast = project('b', mergeHooks({}, oldHook()));
+    const r = await refreshKnownProjects({ ...base(), beforeWrite: (d) => (d === slow ? sleep(2000) : undefined) });
+    expect(r.rewritten).toEqual([fast]);
+    expect(r.retry).toEqual([slow]);
+  });
+
+  it('refreshWithRetry: the second run rewrites the timed-out project, and only that one', async () => {
+    const slow = project('a', mergeHooks({}, oldHook()));
+    const bad = project('b', '{ nope');
+    let first = true;
+    const lines: string[] = [];
+    const h = refreshWithRetry({
+      ...base(),
+      retryDelayMs: 20,
+      log: (m) => lines.push(m),
+      beforeWrite: (d) => {
+        if (d === slow && first) {
+          first = false;
+          return sleep(2000);
+        }
+      },
+    });
+    await h.done;
+    expect(allCommands(JSON.parse(text(slow))).every((c) => c.includes(newHook.replaceAll('\\', '/')))).toBe(true);
+    expect(text(bad)).toBe('{ nope');
+    expect(lines.some((l) => l.includes('will try again in a minute'))).toBe(true);
+    expect(lines.filter((l) => l.includes('refresh failed for') && l.includes(bad)).length).toBe(1); // not tried twice
+  });
+
+  it('refreshWithRetry: a project still timing out is reported, saying that opening it repairs it', async () => {
+    const slow = project('a', mergeHooks({}, oldHook()));
+    const lines: string[] = [];
+    const h = refreshWithRetry({ ...base(), retryDelayMs: 10, log: (m) => lines.push(m), beforeWrite: () => sleep(2000) });
+    await h.done;
+    expect(lines.some((l) => l.includes(slow) && /opening the project/i.test(l))).toBe(true);
+  });
+
+  it('refreshWithRetry: a project opened in the meantime is left out of the retry', async () => {
+    const slow = project('a', mergeHooks({}, oldHook()));
+    let open = false;
+    let first = true;
+    const h = refreshWithRetry({
+      ...base(),
+      retryDelayMs: 20,
+      skip: () => open,
+      beforeWrite: () => {
+        if (first) {
+          first = false;
+          open = true;
+          return sleep(2000);
+        }
+      },
+    });
+    const before = text(slow);
+    await h.done;
+    expect(text(slow)).toBe(before);
+  });
+
+  it('refreshWithRetry: nothing to retry means no second run; dispose cancels a waiting retry', async () => {
+    project('a', mergeHooks({}, oldHook()));
+    const h1 = refreshWithRetry({ ...base(), retryDelayMs: 10_000 });
+    await h1.done; // resolves at once: no timeouts, no timer left
+    const slow = project('b', mergeHooks({}, oldHook()));
+    const before = text(slow);
+    const h2 = refreshWithRetry({ ...base(), retryDelayMs: 10_000, beforeWrite: (d) => (d === slow ? sleep(2000) : undefined) });
+    await sleep(900);
+    h2.dispose();
+    await h2.done;
+    await sleep(2200);
+    expect(text(slow)).toBe(before);
   });
 });

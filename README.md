@@ -286,8 +286,9 @@ Undo restores it. Turns that never run a shell pay nothing.
 - With two Claude sessions running shell calls in the same folder at the same time, a shell change can be tagged with
   the other session's id, so the wrong session's next prompt may keep it.
 - **After an extension update**, the hook entries of projects that are not open in the editor still point into the
-  old extension folder until the editor starts again and refreshes them (a few seconds after start). Until then, Claude
-  sessions in those projects are not recorded. The hook does nothing and shows no error.
+  old extension folder until the editor starts again and refreshes them (a few seconds after start; a project that is
+  too slow to read is tried once more about a minute later, and opening it in the editor repairs it). Until then,
+  Claude sessions in those projects are not recorded. The hook does nothing and shows no error.
 - Compact Storage takes a folder's lock for one repo at a time. If you start Claude during a Compact, shell changes
   of calls made at that moment may not be recorded, and a notice says so.
 - Ignored directories (`node_modules`, `dist`, ...) and ignored files over 1 MB are not captured. Beyond 2,000

@@ -3,7 +3,7 @@ import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { storageDirFor } from '../shared/paths';
 import { MSG_RUNNING, deleteStorage } from '../store/storageAdmin';
-import { refreshKnownProjects } from './refreshKnown';
+import { refreshWithRetry } from './refreshKnown';
 import { allCommands, writeErrorHint, hooksUpToDate, isEnabled, mergeHooks, parseSettings, SettingsParseError } from './settings';
 import {
   normPath as norm,
@@ -367,18 +367,26 @@ export function registerInstaller(ctx: vscode.ExtensionContext, out: vscode.Outp
   void offerMissing();
   // Known projects that are not open here: after an update their hook entries point into the deleted old extension
   // folder. Runs a little after activation, within a time budget, and never delays or breaks activation.
-  const refreshOthers = setTimeout(() => {
-    const open = new Set((vscode.workspace.workspaceFolders ?? []).map((f) => norm(f.uri.fsPath)));
-    refreshKnownProjects({
+  let refreshOthers: ReturnType<typeof refreshWithRetry> | undefined;
+  const startOthers = setTimeout(() => {
+    refreshOthers = refreshWithRetry({
       extensionDir: ctx.extensionPath,
       hookJs,
-      skip: (dir) => open.has(norm(dir)),
-      deadlineMs: 15000,
-      perProjectMs: 3000,
+      // Read at call time: a project opened since the first run is the open-folder refresh's job.
+      skip: (dir) => (vscode.workspace.workspaceFolders ?? []).some((f) => norm(f.uri.fsPath) === norm(dir)),
+      deadlineMs: 60000,
+      perProjectMs: 10000,
+      retryDelayMs: 60000,
       log: (m) => out.appendLine(m),
-    }).catch((e) => out.appendLine(`refresh of other projects failed: ${errText(e)}`));
+    });
+    refreshOthers.done.catch((e) => out.appendLine(`refresh of other projects failed: ${errText(e)}`));
   }, 3000);
-  ctx.subscriptions.push({ dispose: () => clearTimeout(refreshOthers) });
+  ctx.subscriptions.push({
+    dispose: () => {
+      clearTimeout(startOthers);
+      refreshOthers?.dispose();
+    },
+  });
 }
 
 function reportError(e: unknown, out: vscode.OutputChannel): void {

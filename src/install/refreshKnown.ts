@@ -31,8 +31,13 @@ export interface RefreshKnownOptions {
 export interface RefreshKnownResult {
   rewritten: string[];
   failed: { projectDir: string; reason: string }[];
+  /** Projects not visited because the total limit ran out (a count; they are also in `retry`). */
   timedOut: number;
+  /** Projects worth one more try: they timed out, or were not reached in time. Other failures are in `failed` only. */
+  retry: string[];
 }
+
+class TimeoutError extends Error {}
 
 async function readIfExists(file: string): Promise<string | undefined> {
   try {
@@ -86,7 +91,7 @@ function withTimeout<T>(work: (c: Cancel) => Promise<T>, ms: number, what: strin
   const t = new Promise<never>((_, rej) => {
     timer = setTimeout(() => {
       c.cancelled = true;
-      rej(new Error(`${what} timed out after ${ms} ms`));
+      rej(new TimeoutError(`${what} timed out after ${ms} ms`));
     }, ms);
   });
   return Promise.race([work(c), t]).finally(() => clearTimeout(timer));
@@ -120,14 +125,15 @@ async function writeAtomic(file: string, text: string, expected: string, c: Canc
 export async function refreshKnownProjects(o: RefreshKnownOptions): Promise<RefreshKnownResult> {
   const log = o.log ?? (() => undefined);
   const until = Date.now() + o.deadlineMs;
-  const result: RefreshKnownResult = { rewritten: [], failed: [], timedOut: 0 };
+  const result: RefreshKnownResult = { rewritten: [], failed: [], timedOut: 0, retry: [] };
   const own = ownCommandFilter(o.extensionDir);
   const projects = (o.projects ?? knownProjects(o.root)).filter((p) => !o.skip?.(p));
   for (let i = 0; i < projects.length; i++) {
     const dir = projects[i];
     if (Date.now() >= until) {
       result.timedOut = projects.length - i;
-      log(`refresh of other projects: time budget reached, ${result.timedOut} left for the next start`);
+      result.retry.push(...projects.slice(i));
+      log(`refresh of other projects: time budget reached, ${result.timedOut} not reached yet`);
       break;
     }
     const file = settingsFilePath(dir);
@@ -154,9 +160,52 @@ export async function refreshKnownProjects(o: RefreshKnownOptions): Promise<Refr
       }
     } catch (e) {
       const reason = e instanceof Error ? e.message : String(e);
+      if (e instanceof TimeoutError) {
+        result.retry.push(dir); // slow, not broken: the editor may only have been busy
+        log(`refresh of ${dir}: ${reason}`);
+        continue;
+      }
       result.failed.push({ projectDir: dir, reason });
       log(`refresh failed for ${dir}: ${reason}`);
     }
   }
   return result;
+}
+
+export interface RefreshWithRetryOptions extends RefreshKnownOptions {
+  /** Wait before the single retry (about a minute). */
+  retryDelayMs: number;
+}
+
+/**
+ * Run the refresh, then try once more, after `retryDelayMs`, only the projects that timed out or were not reached.
+ * Projects the caller has opened since (`skip`) are left out of the retry. `dispose` cancels a waiting retry.
+ * `done` resolves when everything is finished or cancelled.
+ */
+export function refreshWithRetry(o: RefreshWithRetryOptions): { done: Promise<void>; dispose(): void } {
+  const log = o.log ?? (() => undefined);
+  let timer: NodeJS.Timeout | undefined;
+  let disposed = false;
+  let wake: (() => void) | undefined;
+  const done = (async () => {
+    const first = await refreshKnownProjects(o);
+    if (first.retry.length === 0 || disposed) return;
+    log(`refresh of other projects: ${first.retry.length} project(s) timed out or were not reached; will try again in a minute`);
+    await new Promise<void>((resolve) => {
+      wake = resolve;
+      timer = setTimeout(resolve, o.retryDelayMs);
+    });
+    if (disposed) return;
+    const second = await refreshKnownProjects({ ...o, projects: first.retry });
+    log(`refresh of other projects, second try: ${second.rewritten.length} rewritten, ${second.retry.length} still too slow, ${second.failed.length} failed`);
+    for (const dir of second.retry) log(`${dir} could not be refreshed in time; opening the project in the editor repairs it`);
+  })();
+  return {
+    done,
+    dispose: () => {
+      disposed = true;
+      if (timer) clearTimeout(timer);
+      wake?.();
+    },
+  };
 }

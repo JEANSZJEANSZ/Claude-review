@@ -22,7 +22,8 @@
   notice says so.
 - Undo no longer asks you to try again when VS Code has only reloaded the file.
 - After an update, the extension re-points the hook entries of known projects that are not open, a few seconds after
-  the editor starts. Until then those projects are not recorded.
+  the editor starts. A project that was too slow to read is tried once more a minute later. Until then those projects
+  are not recorded.
 - The uninstall step leaves the hooks alone when another version folder of the extension sits next to the installed
   one (an update or downgrade).
 - Compact Storage locks one repo at a time and stops when Claude starts; a call that cannot get the lock leaves a
