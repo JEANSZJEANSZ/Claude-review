@@ -30,7 +30,7 @@ const mocha = { ui: 'tdd', timeout: process.env.CI ? 120000 : 20000, ...(process
 export default defineConfig([
   {
     label: 'single-root',
-    files: 'out/test/integration/!(multiroot).test.js',
+    files: 'out/test/integration/!(multiroot*).test.js',
     extensionDevelopmentPath: '.',
     workspaceFolder: ws,
     env: { CLAUDE_REVIEW_HOME: home },
@@ -38,7 +38,7 @@ export default defineConfig([
   },
   {
     label: 'multi-root',
-    files: 'out/test/integration/multiroot.test.js',
+    files: 'out/test/integration/multiroot*.test.js',
     extensionDevelopmentPath: '.',
     workspaceFolder: multiFile,
     env: { CLAUDE_REVIEW_HOME: multiHome },
