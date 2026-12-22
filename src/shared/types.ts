@@ -23,11 +23,29 @@ export interface CallWindow {
   startedAt: number;
   /** run_in_background call: PostToolUse leaves the window open; Stop closes it. */
   background: boolean;
+  /** `session_id` of the session that opened the call; absent before 0.6.1. */
+  sessionId?: string;
+}
+
+/** One session's latest turn in this folder. */
+export interface TurnEntry {
+  startedAt: number;
+  /** Last hook activity of this session, epoch ms (written at most once a minute). */
+  seenAt: number;
+  /** True from UserPromptSubmit until the turn ends (Stop, Interrupt, StopFailure, SessionEnd, Unlock). */
+  open: boolean;
+  /** Start of the oldest turn since this session's last normal Stop. Own copies captured at or after it stay pending. */
+  unfinishedSince?: number;
+  /** Storage dirs of other folders this turn edited or snapshotted. */
+  linked?: string[];
 }
 
 export interface ReviewState {
+  /** Any turn is open here, or another session locked this folder. The summary the extension and older versions read. */
   running: boolean;
   updatedAt: string;
+  /** Latest turn of each session in this folder, by `session_id`; absent before 0.6.1. */
+  turns?: Record<string, TurnEntry>;
   /** Epoch ms of the UserPromptSubmit that started this turn; kept by every later write of the turn (and Stop), unlike `updatedAt`. */
   turnStartedAt?: number;
   /**
