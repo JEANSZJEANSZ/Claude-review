@@ -1,7 +1,8 @@
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import type { PendingFile } from '../shared/types';
-import type { HistoryFeed } from './historyFeed';
+import type { HistoryFeed, HistoryRef } from './historyFeed';
+import { historyElementId, historyItem, parseHistoryElement, type HistoryItem } from './historyModel';
 import type { StoreSet } from './stores';
 
 const SEP = '\u0001';
@@ -20,6 +21,12 @@ export function parseElement(el: string): ElementRef | undefined {
   return undefined;
 }
 
+/** The entry a history row stands for; undefined for any other element. */
+export function historyRefOf(el: string): HistoryRef | undefined {
+  return parseHistoryElement(el);
+}
+
+const historyId = (folderKey: string) => ['G', folderKey].join(SEP);
 const binariesId = (folderKey: string) => ['B', folderKey].join(SEP);
 const rootId = (folderKey: string) => ['R', folderKey].join(SEP);
 const dirId = (folderKey: string, dirPath: string) => ['D', folderKey, dirPath].join(SEP);
@@ -27,11 +34,12 @@ export const fileId = (folderKey: string, relPath: string) => ['F', folderKey, r
 
 interface Node {
   label: string;
-  kind: 'root' | 'dir' | 'file' | 'binaries';
+  kind: 'root' | 'dir' | 'file' | 'binaries' | 'history' | 'entry';
   uri: vscode.Uri;
   parent: string | undefined;
   children: string[];
   file?: PendingFile;
+  entry?: HistoryItem;
 }
 
 /** `+N −M`: lines added / removed across hunks. */
@@ -49,6 +57,18 @@ export function lineCounts(file: PendingFile): string {
 interface Trie {
   dirs: Map<string, Trie>;
   files: PendingFile[];
+}
+
+/** A prompt or restore. The running one has no Restore button, so it has another contextValue. */
+function entryItem(el: string, entry: HistoryItem): vscode.TreeItem {
+  const item = new vscode.TreeItem(entry.text, vscode.TreeItemCollapsibleState.None);
+  item.id = el;
+  item.description = [entry.time, entry.count, entry.running ? 'still running' : '', entry.note].filter(Boolean).join(' · ');
+  item.iconPath = new vscode.ThemeIcon(entry.restore ? 'history' : 'comment');
+  item.contextValue = entry.running ? 'historyRunning' : 'historyEntry';
+  item.tooltip = [entry.prompt || entry.text, entry.summary, entry.note].filter(Boolean).join('\n');
+  item.command = { command: 'claudeReview.showCheckpoint', title: 'Show Changes', arguments: [el] };
+  return item;
 }
 
 export class ReviewTreeProvider implements vscode.TreeDataProvider<string>, vscode.Disposable {
@@ -81,6 +101,13 @@ export class ReviewTreeProvider implements vscode.TreeDataProvider<string>, vsco
       item.contextValue = 'binaryGroup';
       return item;
     }
+    if (n.kind === 'history') {
+      const item = new vscode.TreeItem(n.label, vscode.TreeItemCollapsibleState.Collapsed);
+      item.id = el;
+      item.iconPath = new vscode.ThemeIcon('history');
+      return item;
+    }
+    if (n.entry) return entryItem(el, n.entry);
     if (n.kind !== 'file' || !n.file) {
       const item = new vscode.TreeItem(n.label, vscode.TreeItemCollapsibleState.Expanded);
       item.id = el;
@@ -109,7 +136,8 @@ export class ReviewTreeProvider implements vscode.TreeDataProvider<string>, vsco
     const folders = this.set.folders();
     for (const folder of folders) {
       const store = this.set.storeFor(folder);
-      if (!store || store.files.length === 0) continue;
+      const entries = this.history.entries(folder);
+      if (!store || (store.files.length === 0 && entries.length === 0)) continue;
       const folderKey = folder.uri.toString();
       const trie: Trie = { dirs: new Map(), files: [] };
       const binaries: PendingFile[] = [];
@@ -141,6 +169,18 @@ export class ReviewTreeProvider implements vscode.TreeDataProvider<string>, vsco
           const id = fileId(folderKey, f.relPath);
           nodes.set(id, { label: f.relPath, kind: 'file', uri: vscode.Uri.file(f.absPath), parent: gid, children: [], file: f });
           nodes.get(gid)!.children.push(id);
+        }
+        top.push(gid);
+      }
+      if (entries.length > 0) {
+        const gid = historyId(folderKey);
+        const group: Node = { label: 'History', kind: 'history', uri: folder.uri, parent, children: [] };
+        nodes.set(gid, group);
+        for (const e of entries) {
+          const entry = historyItem(e, store.running, Date.now());
+          const id = historyElementId(folderKey, entry.turnId);
+          nodes.set(id, { label: entry.text, kind: 'entry', uri: folder.uri, parent: gid, children: [], entry });
+          group.children.push(id);
         }
         top.push(gid);
       }
