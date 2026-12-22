@@ -69,6 +69,15 @@ describe('vscodeIO', () => {
     expect(onDisk()).toBe('x\n');
   });
 
+  it('a folder, or a file in place of a parent folder, reads as no file', async () => {
+    for (const code of ['FileIsADirectory', 'FileNotADirectory']) {
+      vs.onRead = () => {
+        throw Object.assign(new vs.FileSystemError(), { code });
+      };
+      expect(await createVscodeIO().read(file)).toBeUndefined();
+    }
+  });
+
   it('release does not stand in the way when no document is open', async () => {
     const io = createVscodeIO();
     await io.read(file, { forWrite: true });

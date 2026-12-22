@@ -3,7 +3,7 @@ import * as vscode from 'vscode';
 import { StaleHunkError } from '../core/apply';
 import { isTextBuffer } from '../core/text';
 import { retryTransient } from '../shared/retry';
-import type { CurrentFileIO } from '../store/io';
+import { setMode, type CurrentFileIO } from '../store/io';
 import {
   canRestampAfterReload,
   diskStamp,
@@ -37,11 +37,16 @@ function isNotFound(e: unknown): boolean {
   return e instanceof vscode.FileSystemError && e.code === 'FileNotFound';
 }
 
+/** No file to read: nothing is there, a folder is, or a file stands in place of a parent folder. */
+function isNoFile(e: unknown): boolean {
+  return e instanceof vscode.FileSystemError && ['FileNotFound', 'FileIsADirectory', 'FileNotADirectory'].includes(e.code);
+}
+
 async function readDisk(uri: vscode.Uri): Promise<Buffer | undefined> {
   try {
     return Buffer.from(await retryTransient(() => vscode.workspace.fs.readFile(uri)));
   } catch (e) {
-    if (isNotFound(e)) return undefined;
+    if (isNoFile(e)) return undefined;
     throw e;
   }
 }
@@ -132,10 +137,11 @@ export function createVscodeIO(): CurrentFileIO {
       }
     },
 
-    async write(absPath, data) {
+    async write(absPath, data, opts) {
       const key = keyOf(absPath);
       try {
         await writeChecked(absPath, data);
+        await setMode(absPath, opts?.mode);
       } finally {
         stamps.delete(key);
       }

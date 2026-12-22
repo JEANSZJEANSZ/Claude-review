@@ -379,7 +379,7 @@ export class ReviewStore {
   private async rejectFileUnlocked(relPath: string): Promise<void> {
     const { rec, abs } = await this.loadLive(relPath);
     if (!rec.existed) await this.io.remove(abs);
-    else await this.io.write(abs, decodeBaseline(rec));
+    else await this.io.write(abs, decodeBaseline(rec), rec.mode === undefined ? undefined : { mode: rec.mode });
     await this.deleteBaseline(relPath);
   }
 

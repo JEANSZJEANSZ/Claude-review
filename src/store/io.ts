@@ -13,10 +13,10 @@ export interface ReadOptions {
 
 /** Access to the user's current files. The UI provides one backed by open editor documents. */
 export interface CurrentFileIO {
-  /** File bytes, or undefined when the file is missing. */
+  /** File bytes, or undefined when there is no file: also when a folder is at the path, or a file in place of a parent. */
   read(absPath: string, opts?: ReadOptions): Promise<Buffer | undefined>;
-  /** Write the file, creating parent directories as needed. */
-  write(absPath: string, data: string | Buffer): Promise<void>;
+  /** Write the file, creating parent directories as needed. `mode`: permission bits to give it; ignored on Windows. */
+  write(absPath: string, data: string | Buffer, opts?: { mode?: number }): Promise<void>;
   /** Delete the file. A missing file is not an error. */
   remove(absPath: string): Promise<void>;
   /**
@@ -26,18 +26,25 @@ export interface CurrentFileIO {
   release?(absPath: string): void;
 }
 
+/** Not on Windows. A file system without permission bits must not make the write fail. */
+export async function setMode(absPath: string, mode: number | undefined): Promise<void> {
+  if (mode === undefined || process.platform === 'win32') return;
+  await fsp.chmod(absPath, mode & 0o777).catch(() => undefined);
+}
+
 export const nodeFileIO: CurrentFileIO = {
   async read(absPath) {
     try {
       return await fsp.readFile(absPath);
     } catch (e) {
-      if ((e as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+      if (['ENOENT', 'ENOTDIR', 'EISDIR'].includes((e as NodeJS.ErrnoException).code ?? '')) return undefined;
       throw e;
     }
   },
-  async write(absPath, data) {
+  async write(absPath, data, opts) {
     await fsp.mkdir(path.dirname(absPath), { recursive: true });
     await fsp.writeFile(absPath, data);
+    await setMode(absPath, opts?.mode);
   },
   async remove(absPath) {
     await fsp.rm(absPath, { force: true });
