@@ -10,8 +10,9 @@ async function main(): Promise<void> {
     const here = path.resolve(path.dirname(process.argv[1] || __filename), '..');
     // Another version folder next to ours: probably an update or a downgrade, not an uninstall. Leave the hooks.
     if (otherVersionPresent(here)) return;
-    // VS Code kills this script after 5 s: stop before that, between two projects.
-    await removeHooksEverywhere({ shouldRemove: ownCommandFilter(here, { links: true }), deadlineMs: 4000 });
+    // VS Code kills this script 5 s after it launched it: stop before that, between two projects. Node's own start
+    // counts too.
+    await removeHooksEverywhere({ shouldRemove: ownCommandFilter(here, { links: true }), deadlineMs: 4000 - process.uptime() * 1000 });
   } catch {
     // nothing useful to do; do not block the uninstall
   }
