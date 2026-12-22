@@ -2,6 +2,15 @@
 
 ## 0.6.1
 
+- Fixed: Undo could delete a file of yours after a shell command replaced it (as `sed -i` does), if the file was ignored
+  by git and larger than 1 MB, in an ignored folder, or beyond the limit of 2,000 ignored files. Such a file is no
+  longer shown as added.
+- Fixed: Undo could delete a file you made while the snapshot before a shell command was still running.
+- Fixed: after a shell command, Undo could write back an older version of a file that another program had locked.
+- Fixed: in projects with a `.gitattributes`, Undo of a shell change could change line endings, or replace a Git LFS file
+  with its pointer text. Copies now hold the exact bytes. The first shell command after the update can take longer in
+  these projects.
+- Fixed: Undo of a changed symbolic link could overwrite the file it points to. Such links are no longer shown.
 - With Claude Code 2.1.335 or later, the review unlocks as soon as you press Esc, a turn ends with an API error, or you
   close or clear a session while Claude works. So Undo works at once. The interrupted turn's changes stay pending, as
   before. Existing projects get the three new hook entries (`Interrupt`, `StopFailure`, `SessionEnd`) when the extension

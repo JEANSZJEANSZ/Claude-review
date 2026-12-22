@@ -262,6 +262,10 @@ Undo restores it. Turns that never run a shell pay nothing.
   shown as added: for example files a `.gitignore` edit stops ignoring, or a file moved in from outside the folder.
   A file renamed or moved inside the folder (`mv a b`) keeps its creation time, so it shows only as a deletion of
   the old path: Undo restores `a` and leaves `b` in place.
+- A file that was there before the call but could not be saved is never shown as added, and Undo never touches it: for
+  example an ignored file over 1 MB, a file in an ignored folder, or a file another program had locked. This also holds
+  when the command replaces the file or changes `.gitignore`.
+- Copies hold the exact bytes of the file. `.gitattributes` (line endings, Git LFS) does not change them.
 - Small gitignored files (1 MB or less, for example `.env`) are captured too, at most 2,000 per snapshot (and at
   most 10,000 ignored files are checked). Their "before" copy is stored as a baseline under `~/.claude-review/`,
   like any other baseline. Ignored folders (`node_modules`, `dist`, ...) are not entered. An ignored file that
@@ -306,6 +310,9 @@ Undo restores it. Turns that never run a shell pay nothing.
   keeps the changes of an interrupted turn. Keep or Undo them first.
 - Ignored directories (`node_modules`, `dist`, ...) and ignored files over 1 MB are not captured. Beyond 2,000
   small ignored files per snapshot, the rest are not captured until a later snapshot picks them up.
+- Symbolic links that a shell call makes or changes are not shown.
+- New files that a shell call makes in a folder that was ignored before the call are not shown, even if the call also
+  changes `.gitignore`.
 - With `claudeReview.trackBash` off, only Write, Edit, MultiEdit and NotebookEdit are captured.
 - Added files from shell calls are found by file creation (birth) time. Where the file system does not report it
   (some Linux file systems, network drives and containers), new files made by shell commands may not show as
@@ -314,9 +321,8 @@ Undo restores it. Turns that never run a shell pay nothing.
 - On a network share whose clock is ahead of your PC's, new files made by shell commands do not show as added, and the
   same warning appears. The clock is only checked when the disk is tested. If it runs ahead later, a file made shortly
   before a shell command can show as added, and Undo deletes it.
-- An old file can get a new creation time when a tool replaces it (`sed -i`, save by rename) or when Docker changes a
-  file that came with the image. If that file was also not captured (see the limits on ignored files above), it can show
-  as added, and Undo deletes it.
+- On Linux, a snapshot does not know the files in a folder you cannot open (for example one owned by root). If one shell
+  call makes the folder readable and also replaces a file in it, that file can show as added, and Undo deletes it.
 - Tools that give new files old timestamps also make them not show as added: on macOS, `tar x`, `unzip`, `cp -p`,
   `rsync -a` and npm's package extraction (setting an old modified time pulls the creation time back); on Windows,
   `robocopy /COPY:T`.
@@ -359,6 +365,7 @@ What is there:
     last-used.json             time of the last prompt or tool call (written at most once an hour), used by auto-prune
     shadow.git/                private snapshot repo for shell tracking
     shadow-nested/             one snapshot repo per git repo inside the folder
+    shadow-gaps.json           files the shell snapshots left out, so Undo never deletes them
     notices.json               warnings about shell changes that may have been missed
     user-saves.json            files you saved in the editor during a shell call
     hook.log                   hook errors, if any
