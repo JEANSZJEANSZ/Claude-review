@@ -7,6 +7,7 @@ import type { CurrentFileIO } from '../store/io';
 import { recordUserSave } from '../hook/userSaves';
 import { ReviewStore } from '../store/store';
 import { BASELINE_SCHEME } from './baselineProvider';
+import { watchStorage } from './watchPlan';
 
 const DEBOUNCE_MS = 150;
 
@@ -119,8 +120,9 @@ export class StoreSet implements vscode.Disposable {
   }
 
   /**
-   * After a folder's storage was deleted: drop its store (and Review tab state), then add it again, which re-arms the
-   * watcher and root.json marker. Nothing of the old store is kept, so no ghost changes show and no old state is written back.
+   * After a folder's storage was deleted, here or by another window: drop its store (and Review tab state), then add it
+   * again, which re-arms the watcher and root.json marker. Nothing of the old store is kept, so no ghost changes show and
+   * no old state is written back.
    */
   resetFolder(folder: vscode.WorkspaceFolder): void {
     if (!this.entries.has(folder.uri.toString())) return;
@@ -175,9 +177,8 @@ export class StoreSet implements vscode.Disposable {
     const store = new ReviewStore({ projectDir: folder.uri.fsPath, storageDir, io: this.io, log: (m) => this.out.appendLine(m) });
     const entry: Entry = { folder, store, disposables: [], timer: undefined };
     entry.disposables.push(store.onDidChange(() => this.emitter.fire()));
-    for (const w of this.watch(storageDir, () => this.schedule(entry))) {
-      entry.disposables.push({ dispose: () => w.close() });
-    }
+    const watch = watchStorage(storageDir, process.platform, () => this.schedule(entry), () => this.resetFolder(folder), (m) => this.out.appendLine(m));
+    entry.disposables.push({ dispose: () => watch.close() });
     this.entries.set(key, entry);
     this.stores.set(key, store);
     this.writeMarkers();
@@ -234,30 +235,6 @@ export class StoreSet implements vscode.Disposable {
     for (const d of e.disposables) d.dispose();
     this.entries.delete(key);
     this.stores.delete(key);
-  }
-
-  /** fs.watch needs the dir to exist; recursive watch is unavailable on some platforms. */
-  private watch(storageDir: string, onEvent: () => void): fs.FSWatcher[] {
-    const watchers: fs.FSWatcher[] = [];
-    const start = (dir: string, recursive: boolean) => {
-      const w = fs.watch(dir, { recursive }, onEvent);
-      w.on('error', (err) => this.out.appendLine(`watch error ${dir}: ${err.message}`));
-      watchers.push(w);
-    };
-    try {
-      fs.mkdirSync(storageDir, { recursive: true });
-      try {
-        start(storageDir, true);
-      } catch {
-        const baselines = path.join(storageDir, 'baselines');
-        fs.mkdirSync(baselines, { recursive: true });
-        start(storageDir, false);
-        start(baselines, false);
-      }
-    } catch (e) {
-      this.out.appendLine(`cannot watch ${storageDir}: ${e instanceof Error ? e.message : String(e)}`);
-    }
-    return watchers;
   }
 
   private schedule(e: Entry): void {

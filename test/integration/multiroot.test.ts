@@ -3,7 +3,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { captureBaseline } from '../../src/hook/capture';
-import { writeState } from '../../src/hook/state';
+import { readState, writeState } from '../../src/hook/state';
 import { storageDirFor } from '../../src/shared/paths';
 import { retryTransient } from '../../src/shared/retry';
 
@@ -13,7 +13,7 @@ async function testApi(): Promise<any> {
 }
 
 async function waitFor(predicate: () => boolean | Promise<boolean>, timeoutMs = 8000): Promise<void> {
-  const end = Date.now() + timeoutMs;
+  const end = Date.now() + timeoutMs * (process.env.CI ? 3 : 1);
   for (;;) {
     if (await predicate()) return;
     if (Date.now() > end) throw new Error('waitFor: timed out');
@@ -179,7 +179,7 @@ suite('multi-root', () => {
         assert.deepStrictEqual(asked.sort(), [1, 2]);
         assert.ok(!fs.existsSync(files()[0]) && !fs.existsSync(files()[1]), 'both folders disabled');
         assert.strictEqual(count(alpha), 1, 'alpha data kept');
-        assert.ok(!fs.existsSync(path.join(sd(beta), 'baselines')), 'beta data deleted');
+        assert.strictEqual(count(beta), 0, 'beta data deleted');
       } finally {
         api.storage.setDisablePrompt(undefined);
         for (const m of made) fs.rmSync(m, { force: true });
@@ -187,6 +187,64 @@ suite('multi-root', () => {
           const d = path.join(sd(f), 'baselines');
           for (const n of fs.existsSync(d) ? fs.readdirSync(d) : []) await retryTransient(async () => fs.rmSync(path.join(d, n), { force: true }));
         }
+      }
+    });
+
+    test('Disable on two folders while Claude runs in one', async () => {
+      const api = await testApi();
+      const [alpha, beta] = vscode.workspace.workspaceFolders!;
+      const sd = (f: vscode.WorkspaceFolder) => storageDirFor(f.uri.fsPath, process.env);
+      const count = (f: vscode.WorkspaceFolder) => {
+        const d = path.join(sd(f), 'baselines');
+        return fs.existsSync(d) ? fs.readdirSync(d).filter((n) => n.endsWith('.json')).length : 0;
+      };
+      const made: string[] = [];
+      try {
+        await vscode.commands.executeCommand('claudeReview.enable');
+        assert.ok(files().every(hooked), 'both enabled');
+        // alpha gets 1 pending file, beta 2: the prompt's count tells the folders apart.
+        for (const [f, n] of [[alpha, 1], [beta, 2]] as const) {
+          for (let i = 0; i < n; i++) {
+            const rel = `r${i}.txt`;
+            fs.writeFileSync(path.join(f.uri.fsPath, rel), 'before\n');
+            made.push(path.join(f.uri.fsPath, rel));
+            await captureBaseline(f.uri.fsPath, rel, process.env);
+            fs.writeFileSync(path.join(f.uri.fsPath, rel), 'after\n');
+          }
+        }
+        assert.deepStrictEqual([count(alpha), count(beta)], [1, 2]);
+        await writeState(sd(beta), true);
+        const settingsBefore = fs.readFileSync(files()[1], 'utf8');
+        const asked: number[] = [];
+        api.storage.setDisablePrompt(async (n: number) => (asked.push(n), 'Delete'));
+        infos = [];
+        await vscode.commands.executeCommand('claudeReview.disable');
+
+        assert.deepStrictEqual(asked, [1], 'asked about alpha only');
+        assert.ok(!fs.existsSync(files()[0]), 'alpha is disabled');
+        assert.strictEqual(count(alpha), 0, 'alpha data deleted');
+        assert.strictEqual(fs.readFileSync(files()[1], 'utf8'), settingsBefore, 'beta keeps its hooks: the running turn still needs its Stop hook');
+        assert.strictEqual(count(beta), 2, 'beta data kept');
+        assert.strictEqual((await readState(sd(beta))).running, true, 'beta still counts as running');
+        assert.deepStrictEqual(infos.filter((m) => m.includes('disabled in')), [
+          'Claude Review: not disabled in beta (Claude is running). Try again when Claude has finished.',
+          'Claude Review disabled in alpha.',
+        ]);
+        assert.deepStrictEqual(errors, []);
+      } finally {
+        api.storage.setDisablePrompt(undefined);
+        for (const m of made) fs.rmSync(m, { force: true });
+        for (const f of [alpha, beta]) {
+          const d = path.join(sd(f), 'baselines');
+          for (const n of fs.existsSync(d) ? fs.readdirSync(d) : []) await retryTransient(async () => fs.rmSync(path.join(d, n), { force: true }));
+        }
+        // Nothing is pending any more before the turn ends, so the review tab does not open.
+        for (const s of api.stores.values()) await s.refresh();
+        await writeState(sd(beta), false);
+        await waitFor(async () => {
+          for (const s of api.stores.values()) await s.refresh();
+          return [...api.stores.values()].every((s: any) => !s.running);
+        });
       }
     });
 

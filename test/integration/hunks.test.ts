@@ -6,6 +6,7 @@ import { captureBaseline } from '../../src/hook/capture';
 import { writeState } from '../../src/hook/state';
 import { storageDirFor } from '../../src/shared/paths';
 import { retryTransient } from '../../src/shared/retry';
+import { requireFocus } from './focus';
 
 async function testApi(): Promise<any> {
   const ext = vscode.extensions.getExtension('MarqoChocolate.claude-review')!;
@@ -18,7 +19,7 @@ const uri = (rel: string) => vscode.Uri.file(path.join(wsDir(), rel));
 const read = (rel: string) => fs.readFileSync(path.join(wsDir(), rel), 'utf8');
 
 async function waitFor(predicate: () => boolean | Promise<boolean>, timeoutMs = 8000): Promise<void> {
-  const end = Date.now() + timeoutMs;
+  const end = Date.now() + timeoutMs * (process.env.CI ? 3 : 1);
   for (;;) {
     if (await predicate()) return;
     if (Date.now() > end) throw new Error('waitFor: timed out');
@@ -229,7 +230,8 @@ suite('hunk review', () => {
     assert.strictEqual(read('a.txt'), '1\n2\n3\nY\nuser\n');
   });
 
-  test('Ctrl+Z after reject restores Claude version', async () => {
+  test('Ctrl+Z after reject restores Claude version', async function () {
+    await requireFocus(this);
     await simulateClaude({ modify: 'a.txt', from: '1\n2\n', to: 'X\n2\n' });
     const ed = await openText('a.txt', 0);
     await vscode.commands.executeCommand('claudeReview.rejectHunk');

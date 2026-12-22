@@ -499,6 +499,82 @@ describe('ReviewStore', () => {
     expect(calls.filter((c) => !c.forWrite).length).toBeGreaterThan(0);
     expect(read(proj, 'a.txt')).toBe('one\ntwo\n');
   });
+
+  describe('releases the files an op read for writing', () => {
+    let released: string[];
+    let held: Set<string>;
+    const names = () => released.map((p) => path.basename(p)).sort();
+    const tracking = (over: Partial<CurrentFileIO> = {}): CurrentFileIO => ({
+      ...nodeFileIO,
+      read: (p, opts) => {
+        if (opts?.forWrite) held.add(p);
+        return nodeFileIO.read(p, opts);
+      },
+      release: (p) => {
+        released.push(p);
+        held.delete(p);
+      },
+      ...over,
+    });
+    const pending = async (...rels: string[]) => {
+      for (const r of rels) {
+        write(proj, r, 'one\ntwo\n');
+        await capture(r);
+        write(proj, r, 'one\nTWO\n');
+      }
+    };
+    beforeEach(() => {
+      released = [];
+      held = new Set();
+    });
+
+    test('when it fails before writing (the change is gone)', async () => {
+      await pending('a.txt');
+      const s = new ReviewStore({ projectDir: proj, storageDir, io: tracking() });
+      await expect(s.rejectHunk('a.txt', 'no-such-hunk')).rejects.toBeInstanceOf(StaleHunkError);
+      expect(names()).toEqual(['a.txt']);
+      expect(held.size).toBe(0);
+    });
+
+    test('when it writes nothing (Keep)', async () => {
+      await pending('a.txt');
+      const s = new ReviewStore({ projectDir: proj, storageDir, io: tracking() });
+      await s.acceptFile('a.txt');
+      expect(names()).toEqual(['a.txt']);
+      expect(held.size).toBe(0);
+    });
+
+    test('for every file of a batch, also after a failing one, and nothing twice in the next op', async () => {
+      await pending('a.txt', 'b.txt', 'c.txt');
+      const io = tracking({
+        async write(p, d) {
+          if (p.endsWith('b.txt')) throw new Error('disk full');
+          return nodeFileIO.write(p, d);
+        },
+      });
+      const s = new ReviewStore({ projectDir: proj, storageDir, io });
+      await expect(s.rejectAll()).rejects.toBeInstanceOf(AggregateError);
+      expect(names()).toEqual(['a.txt', 'b.txt', 'c.txt']);
+      released.length = 0;
+      await s.acceptFile('b.txt');
+      expect(names()).toEqual(['b.txt']);
+    });
+
+    test('only after the op has written', async () => {
+      await pending('a.txt');
+      const order: string[] = [];
+      const io = tracking({
+        async write(p, d) {
+          await nodeFileIO.write(p, d);
+          order.push('written');
+        },
+        release: () => void order.push('released'),
+      });
+      const s = new ReviewStore({ projectDir: proj, storageDir, io });
+      await s.rejectFile('a.txt');
+      expect(order).toEqual(['written', 'released']);
+    });
+  });
 });
 
 describe('ReviewStore keeps sessionId', () => {
