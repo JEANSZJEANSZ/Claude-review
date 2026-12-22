@@ -9,13 +9,15 @@ import { promises as fsp } from 'node:fs';
 import path from 'node:path';
 import { baselinePath, liveRoot, normalizeProjectDir, readRootMarker, storageDirFor, storageRoot } from '../shared/paths';
 import { birthtimeReliable } from './birthtime';
-import { captureBaseline, routeFor } from './capture';
+import { captureBaseline, isProbeFile, routeFor } from './capture';
+import { copyBeforeEdit, endTurnHistory, foldersWithTurn, historyLimits, historySink, markIncomplete, projectOf, trimHistory, turnOf, type HistorySink, type Turn } from './historyWriter';
 import type { BaselineRecord, CallWindow, ReviewState } from '../shared/types';
 import { hasEvent, parseSettings } from '../install/settings';
 import { readText, settingsFilePath } from '../install/settingsFile';
 import { noteChange, readChanges, type Change } from '../shared/changes';
 import { keepPendingBaselines } from '../shared/keep';
 import { plural } from '../shared/plural';
+import { cutPrompt, turnIdOf } from '../shared/history';
 import { appendNotice, isRecentDuplicate } from './notices';
 import type { ShadowOptions } from './shadow';
 import { SNAPSHOT_BUDGET_MS, diffSinceSnapshot, fillBaselinesFromSnapshot, maybeGc, noteAddSkips, scanNestedRepos, snapshotAll, withSnapshotLock } from './shadow';
@@ -49,6 +51,10 @@ const RECHECK_WAIT_MS = 1000;
 const TOUCH_WAIT_MS = 1000;
 /** Notes about changed files that are written at the same time. */
 const NOTE_GROUP = 16;
+/** The longest the end of a turn spends on the history of one folder. */
+const HISTORY_END_MS = 5000;
+/** And the least it gets when closing the folder's windows used up its share. */
+const HISTORY_END_MIN_MS = 1000;
 /** UserPromptSubmit auto-keep: the longest it may spend deleting old baselines (all folders together). */
 const AUTO_KEEP_BUDGET_MS = 10000;
 
@@ -169,6 +175,12 @@ interface Ctx {
   deadline: number;
   /** The hook input's `session_id`, stamped on every baseline this run writes. */
   sessionId?: string;
+  /** The session folder's storage dir, where the session's turn is recorded. */
+  sd: string;
+  /** Turns looked up in this run, by session: a later prompt must not take over what this run records. */
+  turns: Map<string, Turn>;
+  /** Folders where a change may have been missed, with their project folder; written to the history at the end of the run. */
+  missed: Map<string, string>;
   /** Creation-time probe answers of this run, by folder: probed at most once each. */
   birth?: Map<string, boolean>;
 }
@@ -192,13 +204,64 @@ async function snapshotOpts(projectDir: string, dir: string, ctx: Ctx, deadline:
     birthtimeReliable: await birthOf(ctx, projectDir),
     deadline,
     snapshotBudgetMs: await snapshotBudgetMs(dir),
-    notice: noticeWriter(projectDir, dir, ctx.shadowLog),
+    notice: noticeWriter(projectDir, dir, ctx),
   };
 }
 
+/** A session's turn: from the session folder, or from `dir` for a session that runs there. */
+async function turnFor(ctx: Ctx, sessionId: string | undefined, dir: string): Promise<Turn | undefined> {
+  if (!sessionId) return undefined;
+  const known = ctx.turns.get(sessionId);
+  if (known) return known;
+  const turn = turnOf(sessionId, (await readState(ctx.sd)).turns?.[sessionId] ?? (await readState(dir)).turns?.[sessionId]);
+  if (turn) ctx.turns.set(sessionId, turn);
+  return turn;
+}
+
+/** The turn to record history for in `dir`; undefined: no turn, or history is off there. */
+async function historyTurn(ctx: Ctx, dir: string, sessionId: string | undefined): Promise<Turn | undefined> {
+  try {
+    return (await historyLimits(dir)).maxTurns > 0 ? await turnFor(ctx, sessionId, dir) : undefined;
+  } catch (e) {
+    ctx.shadowLog(`history: ${(e as Error)?.message ?? String(e)}`);
+    return undefined;
+  }
+}
+
+async function historyFor(ctx: Ctx, dir: string, projectDir: string, sessionId: string | undefined): Promise<HistorySink | undefined> {
+  const turn = await historyTurn(ctx, dir, sessionId);
+  return turn && historySink(dir, projectDir, turn, ctx.shadowLog);
+}
+
+/** A change in `dir` may not be saved: mark the session's turn there. */
+function missed(ctx: Ctx, dir: string, projectDir: string): void {
+  ctx.missed.set(dir, projectDir);
+}
+
+/** Before a folder is released: calls of this session that are still open there are dropped, so their changes are not saved. */
+async function markDropped(ctx: Ctx, dir: string, turn: Turn | undefined): Promise<void> {
+  try {
+    if (!turn || !Object.values((await readState(dir)).calls ?? {}).some((w) => w.sessionId === turn.sessionId)) return;
+    const projectDir = await projectOf(dir);
+    if (projectDir && (await historyLimits(dir)).maxTurns > 0) await markIncomplete(dir, projectDir, turn, ctx.shadowLog);
+  } catch (e) {
+    ctx.shadowLog(`history: ${(e as Error)?.message ?? String(e)}`);
+  }
+}
+
+async function writeMissed(ctx: Ctx): Promise<void> {
+  for (const [dir, projectDir] of ctx.missed) {
+    const turn = await historyTurn(ctx, dir, ctx.sessionId);
+    if (turn) await markIncomplete(dir, projectDir, turn, ctx.shadowLog);
+  }
+  ctx.missed.clear();
+}
+
 /** The `notice` callback for one folder: appends to its notices.json; a failed write is only logged. */
-function noticeWriter(projectDir: string, dir: string, shadowLog: (m: string) => void): NonNullable<ShadowOptions['notice']> {
+function noticeWriter(projectDir: string, dir: string, ctx: Ctx): NonNullable<ShadowOptions['notice']> {
+  const { shadowLog } = ctx;
   return (kind, message) => {
+    missed(ctx, dir, projectDir); // every notice is about changes that may be missing
     try {
       appendNotice(dir, { kind, folder: projectDir, message });
     } catch (e) {
@@ -219,7 +282,10 @@ async function openWindows(projectDir: string, sd: string, key: string, backgrou
   const linkedOk = await withSnapshotLock(sd, async () => {
     if (!(await readState(sd)).running) return false;
     const snap = await snapshotAll(projectDir, sd, await snapshotOpts(projectDir, sd, ctx, share(ctx.deadline, 1 + sibs.length)));
-    if (!snap) return false;
+    if (!snap) {
+      missed(ctx, sd, projectDir); // not every reason gives a notice (the hour after git was not found)
+      return false;
+    }
     // startedAt right after the snapshot, inside the lock: window order then equals snapshot order.
     const win: CallWindow = { ...(snap.tree ? { tree: snap.tree } : {}), nested: snap.nested, repos: snap.repos, scan: snap.scan, startedAt: Date.now(), background, sessionId: ctx.sessionId };
     let wrote = false;
@@ -235,9 +301,10 @@ async function openWindows(projectDir: string, sd: string, key: string, backgrou
   }, callWait(ctx.deadline));
   if (linkedOk === undefined) {
     shadowLog('snapshot lock busy; call not windowed');
+    missed(ctx, sd, projectDir);
     // No window means Post and Stop have nothing to diff against: tell the user instead of missing the changes silently.
     const msg = 'the folder was busy (for example Compact Storage); shell changes of a call may not be recorded';
-    if (!isRecentDuplicate(sd, 'fill-incomplete', msg)) noticeWriter(projectDir, sd, shadowLog)('fill-incomplete', msg); // one per minute, not one per call
+    if (!isRecentDuplicate(sd, 'fill-incomplete', msg)) noticeWriter(projectDir, sd, ctx)('fill-incomplete', msg); // one per minute, not one per call
   }
   if (!linkedOk) return;
   for (let i = 0; i < sibs.length; i++) {
@@ -356,18 +423,19 @@ async function closeWindowIn(dir: string, projectDir: string, key: string, ctx: 
         const own = win && win !== base && win.startedAt > base.startedAt ? win : undefined;
         const skip = editorSaveSkip(saves, base.startedAt, shadowLog);
         const addSkips = new Set<string>(); // shared by both passes: one notice for the run
-        const first = await diffSinceSnapshot(projectDir, dir, base, { ...(await snapshotOpts(projectDir, dir, ctx, own ? share(ctx.deadline, 2) : ctx.deadline)), sessionId: base.sessionId ?? ctx.sessionId, skip, addSkips });
+        const baseSession = base.sessionId ?? ctx.sessionId;
+        const first = await diffSinceSnapshot(projectDir, dir, base, { ...(await snapshotOpts(projectDir, dir, ctx, own ? share(ctx.deadline, 2) : ctx.deadline)), sessionId: baseSession, skip, addSkips, history: await historyFor(ctx, dir, projectDir, baseSession) });
         complete = first.complete;
         // Since another session's window: that session notes them itself when it closes.
         if ((base.sessionId ?? ctx.sessionId) === ctx.sessionId) complete = (await notePassed(dir, expectLockedBy ?? dir, first.passed, ctx)) && complete;
         if (own) {
           // Existing baselines win, so this only adds paths the first pass skipped as saved since the oldest window.
           const ownSkip = editorSaveSkip(saves, own.startedAt, shadowLog);
-          const r = await diffSinceSnapshot(projectDir, dir, own, { ...(await snapshotOpts(projectDir, dir, ctx, ctx.deadline)), skip: ownSkip, addSkips });
+          const r = await diffSinceSnapshot(projectDir, dir, own, { ...(await snapshotOpts(projectDir, dir, ctx, ctx.deadline)), skip: ownSkip, addSkips, history: await historyFor(ctx, dir, projectDir, ctx.sessionId) });
           complete = complete && r.complete;
           complete = (await notePassed(dir, expectLockedBy ?? dir, r.passed, ctx)) && complete;
         }
-        noteAddSkips({ addSkips, birthtimeReliable: await birthOf(ctx, projectDir), notice: noticeWriter(projectDir, dir, shadowLog) });
+        noteAddSkips({ addSkips, birthtimeReliable: await birthOf(ctx, projectDir), notice: noticeWriter(projectDir, dir, ctx) });
       } catch (e) {
         shadowLog(`window ${key} diff failed; left open for Stop: ${(e as Error)?.message ?? String(e)}`);
         return true;
@@ -454,6 +522,20 @@ async function releaseStrays(sd: string, ctx: Ctx, until: number): Promise<void>
   }
 }
 
+/** Note the end of the turn in one folder's history. Call under that folder's lock. */
+async function endHistory(dir: string, projectDir: string | undefined, ctx: Ctx, end: Ending, until: number): Promise<void> {
+  if (!end.sessionId || !end.startedAt) return;
+  try {
+    // After a new prompt the files no longer show what this turn left behind.
+    const files = sameTurn(await readState(end.sd), end);
+    // The folder's own share of the run, but never nothing, and never into the time kept back for the unlock.
+    const deadline = Math.min(ctx.deadline - UNLOCK_RESERVE_MS, Date.now() + HISTORY_END_MS, Math.max(until, Date.now() + HISTORY_END_MIN_MS));
+    await endTurnHistory(dir, projectDir ?? (await projectOf(dir)), turnIdOf(end.startedAt, end.sessionId), { how: end.how, files, deadline, log: ctx.shadowLog });
+  } catch (e) {
+    ctx.shadowLog(`history: ${(e as Error)?.message ?? String(e)}`);
+  }
+}
+
 /**
  * Work at the end of a turn for one folder: close this session's open windows oldest-first, then a 0.3.x turn snapshot
  * if present, then always unlock it, unless another turn is still open in it. A folder other than the session folder is
@@ -488,17 +570,20 @@ async function finishFolder(dir: string, projectDir: string | undefined, fill: b
     for (const [key, w] of windows) {
       if (deadline - Date.now() < MIN_SLICE_MS) {
         shadowLog(`out of time: window ${key} not closed`);
+        missed(ctx, dir, projectDir);
       } else {
         try {
           const skip = editorSaveSkip(saves, w.startedAt, shadowLog);
-          const r = await diffSinceSnapshot(projectDir, dir, w, { log: shadowLog, sessionId: w.sessionId ?? sessionId, birthtimeReliable: reliable, deadline: share(deadline, left), skip, notice: noticeWriter(projectDir, dir, shadowLog), addSkips });
+          const history = await historyFor(ctx, dir, projectDir, w.sessionId ?? sessionId);
+          const r = await diffSinceSnapshot(projectDir, dir, w, { log: shadowLog, sessionId: w.sessionId ?? sessionId, birthtimeReliable: reliable, deadline: share(deadline, left), skip, notice: noticeWriter(projectDir, dir, ctx), addSkips, history });
           if (!r.complete) {
             shadowLog(`stop: window ${key} closed incomplete`); // the turn is over: dropped either way
-            noticeWriter(projectDir, dir, shadowLog)('fill-incomplete', 'some shell changes could not be recorded before the turn ended');
+            noticeWriter(projectDir, dir, ctx)('fill-incomplete', 'some shell changes could not be recorded before the turn ended');
           }
           if (end.how === 'interrupted' && (w.sessionId ?? sessionId) === sessionId) await notePassed(dir, end.sd, r.passed, ctx); // after a normal end no copy waits for this turn
         } catch (e) {
           shadowLog(`stop window error (${key}): ${(e as Error)?.message ?? String(e)}`);
+          missed(ctx, dir, projectDir);
         }
       }
       left--;
@@ -513,9 +598,9 @@ async function finishFolder(dir: string, projectDir: string | undefined, fill: b
         repos = sc.repos;
         scan = { truncated: sc.truncated, at: Date.now() };
       }
-      await fillBaselinesFromSnapshot(projectDir, dir, st.snapshot, { log: shadowLog, sessionId, birthtimeReliable: reliable, deadline, notice: noticeWriter(projectDir, dir, shadowLog), addSkips }, st.nestedSnapshots ?? {}, repos, scan);
+      await fillBaselinesFromSnapshot(projectDir, dir, st.snapshot, { log: shadowLog, sessionId, birthtimeReliable: reliable, deadline, notice: noticeWriter(projectDir, dir, ctx), addSkips }, st.nestedSnapshots ?? {}, repos, scan);
     }
-    noteAddSkips({ addSkips, birthtimeReliable: reliable, notice: noticeWriter(projectDir, dir, shadowLog) });
+    noteAddSkips({ addSkips, birthtimeReliable: reliable, notice: noticeWriter(projectDir, dir, ctx) });
   };
   let unlocked = false;
   const unlock = async (): Promise<void> => {
@@ -549,6 +634,7 @@ async function finishFolder(dir: string, projectDir: string | undefined, fill: b
     } catch (e) {
       shadowLog(`stop fill error (${dir}): ${(e as Error)?.message ?? String(e)}`);
     }
+    await endHistory(dir, projectDir, ctx, end, deadline);
     await unlock();
     return true;
   };
@@ -576,7 +662,17 @@ async function finishFolder(dir: string, projectDir: string | undefined, fill: b
 async function endSession(sd: string, projectDir: string, ctx: Ctx): Promise<void> {
   const { sessionId, shadowLog } = ctx;
   const goesOn = (st: ReviewState) => st.turns?.[sessionId!]?.open || st.turns?.[sessionId!]?.unreported;
-  if (!sessionId || !goesOn(await readState(sd))) return; // nothing to end: create and write nothing
+  const st = await readState(sd);
+  if (!sessionId || !goesOn(st)) return; // nothing to end: create and write nothing
+  const startedAt = turnStart(st, sessionId);
+  // Calls that are still open are never recorded now.
+  if (Object.values(st.calls ?? {}).some((w) => w.sessionId === sessionId)) missed(ctx, sd, projectDir);
+  await writeMissed(ctx);
+  if (startedAt) {
+    for (const dir of await foldersWithTurn(storageRoot(ctx.env), turnIdOf(startedAt, sessionId))) {
+      await endTurnHistory(dir, undefined, turnIdOf(startedAt, sessionId), { how: 'interrupted', files: false, deadline: ctx.deadline, log: shadowLog });
+    }
+  }
   let linked: string[] = [];
   await lockedOrAnyway(sd, 'ending the turn', shadowLog, () =>
     updateState(sd, (cur) => {
@@ -591,6 +687,7 @@ async function endSession(sd: string, projectDir: string, ctx: Ctx): Promise<voi
   );
   for (const dir of linked) {
     try {
+      await markDropped(ctx, dir, turnOf(sessionId, st.turns?.[sessionId]));
       const wait = Math.max(0, Math.min(LOCK_WAIT_MS, ctx.deadline - Date.now()));
       if ((await withSnapshotLock(dir, async () => (await releaseFrom(dir, sd, sessionId), true), wait)) === undefined) await releaseFrom(dir, sd, sessionId);
     } catch (e) {
@@ -794,12 +891,20 @@ export async function runHook(argv: string[], stdinText: string, env: NodeJS.Pro
     const shadowLog = (m: string) => void pending.push(log(storageDir, event, m));
     const flush = () => Promise.all(pending);
     const sd: string = storageDir;
-    const ctx: Ctx = { env, shadowLog, deadline: runDeadline, sessionId };
+    const ctx: Ctx = { env, shadowLog, deadline: runDeadline, sessionId, sd, turns: new Map(), missed: new Map() };
     if (event === 'UserPromptSubmit' || event === 'PreToolUse') await touchLastUsed(sd);
 
     if (event === 'UserPromptSubmit') {
       shadowLog(`projectDir=${projectDir}`);
       const st0 = await readState(sd);
+      const prompt = cutPrompt(str(json?.prompt) ?? '');
+      const limits = await historyLimits(sd);
+      // Calls of the previous turn that nobody closed are dropped by the reset below: their changes are not recorded.
+      if (sessionId && Object.values(st0.calls ?? {}).some((w) => w.sessionId === sessionId)) {
+        missed(ctx, sd, projectDir);
+        await writeMissed(ctx);
+        ctx.turns.clear();
+      }
       try {
         // Editor saves belong to the call that is about to run, or to one of another session that still runs.
         if (Object.keys(othersCalls(st0.calls, st0.turns, sessionId, Date.now())).length === 0) clearUserSaves(sd);
@@ -813,6 +918,16 @@ export async function runHook(argv: string[], stdinText: string, env: NodeJS.Pro
       let carry = nextCarry(st0, sessionId);
       const leftover = linksOf(st0, sessionId);
       if (carry && leftover.length > 0) shadowLog(`the previous turn did not reach Stop; changes it made in ${plural(leftover.length, 'other folder')} stay pending until the next prompt after a normal Stop`);
+      /** Under `dir`'s lock: apply its history limits, keeping every turn that may still run. */
+      const trim = async (dir: string): Promise<void> => {
+        const running = new Set<string>();
+        const own = await readState(dir);
+        const states = [own, await readState(sd), ...(own.lockedBy && own.lockedBy !== sd ? [await readState(own.lockedBy)] : [])];
+        for (const st of states) {
+          for (const [id, t] of Object.entries(st.turns ?? {})) if (t.open) running.add(turnIdOf(t.startedAt, id));
+        }
+        await trimHistory(dir, { ...(await historyLimits(dir)), running, deadline: keepBy, log: shadowLog });
+      };
       for (const dir of new Set([...windows.keys(), ...leftover])) {
         const win = windows.get(dir);
         try {
@@ -821,7 +936,9 @@ export async function runHook(argv: string[], stdinText: string, env: NodeJS.Pro
             if (win && (await autoKeepLinked(dir, sd, win, keepBy, shadowLog, sessionId, sessionId ? pendingSince(st0, sessionId) : undefined))) {
               carry = { linked: [...new Set([...(carry?.linked ?? []), dir])], startedAt: Math.min(carry?.startedAt ?? win.from, win.from) };
             }
+            await markDropped(ctx, dir, turnOf(sessionId, sessionId ? st0.turns?.[sessionId] : undefined));
             await unlock();
+            await trim(dir);
             return true;
           }, Math.max(0, Math.min(LOCK_WAIT_MS, keepBy - Date.now()))); // all folders' waits stay inside the keep budget
           if (done === undefined) {
@@ -837,7 +954,8 @@ export async function runHook(argv: string[], stdinText: string, env: NodeJS.Pro
       // other sessions stay, with their windows and links; a crashed one becomes interrupted.
       const reset = async (prior: ReviewState): Promise<number> => {
         const now = Date.now();
-        const { turns, unfinishedSince } = sessionId ? dropDeadTurns(openTurn(prior, sessionId, now), now, sessionId) : { turns: prior.turns, unfinishedSince: pendingSince(prior) };
+        const text = limits.maxTurns > 0 ? prompt : undefined;
+        const { turns, unfinishedSince } = sessionId ? dropDeadTurns(openTurn(prior, sessionId, now, text), now, sessionId) : { turns: prior.turns, unfinishedSince: pendingSince(prior) };
         const calls = othersCalls(prior.calls, turns, sessionId, now);
         await writeState(sd, { running: true, turnStartedAt: now, carry, turns, unfinishedSince, calls, linked: claimedLinks(turns) }); // also clears any old snapshot, own windows and links, and prevTurn
         return now;
@@ -846,6 +964,7 @@ export async function runHook(argv: string[], stdinText: string, env: NodeJS.Pro
         const prior = await readState(sd);
         await autoKeepSession(sd, keepBy, shadowLog, sessionId); // before the reset: the extension never sees this turn lock up with old changes
         await reset(prior);
+        await trim(sd);
         return true;
       }, LOCK_WAIT_MS);
       if (resetDone === undefined) {
@@ -882,6 +1001,9 @@ export async function runHook(argv: string[], stdinText: string, env: NodeJS.Pro
           return;
         }
       }
+      // Taken now: what this run records must not move to a turn that begins while it works.
+      const turn = turnOf(sessionId, sessionId ? stopState.turns?.[sessionId] : undefined);
+      if (turn) ctx.turns.set(turn.sessionId, turn);
       const linked = linksOf(stopState, sessionId);
       const stopBy = runDeadline - UNLOCK_RESERVE_MS;
       // The session's linked list stays recorded until every linked folder is done, so a hook killed mid-way
@@ -915,7 +1037,16 @@ export async function runHook(argv: string[], stdinText: string, env: NodeJS.Pro
           shadowLog(`clearing links failed: ${(e as Error)?.message ?? String(e)}`);
         }
       }
+      // Folders the turn edited without linking them (another session was busy there) have history of it too.
+      if (sessionId && end.startedAt) {
+        const done = new Set([sd, ...linked].map((d) => path.resolve(d)));
+        for (const dir of await foldersWithTurn(storageRoot(env), turnIdOf(end.startedAt, sessionId))) {
+          if (done.has(path.resolve(dir))) continue;
+          await lockedOrAnyway(dir, 'ending the turn', shadowLog, async () => endHistory(dir, await projectOf(dir), ctx, end, stopBy));
+        }
+      }
       await releaseStrays(sd, ctx, stopBy);
+      await writeMissed(ctx);
       // Only when nothing runs here; not after an interruption: the next prompt may come at any moment.
       const st = await readState(sd);
       if (had && end.how === 'finished' && !st.running && !st.calls) await maybeGc(projectDir, sd, { log: shadowLog }).catch(() => {});
@@ -934,7 +1065,10 @@ export async function runHook(argv: string[], stdinText: string, env: NodeJS.Pro
           key = `gen-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
           shadowLog(`no tool_use_id; using ${key}`);
         }
-        if ((await readState(sd)).running && (await trackBash(sd))) await openWindows(projectDir, sd, key, input.run_in_background === true, ctx);
+        if ((await readState(sd)).running) {
+          if (await trackBash(sd)) await openWindows(projectDir, sd, key, input.run_in_background === true, ctx);
+          else missed(ctx, sd, projectDir);
+        }
       } else if (key) {
         // PostToolUse, or PostToolUseFailure (a failed, interrupted or timed-out call): handled the same, so a failed call
         // does not leave its window open until Stop. Closed even when trackBash was switched off meanwhile: no window
@@ -951,6 +1085,7 @@ export async function runHook(argv: string[], stdinText: string, env: NodeJS.Pro
           await closeWindowIn(dir, proj, key, { ...ctx, deadline: share(runDeadline, linked.length - i) }, sd);
         }
       } else shadowLog(`${event} without tool_use_id; window left for Stop`);
+      await writeMissed(ctx);
       await flush();
       return;
     }
@@ -984,8 +1119,17 @@ export async function runHook(argv: string[], stdinText: string, env: NodeJS.Pro
         }
       }
     }
-    await captureEdit(projectDir, file, sd, route && storageDirFor(route.root, env), route?.relPath ?? '', ctx);
-    await flush();
+    try {
+      await captureEdit(projectDir, file, sd, route && storageDirFor(route.root, env), route?.relPath ?? '', ctx);
+    } finally {
+      // Also when the pending copy failed: the edit goes ahead, and the history must have its own copy or say it has not.
+      if (route && !isProbeFile(route.relPath)) {
+        const dir = storageDirFor(route.root, env);
+        const turn = await historyTurn(ctx, dir, sessionId);
+        if (turn) await copyBeforeEdit(dir, route.root, turn, route.relPath, shadowLog);
+      }
+      await flush();
+    }
   } catch (e) {
     await log(storageDir, event, `error: ${(e as Error)?.message ?? String(e)}`);
   }

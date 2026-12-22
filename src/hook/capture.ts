@@ -57,12 +57,14 @@ export async function captureBaseline(
 
   const storageDir = storageDirFor(projectDir, env);
   let buf: Buffer | undefined;
+  let mode: number | undefined;
   try {
     buf = await fsp.readFile(abs);
+    if (process.platform !== 'win32') mode = (await fsp.lstat(abs).then((st) => (st.isFile() ? st.mode & 0o777 : undefined), () => undefined));
   } catch (e) {
     if (errCode(e) !== 'ENOENT') throw e;
   }
-  return writeBaseline(projectDir, storageDir, relPath, buf, sessionId);
+  return writeBaseline(projectDir, storageDir, relPath, buf, sessionId, { mode });
 }
 
 /** Exclusive-create the baseline for relPath from raw bytes (undefined = file did not exist). */
@@ -72,6 +74,8 @@ export async function writeBaseline(
   relPath: string,
   buf: Buffer | undefined,
   sessionId?: string,
+  /** See BaselineRecord. */
+  extra: { contentAt?: number; mode?: number } = {},
 ): Promise<'created' | 'exists'> {
   if (isProbeFile(relPath)) return 'exists'; // never tracked: nothing is written
   const target = baselinePath(storageDir, relPath);
@@ -81,6 +85,8 @@ export async function writeBaseline(
     ...encodeContent(buf),
     capturedAt: new Date().toISOString(),
     ...(sessionId ? { sessionId } : {}),
+    ...(extra.contentAt !== undefined ? { contentAt: extra.contentAt } : {}),
+    ...(extra.mode !== undefined && buf !== undefined ? { mode: extra.mode } : {}),
   };
   const save = async (): Promise<'created' | 'exists'> => {
     await fsp.mkdir(path.dirname(target), { recursive: true });

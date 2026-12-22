@@ -57,11 +57,11 @@ export function pendingSince(st: ReviewState, sessionId?: string): number | unde
  * UserPromptSubmit. A turn of this session that is still open never reached its end: it counts as unfinished. Finished
  * entries are dropped after a day; unfinished ones after 90 days, when Claude Code has long deleted the session.
  */
-export function openTurn(st: ReviewState, sessionId: string, now: number): ReviewState {
+export function openTurn(st: ReviewState, sessionId: string, now: number, prompt?: string): ReviewState {
   const own = pendingSince(st, sessionId);
   const marks = [pendingSince(st), own].filter((t): t is number => t !== undefined);
   const others = Object.entries(st.turns ?? {}).filter(([, t]) => t.open || now - t.seenAt < (t.unfinishedSince === undefined ? DAY_MS : 90 * DAY_MS));
-  const entry: TurnEntry = { startedAt: now, seenAt: now, open: true, ...(own !== undefined ? { unfinishedSince: own } : {}) };
+  const entry: TurnEntry = { startedAt: now, seenAt: now, open: true, ...(own !== undefined ? { unfinishedSince: own } : {}), ...(prompt ? { prompt } : {}) };
   return settle({
     ...st,
     turnStartedAt: now,
