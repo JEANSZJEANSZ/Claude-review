@@ -3,13 +3,13 @@
  * Only a direct child of the root whose name is 16 hex characters is a project folder; everything else
  * (`commit-msg/`, stray files, links) is never listed and never deleted.
  */
-import { execFile } from 'node:child_process';
+import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import crypto from 'node:crypto';
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { constants, existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { promises as fsp } from 'node:fs';
 import path from 'node:path';
 import { readState } from '../hook/state';
-import { withSnapshotLock } from '../hook/shadow';
+import { lockWanted, withSnapshotLock } from '../hook/shadow';
 import { liveRoot, readRootMarker, storageRoot } from '../shared/paths';
 import { retryTransient } from '../shared/retry';
 
@@ -28,13 +28,18 @@ export interface StorageEntry {
   running: boolean;
 }
 
+/** File names of the before-copies (`baselines/*.json`) in a storage folder; undefined when they cannot be listed, which never means "none". */
+function copiesIn(storageDir: string): string[] | undefined {
+  try {
+    return readdirSync(path.join(storageDir, 'baselines')).filter((f) => f.endsWith('.json'));
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === 'ENOENT' ? [] : undefined;
+  }
+}
+
 /** Number of before-copies (`baselines/*.json`) in a storage folder. */
 export function pendingCount(storageDir: string): number {
-  try {
-    return readdirSync(path.join(storageDir, 'baselines')).filter((f) => f.endsWith('.json')).length;
-  } catch {
-    return 0;
-  }
+  return copiesIn(storageDir)?.length ?? 0;
 }
 
 function mtimeOf(p: string): number | undefined {
@@ -136,6 +141,8 @@ export type DeleteResult = { ok: true } | { ok: false; reason: 'running' | 'lock
 export interface DeleteOptions {
   allowPending?: boolean;
   allowOpen?: boolean;
+  /** Auto-prune only. Epoch ms: a folder still marked running, but not written or used since then, counts as crashed and not as running. */
+  allowStaleRunning?: number;
   root?: string;
 }
 
@@ -162,10 +169,66 @@ async function isStorageDir(dir: string, root: string): Promise<boolean> {
   }
 }
 
+/** True when the turn of a folder marked running must have crashed: state and last use both date from `cutoff` (epoch ms) or before. */
+function crashedBefore(dir: string, updatedAt: string, cutoff: number): boolean {
+  return Date.parse(updatedAt) <= cutoff && lastUsed(dir) <= cutoff; // an unreadable date is NaN: not crashed
+}
+
+/**
+ * Move one file to a name that must be free. An existing file is never replaced: when it has the same content the move is
+ * done, otherwise `from` stays. Throws, with `from` in place, when the file cannot be moved.
+ */
+async function moveNoReplace(from: string, to: string): Promise<void> {
+  // A hard link fails if `to` exists. It is the same file, so even a write that is still going on ends up complete.
+  const linked = await retryTransient(() => fsp.link(from, to)).then(() => true, () => false);
+  if (!linked) {
+    // The name is taken, or the file system has no hard links.
+    const bytes = await fsp.readFile(from);
+    JSON.parse(bytes.toString('utf8')); // throws while the file is still being written: then it stays
+    await fsp.copyFile(from, to, constants.COPYFILE_EXCL).catch(() => {}); // compared next
+    if (!(await fsp.readFile(to)).equals(bytes)) return;
+  }
+  await retryTransient(() => fsp.rm(from, { force: true }));
+}
+
+/**
+ * Put a folder that was set aside back in its place: a delete found copies in it after the rename. Usually that is one
+ * rename. When a hook has re-created `abs` meanwhile, the copies move into it one by one, and then everything else the
+ * new folder does not have (project.json, state.json, config.json, shadow repos, ...); nothing in it is replaced.
+ * Returns true when no copy is left in `aside`, so that what remains of it may be removed. Never throws.
+ */
+async function putBack(aside: string, abs: string): Promise<boolean> {
+  try {
+    await retryTransient(async () => {
+      if (existsSync(abs)) throw new Error('re-created');
+      await fsp.rename(aside, abs);
+    });
+    return true;
+  } catch {
+    // fall through: move what is in it
+  }
+  const copies = copiesIn(aside);
+  if (copies === undefined) return false;
+  const skip = () => {}; // whatever cannot be moved stays in `aside`
+  if (copies.length > 0) await fsp.mkdir(path.join(abs, 'baselines'), { recursive: true }).catch(skip);
+  for (const f of copies) await moveNoReplace(path.join(aside, 'baselines', f), path.join(abs, 'baselines', f)).catch(skip);
+  for (const e of await fsp.readdir(aside, { withFileTypes: true }).catch(() => [])) {
+    if (e.name === 'baselines' || e.name.startsWith('snapshot.lock') || e.name.endsWith('.tmp')) continue;
+    const from = path.join(aside, e.name);
+    const to = path.join(abs, e.name);
+    if (existsSync(to)) continue;
+    // A folder cannot be linked; renaming it onto one that has files in it fails.
+    await (e.isDirectory() ? fsp.rename(from, to) : moveNoReplace(from, to)).catch(skip);
+  }
+  return copiesIn(aside)?.length === 0;
+}
+
 /**
  * Delete one project's storage folder, or refuse. Every check is repeated inside the snapshot lock, and nothing
  * is removed before all of them pass. The removal is atomic: the folder is renamed aside (to a name that is not a
  * storage id) and only then removed, so a half-deleted folder can never look like a valid one.
+ * The hook saves copies without the lock, so one can land between the check and the rename. After the rename no path
+ * leads into the folder any more: the copies are counted again there, and any that turned up are put back.
  */
 export async function deleteStorage(dir: string, opts: DeleteOptions = {}): Promise<DeleteResult> {
   const root = opts.root ?? storageRoot();
@@ -183,14 +246,26 @@ export async function deleteStorage(dir: string, opts: DeleteOptions = {}): Prom
       } catch {
         return { ok: true }; // gone meanwhile
       }
-      if ((await readState(abs)).running) return { ok: false, reason: 'running' };
-      if (pendingCount(abs) > 0 && !opts.allowPending) return { ok: false, reason: 'pending' };
+      const st = await readState(abs);
+      if (st.running && !(opts.allowStaleRunning !== undefined && crashedBefore(abs, st.updatedAt, opts.allowStaleRunning))) return { ok: false, reason: 'running' };
+      if (!opts.allowPending) {
+        const copies = copiesIn(abs);
+        if (copies === undefined) return { ok: false, reason: 'failed' };
+        if (copies.length > 0) return { ok: false, reason: 'pending' };
+      }
       if (liveRoot(abs) !== undefined && !opts.allowOpen) return { ok: false, reason: 'open' };
       const target = path.join(path.dirname(abs), `${path.basename(abs)}${ASIDE_INFIX}${crypto.randomBytes(4).toString('hex')}`);
       try {
         await retryTransient(() => fsp.rename(abs, target));
       } catch {
         return { ok: false, reason: 'failed' };
+      }
+      if (!opts.allowPending) {
+        const late = copiesIn(target);
+        if (late === undefined || late.length > 0) {
+          if (await putBack(target, abs)) aside = target; // no copies in it any more
+          return { ok: false, reason: late ? 'pending' : 'failed' };
+        }
       }
       aside = target;
       return { ok: true };
@@ -201,6 +276,8 @@ export async function deleteStorage(dir: string, opts: DeleteOptions = {}): Prom
   // took in a re-created folder. The id folder is already gone; a failed removal only leaves an inert, non-id folder.
   if (aside) {
     const a = aside;
+    // The user confirmed this delete: if the removal below fails halfway, the sweep must not take these for copies to put back.
+    if (opts.allowPending) await retryTransient(() => fsp.rename(path.join(a, 'baselines'), path.join(a, 'baselines.deleted'))).catch(() => {});
     await retryTransient(() => fsp.rm(a, { recursive: true, force: true })).catch(() => {});
   }
   return res ?? { ok: false, reason: 'locked' };
@@ -241,7 +318,9 @@ export interface PruneResult {
 /**
  * Auto-prune: delete storage folders unused for `pruneDays` days, and sweep leftovers of earlier deletes.
  * `pruneDays <= 0` turns everything off. Never deletes a folder with pending copies, one that is running, locked
- * or open in a live window (all re-checked inside the lock by `deleteStorage`, which is called with default options).
+ * or open in a live window (all re-checked inside the lock by `deleteStorage`). `running` is never cleared when a turn
+ * crashed in a project nobody opens again, so it stops counting once state and last use are both `pruneDays` old.
+ * A leftover that still holds copies comes from a delete that did not finish: it is put back, or else kept.
  * A folder with no state and no baselines counts as 0 pending. Never throws; one failure does not stop the rest.
  */
 export async function pruneStorage(opts: { pruneDays: number; now?: number; root?: string; log?: (m: string) => void }): Promise<PruneResult> {
@@ -259,11 +338,11 @@ export async function pruneStorage(opts: { pruneDays: number; now?: number; root
           result.skipped.push({ dir: e.dir, reason });
           log(`prune: kept ${e.id} (${reason})`);
         };
-        if (e.running) skip('running');
+        if (e.running && !crashedBefore(e.dir, (await readState(e.dir)).updatedAt, now - cutoff)) skip('running');
         else if (e.pending > 0) skip('pending');
         else if (e.open) skip('open');
         else {
-          const r = await deleteStorage(e.dir, { root });
+          const r = await deleteStorage(e.dir, { root, allowStaleRunning: now - cutoff });
           if (r.ok) {
             result.deleted.push(e.dir);
             log(`prune: deleted ${e.id} (unused for ${Math.floor((now - e.lastUsedAt) / DAY_MS)} days)`);
@@ -280,6 +359,16 @@ export async function pruneStorage(opts: { pruneDays: number; now?: number; root
       try {
         const st = await fsp.lstat(full);
         if (!st.isDirectory() || st.isSymbolicLink()) continue;
+        if (copiesIn(full)?.length !== 0) {
+          const id = d.name.slice(0, d.name.indexOf(ASIDE_INFIX));
+          if (!(await putBack(full, path.join(root, id)))) {
+            result.skipped.push({ dir: full, reason: 'pending' });
+            log(`prune: kept leftover ${d.name} (pending)`);
+            continue;
+          }
+          log(`prune: put back the pending changes of leftover ${d.name}`);
+          if (!existsSync(full)) continue;
+        }
         await retryTransient(() => fsp.rm(full, { recursive: true, force: true }));
         result.swept.push(full);
         log(`prune: removed leftover ${d.name}`);
@@ -303,6 +392,12 @@ export type CompactResult =
   | { ok: false; reason: 'running' | 'locked' | 'busy-state' | 'not-a-storage-dir' };
 
 const COMPACT_REPO_TIMEOUT_MS = 60_000;
+/** How often a running git gc is checked for its timeout and for a hook that waits for the lock. */
+const GC_POLL_MS = 100;
+/** A git that ignores SIGTERM is killed after this long (not on Windows, where the first stop is already a kill). */
+const GC_KILL_MS = 2000;
+/** Longest wait for a stopped git gc to be gone. By then its lock is about to be taken as stale anyway. */
+const GC_GONE_MS = 50_000;
 /** Budget for one whole Compact run (all folders): no new repo is started after it. */
 export const COMPACT_BUDGET_MS = 120_000;
 // Same layout as shadow.ts (`topTarget` / `nestedTarget`): <dir>/shadow.git and <dir>/shadow-nested/<sha1>.git.
@@ -369,19 +464,91 @@ async function shadowRepos(abs: string): Promise<{ repos: string[]; outside: str
   return { repos: out, outside };
 }
 
-type ExecErr = Error & { code?: unknown; killed?: boolean };
+const sleep = (ms: number) => new Promise<undefined>((r) => void setTimeout(r, ms, undefined).unref());
 
-function gcMessage(err: ExecErr, stderr: string): string {
-  if (err.code === 'ENOENT') return 'git not found';
-  if (err.killed) return `timed out after ${COMPACT_REPO_TIMEOUT_MS / 1000} s`;
+/** `gc.pid` and every `*.lock` in a shadow repo, except `index.lock`: gc never takes that one, a warm-up outside our lock may. */
+async function gcLockFiles(gitDir: string): Promise<string[]> {
+  const out: string[] = [];
+  const stack = [gitDir];
+  while (stack.length > 0) {
+    const cur = stack.pop() as string;
+    for (const e of await fsp.readdir(cur, { withFileTypes: true }).catch(() => [])) {
+      const full = path.join(cur, e.name);
+      if (e.isDirectory()) {
+        if (!/^[0-9a-f]{2}$/.test(e.name)) stack.push(full); // objects/xx: loose objects only
+      } else if (e.name === 'gc.pid' || (e.name.endsWith('.lock') && e.name !== 'index.lock')) out.push(full);
+    }
+  }
+  return out;
+}
+
+/**
+ * Stop git gc together with the git processes it started. `child.kill()` alone would leave a running `git prune` or
+ * `git repack` behind, which goes on deleting objects while the next hook writes new ones.
+ */
+function stopTree(child: ChildProcess, signal: 'SIGTERM' | 'SIGKILL'): void {
+  if (child.pid === undefined) return;
+  if (isWin) {
+    if (child.exitCode !== null) return; // the pid may already belong to another program; what is left of the tree ends by itself
+    const taskkill = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'taskkill.exe');
+    execFile(taskkill, ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true }, (e) => {
+      if (e) child.kill();
+    });
+    return;
+  }
+  try {
+    process.kill(-child.pid, signal); // its own process group, see `detached` below
+  } catch {
+    child.kill(signal);
+  }
+}
+
+/**
+ * One `git gc --prune=now`, stopped when it takes too long or as soon as a hook waits for the folder's lock. Returns only
+ * when git and everything it started are gone (or did not go within GC_GONE_MS), because the caller then gives the lock back.
+ */
+async function runGc(git: string, gitDir: string, abs: string): Promise<{ wanted?: true; error?: string }> {
+  if (await lockWanted(abs)) return { wanted: true };
+  const before = new Set(await gcLockFiles(gitDir));
+  const child = spawn(git, [`--git-dir=${gitDir}`, 'gc', '--prune=now'], { cwd: abs, env: gitEnv(), windowsHide: true, detached: !isWin, stdio: ['ignore', 'ignore', 'pipe'] });
+  let stderr = '';
+  child.stderr.on('data', (c: Buffer) => (stderr = (stderr + c.toString('utf8')).slice(-4000)));
+  // `close`, not `exit`: the processes gc started share its stderr, so it only closes when the last of them has ended.
+  const closed = new Promise<{ code: number | null; err?: NodeJS.ErrnoException }>((resolve) => {
+    child.on('error', (err) => child.pid === undefined && resolve({ code: null, err })); // with a pid it is only a failed kill
+    child.on('close', (code) => resolve({ code }));
+  });
+  const until = Date.now() + COMPACT_REPO_TIMEOUT_MS;
+  let end = await Promise.race([closed, sleep(GC_POLL_MS)]);
+  let stopped: 'wanted' | 'timeout' | undefined;
+  while (!end && !stopped) {
+    if (await lockWanted(abs)) stopped = 'wanted';
+    else if (Date.now() > until) stopped = 'timeout';
+    else end = await Promise.race([closed, sleep(GC_POLL_MS)]);
+  }
+  if (stopped) {
+    stopTree(child, 'SIGTERM');
+    end = await Promise.race([closed, sleep(GC_KILL_MS)]);
+    if (!end) {
+      if (!isWin) stopTree(child, 'SIGKILL');
+      end = await Promise.race([closed, sleep(GC_GONE_MS)]);
+    }
+    // A killed gc cannot remove its own lock files. Only those that were not there before, and only once it is gone.
+    if (end) for (const f of await gcLockFiles(gitDir)) if (!before.has(f)) await retryTransient(() => fsp.rm(f, { force: true })).catch(() => {});
+  }
+  if (end?.code === 0) return {}; // also when it finished just before it was stopped
+  if (stopped === 'wanted') return { wanted: true };
+  if (stopped === 'timeout') return { error: `timed out after ${COMPACT_REPO_TIMEOUT_MS / 1000} s` };
+  if (end?.err) return { error: end.err.code === 'ENOENT' ? 'git not found' : end.err.message };
   const last = stderr.trim().split(/\r?\n/).filter(Boolean).pop();
-  return last ? `${err.message.split(/\r?\n/)[0]} (${last})` : err.message;
+  return { error: `git gc failed (exit code ${end?.code})${last ? `: ${last}` : ''}` };
 }
 
 /**
  * Run `git gc --prune=now` on a storage folder's shadow repos only (never the project's own repo), under the snapshot
  * lock, with no shell. Refuses while Claude runs, the lock is held, or state.json still references shadow trees (gc would
  * delete them at once). Failed repos are returned in `failed`; repos not started because `deadline` passed are counted in `skipped`.
+ * A hook that waits for the lock gets it: the running gc is stopped, and the run ends with `stopped: 'locked'`.
  */
 export async function compactStorage(
   dir: string,
@@ -424,17 +591,13 @@ export async function compactStorage(
       skipped++;
       continue;
     }
-    const outcome = await withSnapshotLock<{ err?: { e: ExecErr; stderr: string }; why?: 'running' | 'busy-state' }>(
+    const outcome = await withSnapshotLock<{ error?: string; why?: 'running' | 'busy-state' | 'locked' }>(
       abs,
       async () => {
         const why = await blocked();
         if (why) return { why };
-        const err = await new Promise<{ e: ExecErr; stderr: string } | undefined>((resolve) => {
-          execFile(git, [`--git-dir=${gitDir}`, 'gc', '--prune=now'], { cwd: abs, env: gitEnv(), timeout: COMPACT_REPO_TIMEOUT_MS, windowsHide: true }, (e, _out, stderr) =>
-            resolve(e ? { e, stderr: String(stderr ?? '') } : undefined),
-          );
-        });
-        return { err };
+        const r = await runGc(git, gitDir, abs);
+        return r.wanted ? { why: 'locked' } : r;
       },
       LOCK_WAIT_MS,
     );
@@ -444,8 +607,8 @@ export async function compactStorage(
     } else if (outcome.why) {
       stopped = outcome.why;
       skipped++;
-    } else if (outcome.err) {
-      failed.push({ repo: path.relative(abs, gitDir).split(path.sep).join('/'), message: gcMessage(outcome.err.e, outcome.err.stderr) });
+    } else if (outcome.error) {
+      failed.push({ repo: path.relative(abs, gitDir).split(path.sep).join('/'), message: outcome.error });
     } else done++;
     if (outcome && !outcome.why) await opts.onRepoDone?.(gitDir);
   }
