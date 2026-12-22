@@ -27,7 +27,7 @@ suite('history in two folders', function () {
     assert.deepStrictEqual(dialogs.questions, [
       {
         message: 'Restore 3 files to before "change both folders"?',
-        detail: `This undoes 1 prompt. This covers the folders ${alpha.name} and ${beta.name}.`,
+        detail: `This undoes 1 prompt. This covers the folders ${alpha.name} and ${beta.name}. Your current files are saved first, and "Undo restore" brings them back.`,
         buttons: [RESTORE_ALL],
       },
     ]);

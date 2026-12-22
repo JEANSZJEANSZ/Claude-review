@@ -44,7 +44,7 @@ suite('history', function () {
     assert.deepStrictEqual(dialogs.questions, [
       {
         message: 'Restore 5 files to before "first prompt"?',
-        detail: `This undoes 3 prompts. 1 file that did not exist then is deleted: ${DIR}/created.txt.`,
+        detail: `This undoes 3 prompts. 1 file that did not exist then is deleted: ${DIR}/created.txt. Your current files are saved first, and "Undo restore" brings them back.`,
         buttons: [RESTORE_ALL],
       },
     ]);

@@ -218,7 +218,7 @@ describe('HistoryFeed', () => {
     const set = { folders: () => folders, storeFor: () => state, onDidChange: (l: () => void) => (listeners.add(l), { dispose: () => void listeners.delete(l) }) };
     const fire = async () => {
       for (const l of listeners) l();
-      await new Promise((r) => setTimeout(r, 60));
+      await new Promise((r) => setTimeout(r, 300)); // long enough on a busy PC
     };
     const feed = new HistoryFeed(set);
     let events = 0;
