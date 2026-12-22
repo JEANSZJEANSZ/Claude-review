@@ -18,12 +18,18 @@ function stub(
     dev?: number;
     cached?: ProbeCache;
     writeErr?: boolean | string;
+    /** Error code of chmod / utimes / append. */
+    stepErr?: { step: 'chmod' | 'utimes' | 'append'; code: string };
     statErrAt?: number;
     dirStatErr?: boolean;
     writeJsonErr?: boolean;
   } = {},
 ): Stub {
   const calls: string[] = [];
+  const step = (name: 'chmod' | 'utimes' | 'append') => {
+    calls.push(name);
+    if (opts.stepErr?.step === name) throw Object.assign(new Error(opts.stepErr.code), { code: opts.stepErr.code });
+  };
   const births = opts.births ?? [1_000_003, 1_000_003]; // not a whole second: a fine clock
   let probeStats = 0;
   const cache: { value: ProbeCache | undefined } = { value: opts.cached };
@@ -49,14 +55,16 @@ function stub(
       return { birthtimeMs: 1, ctimeMs: 1, dev: opts.dev ?? 7 };
     },
     async append() {
-      calls.push('append');
+      step('append');
     },
     async chmod() {
-      calls.push('chmod');
+      step('chmod');
     },
     async utimes() {
-      calls.push('utimes');
+      step('utimes');
     },
+    list: async () => [],
+    lstat: async () => ({ isFile: true, birthtimeMs: 1, mtimeMs: 1, ctimeMs: 1 }),
     async rm() {
       calls.push('rm');
     },
@@ -79,7 +87,7 @@ describe('birthtimeReliable', () => {
   it('reliable: true, cached, temp removed, sleep between create and chmod', async () => {
     const s = stub();
     expect(await birthtimeReliable('/proj', { root: '/root', fs: s.fs })).toBe(true);
-    expect(s.cache.value).toEqual({ '7': true });
+    expect(s.cache.value).toEqual({ 'v2:7': true });
     expect(s.calls.filter((c) => c === 'rm')).toHaveLength(1);
     expect(s.calls.indexOf('sleep20')).toBeGreaterThan(s.calls.indexOf('writeFile'));
     expect(s.calls.indexOf('sleep20')).toBeLessThan(s.calls.indexOf('chmod'));
@@ -88,33 +96,42 @@ describe('birthtimeReliable', () => {
   it('zero birth time: false, cached', async () => {
     const s = stub({ births: [0, 0] });
     expect(await birthtimeReliable('/proj', { root: '/root', fs: s.fs })).toBe(false);
-    expect(s.cache.value).toEqual({ '7': false });
+    expect(s.cache.value).toEqual({ 'v2:7': false });
   });
 
   it('birth time changes after chmod/utimes: false', async () => {
     const s = stub({ births: [1_000_000, 1_000_500] });
     expect(await birthtimeReliable('/proj', { root: '/root', fs: s.fs })).toBe(false);
-    expect(s.cache.value).toEqual({ '7': false });
+    expect(s.cache.value).toEqual({ 'v2:7': false });
   });
 
   it('cached answers skip the probe', async () => {
     for (const v of [false, true]) {
-      const s = stub({ cached: { '7': v } });
+      const s = stub({ cached: { 'v2:7': v } });
       expect(await birthtimeReliable('/proj', { root: '/root', fs: s.fs })).toBe(v);
       expect(s.calls).not.toContain('writeFile');
     }
   });
 
   it('a cache entry for another device does not apply', async () => {
-    const s = stub({ cached: { '9': false } });
+    const s = stub({ cached: { 'v2:9': false } });
     expect(await birthtimeReliable('/proj', { root: '/root', fs: s.fs })).toBe(true);
-    expect(s.cache.value).toEqual({ '9': false, '7': true });
+    expect(s.cache.value).toEqual({ 'v2:9': false, 'v2:7': true });
+  });
+
+  it("an answer of 0.6.0 (key without v2) is not used, and stays in the file for 0.6.0", async () => {
+    const wasTrue = stub({ cached: { '7': true }, births: [1_000_003, 1_000_503] });
+    expect(await birthtimeReliable('/proj', { root: '/root', fs: wasTrue.fs })).toBe(false);
+    expect(wasTrue.cache.value).toEqual({ '7': true, 'v2:7': false });
+    const wasFalse = stub({ cached: { '7': false } });
+    expect(await birthtimeReliable('/proj', { root: '/root', fs: wasFalse.fs })).toBe(true);
+    expect(wasFalse.cache.value).toEqual({ '7': false, 'v2:7': true });
   });
 
   it('probe error: false, no answer cached for the device, no throw', async () => {
     const s = stub({ writeErr: true });
     expect(await birthtimeReliable('/proj', { root: '/root', fs: s.fs })).toBe(false);
-    expect(s.cache.value?.['7']).toBeUndefined();
+    expect(s.cache.value?.['v2:7']).toBeUndefined();
   });
 
   it('removes the temp file even when the second stat throws', async () => {
@@ -127,16 +144,16 @@ describe('birthtimeReliable', () => {
   it('birth time equal to ctime after chmod/utimes (ctime fallback): false', async () => {
     const s = stub({ births: [1_000_000, 1_000_000], ctimes: [1_000_000, 1_000_000] });
     expect(await birthtimeReliable('/proj', { root: '/root', fs: s.fs })).toBe(false);
-    expect(s.cache.value).toEqual({ '7': false });
+    expect(s.cache.value).toEqual({ 'v2:7': false });
   });
 
   it('dev 0 or non-finite: probes every time, no cache read or write', async () => {
     for (const dev of [0, NaN]) {
-      const s = stub({ dev, cached: { [String(dev)]: false } });
+      const s = stub({ dev, cached: { [`v2:${dev}`]: false } });
       expect(await birthtimeReliable('/proj', { root: '/root', fs: s.fs })).toBe(true);
       expect(s.calls).toContain('writeFile');
       expect(s.calls).not.toContain('writeJson');
-      expect(s.cache.value).toEqual({ [String(dev)]: false });
+      expect(s.cache.value).toEqual({ [`v2:${dev}`]: false });
     }
   });
 
@@ -225,6 +242,8 @@ interface Model {
   fs: ProbeFs;
   /** Total time slept. */
   slept: () => number;
+  /** The clock of the file system. */
+  now: () => number;
 }
 
 /** A file system with its own clock, holding times in steps of `step` ms (rounded down). `phase`: ms since the last 2 s tick at the start. */
@@ -240,7 +259,10 @@ function model(birth: BirthKind, step: number, opts: { phase?: number; dev?: num
   let cache: ProbeCache | undefined;
   return {
     slept: () => slept,
+    now: () => clock,
     fs: {
+      list: async () => [],
+      lstat: async () => ({ isFile: true, birthtimeMs: 1, mtimeMs: 1, ctimeMs: 1 }),
       async writeFile() {
         const t = tick();
         file = { born: t, a: t, m: t, c: t, w: t };
@@ -283,7 +305,7 @@ describe('birthtimeReliable on modelled file systems', () => {
     let longest = 0;
     for (const phase of PHASES) {
       const m = model(birth, step, { phase, copyStep });
-      out.add(await birthtimeReliable('/proj', { root: '/root', fs: m.fs }));
+      out.add(await birthtimeReliable('/proj', { root: '/root', fs: m.fs, now: m.now }));
       longest = Math.max(longest, m.slept());
     }
     return { answers: [...out], longest };
@@ -298,6 +320,10 @@ describe('birthtimeReliable on modelled file systems', () => {
 
   it('a creation time in 1 ms steps is reliable', async () => {
     expect((await answers('real', 1)).answers).toEqual([true]);
+  });
+
+  it('a real creation time in 50 ms steps (still equal to the change time after 20 ms) is reliable', async () => {
+    expect((await answers('real', 50)).answers).toEqual([true]);
   });
 
   it('a file system with 2 s timestamps and a real creation time is reliable', async () => {
@@ -359,6 +385,141 @@ describe('birthtimeReliable on modelled file systems', () => {
   });
 });
 
+describe('birthtimeReliable with a clock that differs from this PC (network shares)', () => {
+  /** `ahead`: how far the clock of the share is ahead of this PC. */
+  const on = (m: Model, ahead: number) => birthtimeReliable('/proj', { root: '/root', fs: m.fs, now: () => m.now() - ahead });
+
+  it('ahead: unreliable, an old file there can look newer than the start of a shell call', async () => {
+    for (const ahead of [150, 5000, 5 * 60_000]) for (const step of [0.1, 1]) expect(await on(model('real', step), ahead), `${ahead} ms`).toBe(false);
+  });
+
+  it('ahead on macOS too, where the creation time is a day back at the end of the probe', async () => {
+    expect(await on(model('mac', 0.1), 5000)).toBe(false);
+  });
+
+  it('a few ms ahead, or any time behind: reliable', async () => {
+    for (const ahead of [50, 0, -5000, -5 * 60_000]) expect(await on(model('real', 0.1), ahead), `${ahead} ms`).toBe(true);
+  });
+
+  it('is asked again after an hour, because clocks get corrected', async () => {
+    const m = model('real', 0.1);
+    expect(await on(m, 5000)).toBe(false);
+    const once = m.slept();
+    expect(await on(m, 0)).toBe(false); // corrected at once: the refusal still counts
+    expect(m.slept()).toBe(once);
+    await m.fs.sleep(61 * 60_000);
+    expect(await on(m, 0)).toBe(true);
+  });
+});
+
+describe('birthtimeReliable removes the probe files of killed hooks', () => {
+  const NAME = '.claude-review-probe-4242-abcd1234';
+  const MIN = 60_000;
+  const withDirs = async (run: (dir: string, root: string) => Promise<void>) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cr-bt-'));
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cr-btroot-'));
+    try {
+      await run(dir, root);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  };
+  const probeAt = (dir: string, root: string, later: number) => birthtimeReliable(dir, { root, now: () => Date.now() + later });
+  /** A file as a kill leaves it: made just now, with the modified time a day back. */
+  const leave = (file: string) => {
+    fs.writeFileSync(file, 'x');
+    const past = new Date(Date.now() - 24 * 60 * MIN);
+    fs.utimesSync(file, past, past);
+  };
+
+  it('real fs: one older than a minute goes, everything else stays', async () => {
+    await withDirs(async (dir, root) => {
+      leave(path.join(dir, NAME));
+      const others = ['.claude-review-probe-4242-ABCD', '.claude-review-probe-4242-abcdefghi', '.claude-review-probe-x-abc', '.claude-review-probe.txt', 'x.claude-review-probe-1-a', '.claude-review-probe-1-a.txt'];
+      for (const n of others) leave(path.join(dir, n));
+      fs.mkdirSync(path.join(dir, '.claude-review-probe-7-dir'));
+      fs.mkdirSync(path.join(dir, 'sub'));
+      leave(path.join(dir, 'sub', NAME));
+      fs.symlinkSync(path.join(dir, 'sub'), path.join(dir, '.claude-review-probe-8-link'), 'junction');
+      await probeAt(dir, root, 2 * MIN);
+      expect(fs.readdirSync(dir).sort()).toEqual([...others, '.claude-review-probe-7-dir', '.claude-review-probe-8-link', 'sub'].sort());
+      expect(fs.readdirSync(path.join(dir, 'sub'))).toEqual([NAME]);
+    });
+  });
+
+  it('real fs: a newer one may belong to a running hook and stays; the answer is not saved, so a later call removes it', async () => {
+    await withDirs(async (dir, root) => {
+      leave(path.join(dir, NAME));
+      const first = await probeAt(dir, root, 20_000);
+      expect(fs.readdirSync(dir)).toEqual([NAME]);
+      expect(fs.existsSync(path.join(root, 'fs-probe.json'))).toBe(false);
+      expect(await probeAt(dir, root, 2 * MIN)).toBe(first);
+      expect(fs.readdirSync(dir)).toEqual([]);
+      expect(Object.values(JSON.parse(fs.readFileSync(path.join(root, 'fs-probe.json'), 'utf8')))).toEqual([first]);
+    });
+  });
+
+  it('does not look at the folder when the answer is known', async () => {
+    const s = stub({ cached: { 'v2:7': true } });
+    let listed = 0;
+    s.fs.list = async () => (listed++, [NAME]);
+    await birthtimeReliable('/proj', { root: '/root', fs: s.fs });
+    expect(listed).toBe(0);
+  });
+
+  it('a running probe on macOS (creation and modified time a day back, changed just now) is left alone', async () => {
+    const t = 1_766_000_000_000;
+    const s = stub();
+    const removed: string[] = [];
+    s.fs.list = async () => [NAME];
+    s.fs.lstat = async () => ({ isFile: true, birthtimeMs: t - 24 * 60 * MIN, mtimeMs: t - 24 * 60 * MIN, ctimeMs: t - 5 });
+    s.fs.rm = async (f) => void removed.push(path.basename(f));
+    expect(await birthtimeReliable('/proj', { root: '/root', fs: s.fs, now: () => t })).toBe(true);
+    expect(removed).not.toContain(NAME);
+  });
+
+  it('a link or folder with such a name is never removed', async () => {
+    const s = stub();
+    const removed: string[] = [];
+    s.fs.list = async () => [NAME];
+    s.fs.lstat = async () => ({ isFile: false, birthtimeMs: 1, mtimeMs: 1, ctimeMs: 1 });
+    s.fs.rm = async (f) => void removed.push(path.basename(f));
+    await birthtimeReliable('/proj', { root: '/root', fs: s.fs });
+    expect(removed).toHaveLength(1); // its own file
+    expect(removed).not.toContain(NAME);
+  });
+
+  it('a file time in the future does not keep the answer from being saved', async () => {
+    const t = 1_766_000_000_000;
+    const s = stub();
+    s.fs.list = async () => [NAME];
+    s.fs.lstat = async () => ({ isFile: true, birthtimeMs: t + 60 * MIN, mtimeMs: t, ctimeMs: t });
+    expect(await birthtimeReliable('/proj', { root: '/root', fs: s.fs, now: () => t })).toBe(true);
+    expect(s.cache.value).toEqual({ 'v2:7': true });
+  });
+
+  it('errors while removing change nothing, and one bad file does not stop the next', async () => {
+    const fail = async (): Promise<never> => {
+      throw Object.assign(new Error('EPERM'), { code: 'EPERM' });
+    };
+    const noList = stub();
+    noList.fs.list = fail;
+    expect(await birthtimeReliable('/proj', { root: '/root', fs: noList.fs })).toBe(true);
+    expect(noList.cache.value).toEqual({ 'v2:7': true });
+
+    const s = stub();
+    const removed: string[] = [];
+    s.fs.list = async () => ['.claude-review-probe-1-nostat', '.claude-review-probe-1-norm', NAME];
+    s.fs.lstat = async (f) => (f.endsWith('nostat') ? fail() : { isFile: true, birthtimeMs: 1, mtimeMs: 1, ctimeMs: 1 });
+    s.fs.rm = async (f) => (f.endsWith('norm') ? fail() : void removed.push(path.basename(f)));
+    expect(await birthtimeReliable('/proj', { root: '/root', fs: s.fs })).toBe(true);
+    expect(s.cache.value).toEqual({ 'v2:7': true });
+    expect(removed[0]).toBe(NAME);
+    expect(removed).toHaveLength(2); // and its own file
+  });
+});
+
 describe('birthtimeReliable in an unwritable folder', () => {
   const MIN = 60_000;
   const writes = (s: Stub) => s.calls.filter((c) => c === 'writeFile').length;
@@ -391,7 +552,7 @@ describe('birthtimeReliable in an unwritable folder', () => {
   it('a known answer for the device wins over a remembered refusal', async () => {
     const s = stub({ writeErr: true });
     await birthtimeReliable('/proj', { root: '/root', fs: s.fs });
-    s.cache.value = { ...s.cache.value, '7': true };
+    s.cache.value = { ...s.cache.value, 'v2:7': true };
     expect(await birthtimeReliable('/proj', { root: '/root', fs: s.fs })).toBe(true);
     expect(writes(s)).toBe(1);
   });
@@ -399,6 +560,27 @@ describe('birthtimeReliable in an unwritable folder', () => {
   it('other write errors (disk full, name taken) are not remembered', async () => {
     for (const code of ['ENOSPC', 'EEXIST', 'EMFILE']) {
       const s = stub({ writeErr: code });
+      await birthtimeReliable('/proj', { root: '/root', fs: s.fs });
+      await birthtimeReliable('/proj', { root: '/root', fs: s.fs });
+      expect(writes(s), code).toBe(2);
+      expect(s.cache.value, code).toBeUndefined();
+    }
+  });
+
+  it('a disk that takes a new file but refuses chmod, utimes or a change is remembered too', async () => {
+    for (const step of ['chmod', 'utimes', 'append'] as const) {
+      const s = stub({ stepErr: { step, code: 'EPERM' } });
+      expect(await birthtimeReliable('/proj', { root: '/root', fs: s.fs })).toBe(false);
+      expect(await birthtimeReliable('/proj', { root: '/root', fs: s.fs })).toBe(false);
+      expect(writes(s), step).toBe(1);
+      expect(s.calls.filter((c) => c === 'rm'), step).toHaveLength(1);
+      expect(Object.keys(s.cache.value!), step).toEqual(['denied']);
+    }
+  });
+
+  it('a step that fails for another reason (file in use, gone) is not remembered', async () => {
+    for (const code of ['EBUSY', 'ENOENT']) {
+      const s = stub({ stepErr: { step: 'utimes', code } });
       await birthtimeReliable('/proj', { root: '/root', fs: s.fs });
       await birthtimeReliable('/proj', { root: '/root', fs: s.fs });
       expect(writes(s), code).toBe(2);
