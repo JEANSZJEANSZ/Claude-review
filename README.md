@@ -248,8 +248,11 @@ in a private git repository at `~/.claude-review/<project-hash>/shadow.git` (you
 snapshot and has no baseline yet gets one, so it shows up in the review. A deleted file shows up as deleted, so
 Undo restores it. Turns that never run a shell pay nothing.
 
-- Only changes made while a shell call runs are counted. Files you save yourself in the editor during that time
-  are skipped. A call ends at `PostToolUse`, or at `PostToolUseFailure` when the command fails. A background call
+- Only changes made while a shell call runs are counted. Files you save yourself in the editor during that time are
+  skipped. A file that you or another program write while the snapshot before the call is still being taken is left out
+  too. If you save a file in that moment and the call then changes it, Undo cannot tell your text from Claude's: the
+  change is not shown, and a warning says so. If the call deletes it, Undo may bring back the text from before that save.
+  A call ends at `PostToolUse`, or at `PostToolUseFailure` when the command fails. A background call
   (`run_in_background`), and a call Claude Code reports no end for (for example one you cancel), stays open until
   the turn ends; while it is open, every change since it started is counted (see Known limits).
 - MCP tools whose name contains `write`, `edit`, `create`, `move`, `rename`, `delete`, `file` or `patch` are
@@ -267,7 +270,8 @@ Undo restores it. Turns that never run a shell pay nothing.
 - A file that was there before the call but could not be saved is never shown as added, and Undo never touches it: for
   example an ignored file over 1 MB, a file in an ignored folder, or a file another program had locked. This also holds
   when the command replaces the file or changes `.gitignore`.
-- Copies hold the exact bytes of the file. `.gitattributes` (line endings, Git LFS) does not change them.
+- Copies hold the exact bytes of the file. Git attributes (line endings, Git LFS) do not change them, neither the
+  project's nor your global ones.
 - Small gitignored files (1 MB or less, for example `.env`) are captured too, at most 2,000 per snapshot (and at
   most 10,000 ignored files are checked). Their "before" copy is stored as a baseline under `~/.claude-review/`,
   like any other baseline. Ignored folders (`node_modules`, `dist`, ...) are not entered. An ignored file that
@@ -325,7 +329,8 @@ Undo restores it. Turns that never run a shell pay nothing.
 - On a network share whose clock is ahead of your PC's, new files made by shell commands do not show as added, and the
   same warning appears. The clock is only checked when the disk is tested. If it runs ahead later, a file made shortly
   before a shell command can show as added, and Undo deletes it.
-- A snapshot does not know the files in a folder you cannot open (for example one owned by root). If one shell call makes the folder readable and also replaces a file in it, that file can show as added, and Undo deletes it.
+- A snapshot does not know the files in a folder you cannot open (for example one owned by root). If one shell call makes
+  the folder readable and also replaces a file in it, that file can show as added, and Undo deletes it.
 - Tools that give new files old timestamps also make them not show as added: on macOS, `tar x`, `unzip`, `cp -p`,
   `rsync -a` and npm's package extraction (setting an old modified time pulls the creation time back); on Windows,
   `robocopy /COPY:T`.
@@ -431,7 +436,8 @@ changes you did not agree to delete is put back instead of deleted. Clean Up Sto
   second or more (for example some USB disks). Where the test is refused, or the drive's clock is ahead of your PC's, it
   runs again after an hour. If the hook is killed at that moment, the file can stay behind; a shell command more than a
   minute later usually removes it. It is never tracked or shown as a change. The notice about new files is under
-  "Known limits" above.
+  "Known limits" above. In rare cases a shell call makes such a file for a moment next to a changed file, to compare the
+  clock of the disk with that of your PC.
 - **Extension folder path with `$` or a backtick.** Not supported in Git Bash or PowerShell: an extension folder whose
   path contains `$` or a backtick (`` ` ``) does not work there.
 - **Binary and non-UTF-8 files** get file-level Accept / Reject only, with no hunks. Binary files (images,
