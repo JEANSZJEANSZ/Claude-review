@@ -11,6 +11,9 @@ import { baselinePath, fileId, toRelPath } from '../shared/paths';
 import type { BaselineRecord, FileKind, FileStatus, Hunk, PendingFile } from '../shared/types';
 import type { CurrentFileIO } from './io';
 
+/** How long a copy captured after the last turn ended waits for its edit. */
+const LATE_COPY_MS = 10 * 60_000;
+
 /** Thrown by every mutating operation while Claude is running (state.json running=true). */
 export class ReviewLockedError extends Error {
   constructor(message = 'Review is locked while Claude is running') {
@@ -74,6 +77,13 @@ function isRecord(v: unknown): v is BaselineRecord {
     (r.encoding === 'utf8' || r.encoding === 'base64') &&
     typeof r.content === 'string'
   );
+}
+
+/** Captured after the folder was unlocked, and lately: a background agent goes on after Esc or Stop, so its edit can still land. */
+function editMayStillLand(rec: BaselineRecord, updatedAt: string): boolean {
+  const captured = Date.parse(rec.capturedAt); // NaN (no readable time), or in the future: no
+  const age = Date.now() - captured;
+  return captured > Date.parse(updatedAt) && age >= 0 && age < LATE_COPY_MS;
 }
 
 function utf16Only(d: ReturnType<typeof decodeTextBuffer>): ReturnType<typeof decodeTextBuffer> {
@@ -401,7 +411,7 @@ export class ReviewStore {
         // keep it (hidden) so the edit is still reviewed.
         // Re-read state right before deleting: a turn may have started since the top of this
         // refresh (its PreToolUse baseline equals current until the edit lands).
-        if (!running) {
+        if (!running && !editMayStillLand(rec, state.updatedAt)) {
           const now = await readState(this.storageDir);
           if (!now.running && now.updatedAt === state.updatedAt) {
             await retryTransient(() => fsp.rm(file, { force: true }));

@@ -260,6 +260,38 @@ describe('ReviewStore', () => {
     expect(baselineExists('a.txt')).toBe(true);
   });
 
+  test('a copy taken after the turn ended is kept (hidden) until its edit lands: a background agent goes on after Esc', async () => {
+    write(proj, 'a.txt', 'orig\n');
+    await writeState(storageDir, false);
+    await new Promise((r) => setTimeout(r, 5));
+    await capture('a.txt');
+    await store.refresh();
+    expect(store.files).toEqual([]);
+    expect(baselineExists('a.txt')).toBe(true);
+    write(proj, 'a.txt', 'agent\n');
+    await store.refresh();
+    expect(file('a.txt')!.status).toBe('modified');
+  });
+
+  test.each([
+    ['9 minutes old, after the unlock', 20, 9, true],
+    ['11 minutes old, after the unlock', 20, 11, false],
+    ['6 minutes old, before the unlock', 5, 6, false],
+    ['without a capture time', 20, undefined, false],
+    ['with an unreadable capture time', 20, 'x', false],
+    ['captured in the future', 20, -5, false],
+  ])('not running, a resolved copy %s: kept is decided by its age', async (_what, unlockedMin, capturedMin, kept) => {
+    const ago = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
+    write(proj, 'a.txt', 'orig\n');
+    await capture('a.txt');
+    const capturedAt = typeof capturedMin === 'number' ? ago(capturedMin) : capturedMin;
+    writeFileSync(baselinePath(storageDir, 'a.txt'), JSON.stringify({ ...readRecord('a.txt'), capturedAt }));
+    writeFileSync(join(storageDir, 'state.json'), JSON.stringify({ running: false, updatedAt: ago(unlockedMin) }));
+    await store.refresh();
+    expect(store.files).toEqual([]);
+    expect(baselineExists('a.txt')).toBe(kept);
+  });
+
   test('stale hunk id throws StaleHunkError and changes nothing', async () => {
     write(proj, 'a.txt', 'orig\n');
     await capture('a.txt');

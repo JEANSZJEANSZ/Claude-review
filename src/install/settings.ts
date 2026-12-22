@@ -128,7 +128,7 @@ export function hooksUpToDate(settings: object, want: string, norm: (p: string) 
 }
 
 /** True when an entry of ours is there for this event. */
-function hasEvent(settings: object, ev: HookEvent): boolean {
+export function hasEvent(settings: object, ev: HookEvent): boolean {
   const groups = (settings as Json).hooks?.[ev];
   return Array.isArray(groups) && groups.some((g) => g && Array.isArray(g.hooks) && g.hooks.some(isOurs));
 }

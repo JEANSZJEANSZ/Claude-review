@@ -6,7 +6,9 @@ import { runHook } from '../../src/hook/hook';
 import { diffSinceSnapshot, withSnapshotLock } from '../../src/hook/shadow';
 import { readState, updateState, writeState } from '../../src/hook/state';
 import { TURN_DEAD_MS, dropDeadTurns, endAllTurns, endTurn, openTurn, pendingSince, releaseLock, touchTurn, turnStart } from '../../src/hook/turns';
-import { statePath, storageDirFor } from '../../src/shared/paths';
+import { mergeHooks } from '../../src/install/settings';
+import { settingsFilePath } from '../../src/install/settingsFile';
+import { baselinePath, statePath, storageDirFor } from '../../src/shared/paths';
 import type { CallWindow, ReviewState, TurnEntry } from '../../src/shared/types';
 
 vi.mock('../../src/hook/shadow', async (original) => {
@@ -120,6 +122,14 @@ describe('turns: pure functions', () => {
     expect(dropDeadTurns(st, 100 + TURN_DEAD_MS, 'A')).toEqual(st);
     expect(dropDeadTurns({ running: true, updatedAt: '', turnStartedAt: 5 }, 9e12).running).toBe(true); // no entries: nothing to judge
   });
+  test('a `seenAt` far in the future (the clock was set back) counts as unseen; a small clock correction does not', () => {
+    const now = 10 * TURN_DEAD_MS;
+    const at = (seenAt: number): ReviewState => ({ running: true, updatedAt: '', turns: { A: turn({ seenAt }) } });
+    expect(dropDeadTurns(at(now + 30_000), now).running).toBe(true);
+    const dead = dropDeadTurns(at(now + 2 * 3_600_000), now);
+    expect(dead).toMatchObject({ running: false, turns: { A: { open: false, unfinishedSince: 100 } } });
+    expect(touchTurn(dead, 'A', now)).toMatchObject({ running: true, turns: { A: { open: true, seenAt: now } } }); // it was alive after all
+  });
   test('endAllTurns: every open turn becomes interrupted, locks and windows go, links stay for the next prompt', () => {
     const st = endAllTurns({ running: true, updatedAt: '', turnStartedAt: 100, unfinishedSince: 40, lockedBy: '/s', linked: ['/x'], calls: { T: win(1) }, turns: { A: turn({ unfinishedSince: 40 }), B: turn({ open: false }) } });
     expect(st).toEqual({ running: false, updatedAt: '', turnStartedAt: 100, linked: ['/x'], turns: { A: turn({ open: false, unfinishedSince: 40 }), B: turn({ open: false }) } });
@@ -186,6 +196,11 @@ describe('turns in the hook', { timeout: 30_000 }, () => {
     updateState(sdOf(dir), (st) => {
       st.calls = { ...(st.calls ?? {}), [key]: win(Date.now()) };
     });
+  /** The project's settings as the installer writes them, with or without the events that report an interrupted turn. */
+  const installHooks = (dir: string, turnEnd: boolean) => {
+    mkdirSync(join(dir, '.claude'), { recursive: true });
+    writeFileSync(settingsFilePath(dir), JSON.stringify(mergeHooks({}, '/x/hook.js', { turnEnd })));
+  };
   const hookLog = (dir: string) => (existsSync(join(sdOf(dir), 'hook.log')) ? readFileSync(join(sdOf(dir), 'hook.log'), 'utf8') : '');
 
   test.each(['Interrupt', 'StopFailure', 'Stop'])('a new prompt before the %s hook finishes keeps the new turn locked, with its windows', async (event) => {
@@ -346,6 +361,7 @@ describe('turns in the hook', { timeout: 30_000 }, () => {
 
   test('Stop of session B leaves session A locked; after the Stop of A the folder is unlocked', async () => {
     mark(proj, [proj]);
+    installHooks(proj, true);
     const sd = sdOf(proj);
     await run('UserPromptSubmit', 'A');
     await tick();
@@ -355,8 +371,61 @@ describe('turns in the hook', { timeout: 30_000 }, () => {
     await run('Stop', 'A');
     expect((await readState(sd)).running).toBe(false);
   });
+  test.each(['no settings file', 'no Interrupt entry', 'a settings file that cannot be read'])('%s: nobody would report the Esc of session A, so the Stop of B unlocks and the changes of A stay pending', async (what) => {
+    mark(proj, [proj]);
+    if (what === 'no Interrupt entry') installHooks(proj, false);
+    if (what.startsWith('a settings')) {
+      mkdirSync(join(proj, '.claude'));
+      writeFileSync(settingsFilePath(proj), '{ "hooks": ');
+    }
+    const sd = sdOf(proj);
+    for (const f of ['a.txt', 'b.txt']) writeFileSync(join(proj, f), 'old\n');
+    const has = (rel: string) => existsSync(baselinePath(sd, rel));
+    await run('UserPromptSubmit', 'A');
+    const t1 = turnStart(await readState(sd), 'A');
+    await editIn(proj, 'a.txt', 'A'); // then Esc, without a hook
+    await run('UserPromptSubmit', 'B');
+    await editIn(proj, 'b.txt', 'B');
+    await run('Stop', 'B');
+    const st = await readState(sd);
+    expect(st.running).toBe(false);
+    expect(st.turns).toMatchObject({ A: { open: false, unfinishedSince: t1 }, B: { open: false } });
+    expect(st.turns!.B.unfinishedSince).toBeUndefined();
+    expect([has('a.txt'), has('b.txt')]).toEqual([true, true]);
+    await run('UserPromptSubmit', 'B');
+    expect([has('a.txt'), has('b.txt')]).toEqual([true, false]);
+    await run('Stop', 'B');
+    expect((await readState(sd)).running).toBe(false);
+  });
+  test('the unlock write removes only the windows that this Stop closed', async () => {
+    mark(proj, [proj]);
+    installHooks(proj, true);
+    await run('UserPromptSubmit', 'A');
+    await run('UserPromptSubmit', 'B');
+    await openWindow(proj, 'TB');
+    const release = holdDiff();
+    const closing = run('Stop', 'B');
+    await until(() => diff.mock.calls.length === 1);
+    await openWindow(proj, 'TA'); // session A starts a shell call during the diff
+    release();
+    await closing;
+    const st = await readState(sdOf(proj));
+    expect(st.running).toBe(true);
+    expect(Object.keys(st.calls ?? {})).toEqual(['TA']);
+  });
+  test('Interrupt plans for 25 seconds: Claude Code kills that hook after 30', async () => {
+    mark(proj, [proj]);
+    await run('UserPromptSubmit', 'A');
+    await openWindow(proj, 'T1');
+    await run('Interrupt', 'A');
+    expect(diff).toHaveBeenCalledTimes(1);
+    const { deadline } = diff.mock.calls[0][3] as { deadline: number };
+    expect(deadline - Date.now()).toBeGreaterThan(0);
+    expect(deadline - Date.now()).toBeLessThanOrEqual(25_000);
+  });
   test('a turn unseen for 30 minutes does not hold the lock', async () => {
     mark(proj, [proj]);
+    installHooks(proj, true);
     const sd = sdOf(proj);
     const t0 = Date.now() - 40 * 60_000;
     await run('UserPromptSubmit', 'B');

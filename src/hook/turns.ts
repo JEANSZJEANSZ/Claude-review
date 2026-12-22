@@ -28,6 +28,9 @@ function settle(st: ReviewState): ReviewState {
   };
 }
 
+/** Unseen for TURN_DEAD_MS. A `seenAt` in the future (the clock was set back) counts too, except a small clock correction. */
+const unseenTooLong = (t: TurnEntry, now: number): boolean => now - t.seenAt >= TURN_DEAD_MS || t.seenAt - now > SEEN_EVERY_MS;
+
 const interrupted = (t: TurnEntry): TurnEntry => ({ ...t, open: false, unfinishedSince: t.unfinishedSince ?? t.startedAt });
 
 /** Start of the session's latest turn here; 0 when none is recorded. It also identifies that turn. */
@@ -88,18 +91,18 @@ export function touchTurn(st: ReviewState, sessionId: string, now: number): Revi
   if (!t || (!t.open && t.unfinishedSince === undefined)) return false;
   const unseen = now - t.seenAt;
   if (unseen >= 0 && unseen < SEEN_EVERY_MS) return false;
-  const open = t.open || unseen >= TURN_DEAD_MS;
+  const open = t.open || unseenTooLong(t, now);
   return { ...st, running: st.running || open, turns: { ...st.turns, [sessionId]: { ...t, open, seenAt: now } } };
 }
 
 /** Open turns (except session `except`) unseen for TURN_DEAD_MS become interrupted, so a crashed session never holds the lock. */
 export function dropDeadTurns(st: ReviewState, now: number, except?: string): ReviewState {
-  const dead = Object.entries(st.turns ?? {}).filter(([id, t]) => id !== except && t.open && now - t.seenAt >= TURN_DEAD_MS);
+  const dead = Object.entries(st.turns ?? {}).filter(([id, t]) => id !== except && t.open && unseenTooLong(t, now));
   if (dead.length === 0) return st;
   return settle({ ...st, turns: { ...st.turns, ...Object.fromEntries(dead.map(([id, t]) => [id, interrupted(t)])) } });
 }
 
-/** Unlock: every open turn becomes interrupted. `linked` stays, so the next prompt treats those folders as after Esc. */
+/** Unlock, or a Stop where nobody reports interrupted turns: every open turn becomes interrupted. `linked` stays, so the next prompt treats those folders as after Esc. */
 export function endAllTurns(st: ReviewState): ReviewState {
   const turns = st.turns && Object.fromEntries(Object.entries(st.turns).map(([id, t]) => [id, t.open ? interrupted(t) : t]));
   return settle({ ...st, running: false, turns });

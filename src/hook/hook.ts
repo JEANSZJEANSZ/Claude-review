@@ -11,13 +11,15 @@ import { liveRoot, normalizeProjectDir, readRootMarker, storageDirFor, storageRo
 import { birthtimeReliable } from './birthtime';
 import { captureBaseline, routeFor } from './capture';
 import type { CallWindow, ReviewState } from '../shared/types';
+import { hasEvent, parseSettings } from '../install/settings';
+import { readText, settingsFilePath } from '../install/settingsFile';
 import { keepPendingBaselines } from '../shared/keep';
 import { plural } from '../shared/plural';
 import { appendNotice, isRecentDuplicate } from './notices';
 import type { ShadowOptions } from './shadow';
 import { SNAPSHOT_BUDGET_MS, diffSinceSnapshot, fillBaselinesFromSnapshot, maybeGc, noteAddSkips, scanNestedRepos, snapshotAll, withSnapshotLock } from './shadow';
 import { readState, updateState, writeState } from './state';
-import { dropDeadTurns, endTurn, openTurn, pendingSince, releaseLock, touchTurn, turnStart } from './turns';
+import { dropDeadTurns, endAllTurns, endTurn, openTurn, pendingSince, releaseLock, touchTurn, turnStart } from './turns';
 import { clearUserSaves, editorSaveSkip, readUserSaves } from './userSaves';
 
 const TRACKED_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
@@ -329,6 +331,7 @@ async function closeWindowIn(dir: string, projectDir: string, key: string, ctx: 
 interface Ending {
   /** The session folder's storage dir. */
   sd: string;
+  projectDir: string;
   sessionId?: string;
   /** Start of the session's turn; 0 when none was recorded. */
   startedAt: number;
@@ -340,9 +343,23 @@ function sameTurn(st: ReviewState, end: Ending): boolean {
   return !end.sessionId || turnStart(st, end.sessionId) === end.startedAt;
 }
 
-/** The session folder's state after the turn. A crashed turn of another session does not keep it locked. */
+/** True when the project's settings run this hook at Esc. Without that entry, or when the file cannot be read: false. */
+function interruptReported(projectDir: string): boolean {
+  try {
+    return hasEvent(parseSettings(readText(settingsFilePath(projectDir)) ?? ''), 'Interrupt');
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The session folder's state after the turn. A crashed turn of another session does not keep it locked. At a Stop, no
+ * other turn does when interrupted turns are not reported (older Claude Code): it may have ended with Esc long ago.
+ */
 function closeTurn(st: ReviewState, end: Ending): ReviewState {
-  return end.sessionId ? dropDeadTurns(endTurn(st, end.sessionId, end.startedAt, end.how), Date.now(), end.sessionId) : releaseLock(st);
+  const next = end.sessionId ? dropDeadTurns(endTurn(st, end.sessionId, end.startedAt, end.how), Date.now(), end.sessionId) : releaseLock(st);
+  if (end.how !== 'finished' || !Object.values(next.turns ?? {}).some((t) => t.open) || interruptReported(end.projectDir)) return next;
+  return endAllTurns(next);
 }
 
 /** Unlock `dir` when the session folder `sd` still holds its lock. Call under `dir`'s lock, or as the fallback that must unlock. */
@@ -457,14 +474,14 @@ async function finishFolder(dir: string, projectDir: string | undefined, fill: b
  * SessionEnd: the session ended in the middle of its turn (window closed, /clear, another session resumed). Ends that turn
  * as interrupted and unlocks. State writes only, no diff: Claude Code gives these hooks little time.
  */
-async function endSession(sd: string, ctx: Ctx): Promise<void> {
+async function endSession(sd: string, projectDir: string, ctx: Ctx): Promise<void> {
   const { sessionId, shadowLog } = ctx;
   if (!sessionId || !(await readState(sd)).turns?.[sessionId]?.open) return; // nothing to end: create and write nothing
   let linked: string[] = [];
   await lockedOrAnyway(sd, 'ending the turn', shadowLog, () =>
     updateState(sd, (cur) => {
       if (!cur.turns?.[sessionId]?.open) return false;
-      const next = closeTurn(cur, { sd, sessionId, startedAt: turnStart(cur, sessionId), how: 'interrupted' });
+      const next = closeTurn(cur, { sd, projectDir, sessionId, startedAt: turnStart(cur, sessionId), how: 'interrupted' });
       if (!next.running) linked = cur.linked ?? []; // stay recorded: the next prompt treats them as after Esc
       const calls = next.running ? 0 : Object.keys(cur.calls ?? {}).length;
       shadowLog(`the session ended during a turn${next.running ? '; another turn is still open' : ''}${calls > 0 ? `; shell changes of ${plural(calls, 'open call')} were not recorded` : ''}`);
@@ -705,13 +722,13 @@ export async function runHook(argv: string[], stdinText: string, env: NodeJS.Pro
       return;
     }
     if (event === 'SessionEnd') {
-      await endSession(sd, ctx);
+      await endSession(sd, projectDir, ctx);
       await flush();
       return;
     }
     if (event === 'Stop' || event === 'Interrupt' || event === 'StopFailure') {
       const stopState = await readState(sd);
-      const end: Ending = { sd, sessionId, startedAt: sessionId ? turnStart(stopState, sessionId) : 0, how: event === 'Stop' ? 'finished' : 'interrupted' };
+      const end: Ending = { sd, projectDir, sessionId, startedAt: sessionId ? turnStart(stopState, sessionId) : 0, how: event === 'Stop' ? 'finished' : 'interrupted' };
       if (end.how === 'interrupted') {
         // Without a session the turn cannot be marked as interrupted, and unlocking alone would let the next prompt keep it.
         if (!sessionId) shadowLog('no session_id; the turn stays open');
