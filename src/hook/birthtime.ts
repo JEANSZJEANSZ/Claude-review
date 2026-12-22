@@ -1,3 +1,4 @@
+import { constants } from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { normalizeProjectDir, storageRoot } from '../shared/paths';
@@ -27,7 +28,7 @@ export interface ProbeFs {
 
 const realFs: ProbeFs = {
   writeFile: (f, d) => fsp.writeFile(f, d, { flag: 'wx' }),
-  append: (f, d) => fsp.appendFile(f, d),
+  append: (f, d) => fsp.appendFile(f, d, { flag: constants.O_WRONLY | constants.O_APPEND }), // never makes the file again
   stat: async (f) => {
     const s = await fsp.stat(f);
     return { birthtimeMs: s.birthtimeMs, ctimeMs: s.ctimeMs, dev: s.dev };
