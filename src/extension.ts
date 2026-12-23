@@ -2,6 +2,8 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { __cancelForTests, __setGenerateForTests, registerCommitMessage } from './commitMsg/command';
+import { registerFixWithClaude } from './edit/codeAction';
+import { __cancelEditForTests, __setEditorForTests, registerInlineEdit } from './edit/command';
 import { registerHistorySummary } from './history/aiSummary';
 import { registerInstaller } from './install/installer';
 import { isEnabled, parseSettings } from './install/settings';
@@ -192,6 +194,8 @@ export function activate(ctx: vscode.ExtensionContext) {
     );
     registerCommands(ctx, stores, out, hunkView, overview);
     registerCommitMessage(ctx, stores, out);
+    registerInlineEdit(ctx, stores, out);
+    registerFixWithClaude(ctx, stores, out);
     registerHistoryCommands(ctx, stores, history, out);
     registerHistorySummary(ctx, stores, history, out);
     registerStorageCommands(ctx, stores, out, (f) => {
@@ -221,6 +225,7 @@ export function activate(ctx: vscode.ExtensionContext) {
           setCleanUp: setCleanUpForTests,
           confirmDisable: (folders: readonly vscode.WorkspaceFolder[]) => confirmDisableStorage(folders, stores),
         },
+        inlineEdit: { setEditor: __setEditorForTests, cancel: __cancelEditForTests },
         commitMessage: { setGenerate: __setGenerateForTests, cancel: __cancelForTests },
         overview: { panel: overview, html: () => overview.html, probe: () => overview.lastProbe, post: (msg: unknown) => overview.handle(msg) },
       },

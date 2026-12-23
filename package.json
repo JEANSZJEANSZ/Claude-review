@@ -3,7 +3,7 @@
   "displayName": "Claude Review",
   "description": "Cursor-style batch review of Claude Code edits: review, accept or reject every change Claude makes, per hunk, per file or all at once.",
   "icon": "media/icon.png",
-  "version": "0.7.1",
+  "version": "0.8.0",
   "publisher": "MarqoChocolate",
   "private": true,
   "license": "MIT",
@@ -25,7 +25,8 @@
     "package": "vsce package --no-dependencies --allow-missing-repository --skip-license",
     "release": "node scripts/release.mjs",
     "release:dry": "node scripts/release.mjs --dry-run",
-    "eval:commit": "node scripts/eval-commit.mjs"
+    "eval:commit": "node scripts/eval-commit.mjs",
+    "eval:edit": "node scripts/eval-edit.mjs"
   },
   "dependencies": {
     "diff": "^9.0.0"
@@ -177,6 +178,29 @@
         "title": "Restore Files to Before a Prompt",
         "category": "Claude Review",
         "icon": "$(history)"
+      },
+      {
+        "command": "claudeReview.inlineEdit",
+        "title": "Claude Review: Edit with Claude",
+        "shortTitle": "Edit with Claude"
+      },
+      {
+        "command": "claudeReview.nextFile",
+        "title": "Claude Review: Next Changed File",
+        "icon": "$(chevron-right)"
+      },
+      {
+        "command": "claudeReview.prevFile",
+        "title": "Claude Review: Previous Changed File",
+        "icon": "$(chevron-left)"
+      },
+      {
+        "command": "claudeReview.fixWithClaude",
+        "title": "Claude Review: Fix with Claude"
+      },
+      {
+        "command": "claudeReview.fixInChat",
+        "title": "Claude Review: Fix in Claude Code Chat"
       }
     ],
     "viewsContainers": {
@@ -320,6 +344,22 @@
         {
           "command": "claudeReview.keepAll",
           "when": "false"
+        },
+        {
+          "command": "claudeReview.fixWithClaude",
+          "when": "false"
+        },
+        {
+          "command": "claudeReview.fixInChat",
+          "when": "false"
+        },
+        {
+          "command": "claudeReview.nextFile",
+          "when": "!claudeReview.running"
+        },
+        {
+          "command": "claudeReview.prevFile",
+          "when": "!claudeReview.running"
         }
       ],
       "editor/title": [
@@ -352,6 +392,16 @@
           "command": "claudeReview.rejectFile",
           "when": "claudeReview.fileHasHunks && !claudeReview.running",
           "group": "navigation@6"
+        },
+        {
+          "command": "claudeReview.prevFile",
+          "when": "claudeReview.fileHasHunks && !claudeReview.running",
+          "group": "navigation@7"
+        },
+        {
+          "command": "claudeReview.nextFile",
+          "when": "claudeReview.fileHasHunks && !claudeReview.running",
+          "group": "navigation@8"
         }
       ],
       "scm/title": [
@@ -359,6 +409,13 @@
           "command": "claudeReview.generateCommitMessage",
           "when": "scmProvider == git",
           "group": "navigation@9"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "claudeReview.inlineEdit",
+          "when": "resourceScheme == file && !editorReadonly",
+          "group": "1_modification@9"
         }
       ]
     },
@@ -392,6 +449,11 @@
         "command": "claudeReview.prevHunk",
         "key": "shift+alt+f5",
         "when": "claudeReview.fileHasHunks && !claudeReview.running"
+      },
+      {
+        "command": "claudeReview.inlineEdit",
+        "key": "ctrl+alt+j",
+        "when": "editorTextFocus && !editorReadonly && resourceScheme == file"
       }
     ],
     "configuration": {
@@ -493,6 +555,16 @@
           "default": "",
           "scope": "machine",
           "description": "Full path to the Claude Code CLI used for commit messages. Leave empty to use the Claude Code extension's own binary, else `claude` on PATH. Machine scope: workspace settings cannot set it."
+        },
+        "claudeReview.inlineEdit.model": {
+          "type": "string",
+          "enum": [
+            "haiku",
+            "sonnet",
+            "opus"
+          ],
+          "default": "sonnet",
+          "description": "The model that Edit with Claude and Fix with Claude use. Each edit uses your Claude Code login and its limits."
         }
       }
     }
