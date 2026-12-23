@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+target=$1
+rm -rf $target/cache
+echo done
