@@ -1,0 +1,300 @@
+import * as assert from 'assert';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import * as vscode from 'vscode';
+import type { Editor } from '../../src/edit/command';
+import { captureBaseline } from '../../src/hook/capture';
+import { runHook } from '../../src/hook/hook';
+import { writeState } from '../../src/hook/state';
+import { baselinePath, storageDirFor } from '../../src/shared/paths';
+import { retryTransient } from '../../src/shared/retry';
+
+const COMMAND = 'claudeReview.inlineEdit';
+const LOCKED = 'Claude is still working — wait until it finishes.';
+
+async function testApi(): Promise<any> {
+  const ext = vscode.extensions.getExtension('MarqoChocolate.claude-review')!;
+  return (await ext.activate())._test;
+}
+
+const wsDir = () => vscode.workspace.workspaceFolders![0].uri.fsPath;
+const storage = () => storageDirFor(wsDir(), process.env);
+const abs = (rel: string) => path.join(wsDir(), rel);
+const bytes = (rel: string) => fs.readFileSync(abs(rel));
+const text = (rel: string) => fs.readFileSync(abs(rel), 'utf8');
+const hasCopy = (rel: string) => fs.existsSync(baselinePath(storage(), rel));
+const copy = (rel: string) => JSON.parse(fs.readFileSync(baselinePath(storage(), rel), 'utf8'));
+
+async function waitFor(predicate: () => boolean | Promise<boolean>, timeoutMs = 10000): Promise<void> {
+  const end = Date.now() + timeoutMs * (process.env.CI ? 3 : 1);
+  for (;;) {
+    if (await predicate()) return;
+    if (Date.now() > end) throw new Error('waitFor: timed out');
+    await new Promise((r) => setTimeout(r, 50));
+  }
+}
+
+suite('inline edit', () => {
+  const w = vscode.window as any;
+  const real = { info: w.showInformationMessage, warn: w.showWarningMessage, error: w.showErrorMessage };
+  let shown: string[];
+  let buttons: string[];
+  /** What a toast with buttons answers. */
+  let pick: string | undefined;
+  let asked: number;
+
+  async function store(): Promise<any> {
+    return [...(await testApi()).stores.values()][0];
+  }
+
+  /** Open `rel` and select the given lines (0-based, whole lines without the last line break). */
+  async function select(rel: string, from: number, to = from): Promise<vscode.TextEditor> {
+    const editor = await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(abs(rel)), { preview: false });
+    editor.selection = new vscode.Selection(from, 0, to, editor.document.lineAt(to).text.length);
+    return editor;
+  }
+
+  async function setEditor(editor: Editor, instruction = 'change it'): Promise<void> {
+    (await testApi()).inlineEdit.setEditor((...args: Parameters<Editor>) => {
+      asked++;
+      return editor(...args);
+    }, instruction);
+  }
+
+  const answer = (replacement: string): Editor => async () => ({ replacement, explanation: 'done' });
+
+  /** An answer that the test sends when it is ready. */
+  function held(): { editor: Editor; send(replacement: string): void } {
+    let resolve: (r: { replacement: string; explanation: string }) => void;
+    const promise = new Promise<{ replacement: string; explanation: string }>((r) => (resolve = r));
+    return { editor: () => promise, send: (replacement) => resolve({ replacement, explanation: 'done' }) };
+  }
+
+  setup(async () => {
+    shown = [];
+    buttons = [];
+    pick = undefined;
+    asked = 0;
+    const record = async (m: string, ...items: string[]) => {
+      shown.push(m);
+      buttons.push(...items);
+      return pick;
+    };
+    w.showInformationMessage = record;
+    w.showWarningMessage = record;
+    w.showErrorMessage = record;
+    await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+    await retryTransient(async () => fs.rmSync(path.join(storage(), 'baselines'), { recursive: true, force: true }));
+    await writeState(storage(), false);
+    await (await store()).refresh();
+    await waitFor(async () => !(await store()).running);
+  });
+
+  teardown(async () => {
+    w.showInformationMessage = real.info;
+    w.showWarningMessage = real.warn;
+    w.showErrorMessage = real.error;
+    (await testApi()).inlineEdit.setEditor();
+    await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+    await writeState(storage(), false);
+    for (const name of fs.readdirSync(wsDir())) {
+      if (!name.startsWith('edit-')) continue;
+      fs.chmodSync(abs(name), 0o666);
+      fs.rmSync(abs(name), { force: true });
+    }
+    await retryTransient(async () => fs.rmSync(path.join(storage(), 'baselines'), { recursive: true, force: true }));
+  });
+
+  test('edit then Undo gives the same bytes back (CRLF, BOM, no final newline)', async () => {
+    const before = Buffer.from('\uFEFFone\r\ntwo\r\nthree', 'utf8');
+    fs.writeFileSync(abs('edit-crlf.txt'), before);
+    await select('edit-crlf.txt', 1);
+    await setEditor(answer('TWO\nand a half'));
+    await vscode.commands.executeCommand(COMMAND);
+    assert.strictEqual(text('edit-crlf.txt'), '\uFEFFone\r\nTWO\r\nand a half\r\nthree');
+    assert.strictEqual(copy('edit-crlf.txt').sessionId, 'inline-edit');
+    const s = await store();
+    await s.refresh();
+    assert.ok(s.files.some((f: any) => f.relPath === 'edit-crlf.txt'), 'the change is pending');
+    await s.rejectFile('edit-crlf.txt');
+    assert.ok(bytes('edit-crlf.txt').equals(before), JSON.stringify(text('edit-crlf.txt')));
+  });
+
+  test('unsaved edits are saved first, so Undo keeps them', async () => {
+    fs.writeFileSync(abs('edit-dirty.txt'), 'one\ntwo\n');
+    const editor = await select('edit-dirty.txt', 0);
+    await editor.edit((b) => b.insert(new vscode.Position(1, 0), 'mine\n'));
+    editor.selection = new vscode.Selection(0, 0, 0, 3);
+    await setEditor(answer('ONE'));
+    await vscode.commands.executeCommand(COMMAND);
+    assert.strictEqual(text('edit-dirty.txt'), 'ONE\nmine\ntwo\n');
+    await (await store()).rejectFile('edit-dirty.txt');
+    assert.strictEqual(text('edit-dirty.txt'), 'one\nmine\ntwo\n');
+  });
+
+  test('a selection of whole lines keeps its last line break', async () => {
+    fs.writeFileSync(abs('edit-lines.txt'), 'one\ntwo\nthree\n');
+    const editor = await select('edit-lines.txt', 1);
+    editor.selection = new vscode.Selection(1, 0, 2, 0);
+    await setEditor(answer('TWO'));
+    await vscode.commands.executeCommand(COMMAND);
+    assert.strictEqual(text('edit-lines.txt'), 'one\nTWO\nthree\n');
+  });
+
+  test('cancel changes nothing and frees the next edit', async () => {
+    fs.writeFileSync(abs('edit-cancel.txt'), 'one\n');
+    await select('edit-cancel.txt', 0);
+    await setEditor((_req, opts) => new Promise((resolve) => opts.signal.addEventListener('abort', () => resolve({ error: 'Cancelled.' }))));
+    const run = vscode.commands.executeCommand(COMMAND);
+    await waitFor(() => asked === 1);
+    await vscode.commands.executeCommand(COMMAND); // a second one while the first waits
+    assert.strictEqual(asked, 1);
+    assert.deepStrictEqual(shown, ['Claude is already editing. Wait for it, or press Cancel.']);
+    const t = await testApi();
+    assert.strictEqual(t.inlineEdit.cancel(), true);
+    await run;
+    assert.strictEqual(text('edit-cancel.txt'), 'one\n');
+    assert.strictEqual(hasCopy('edit-cancel.txt'), false);
+    assert.strictEqual(t.inlineEdit.cancel(), false);
+    await setEditor(answer('two'));
+    await vscode.commands.executeCommand(COMMAND);
+    assert.strictEqual(text('edit-cancel.txt'), 'two\n');
+  });
+
+  test('an empty instruction does nothing', async () => {
+    fs.writeFileSync(abs('edit-empty.txt'), 'one\n');
+    await select('edit-empty.txt', 0);
+    await setEditor(answer('two'), '  ');
+    await vscode.commands.executeCommand(COMMAND);
+    assert.strictEqual(asked, 0);
+    assert.strictEqual(text('edit-empty.txt'), 'one\n');
+  });
+
+  test('typing while Claude answers: nothing is applied and the answer can be copied', async () => {
+    fs.writeFileSync(abs('edit-typing.txt'), 'one\n');
+    const editor = await select('edit-typing.txt', 0);
+    const h = held();
+    await setEditor(h.editor);
+    pick = 'Copy Answer';
+    await vscode.env.clipboard.writeText('');
+    const run = vscode.commands.executeCommand(COMMAND);
+    await waitFor(() => asked === 1);
+    await editor.edit((b) => b.insert(new vscode.Position(1, 0), 'typed\n'));
+    h.send('ANSWER');
+    await run;
+    assert.strictEqual(editor.document.getText(), 'one\ntyped\n');
+    assert.strictEqual(text('edit-typing.txt'), 'one\n');
+    assert.strictEqual(hasCopy('edit-typing.txt'), false);
+    assert.deepStrictEqual(shown, ['The file changed while Claude was working, so nothing was applied.']);
+    assert.deepStrictEqual(buttons, ['Copy Answer']);
+    await waitFor(async () => (await vscode.env.clipboard.readText()) === 'ANSWER');
+  });
+
+  test('a file changed on disk while Claude answers is not overwritten', async () => {
+    fs.writeFileSync(abs('edit-disk.txt'), 'one\n');
+    await select('edit-disk.txt', 0);
+    const h = held();
+    await setEditor(h.editor);
+    const run = vscode.commands.executeCommand(COMMAND);
+    await waitFor(() => asked === 1);
+    fs.writeFileSync(abs('edit-disk.txt'), 'someone else\n');
+    h.send('ANSWER');
+    await run;
+    assert.strictEqual(text('edit-disk.txt'), 'someone else\n');
+    assert.strictEqual(hasCopy('edit-disk.txt'), false);
+  });
+
+  test('Claude started meanwhile: nothing is applied', async () => {
+    fs.writeFileSync(abs('edit-started.txt'), 'one\n');
+    await select('edit-started.txt', 0);
+    const h = held();
+    await setEditor(h.editor);
+    const run = vscode.commands.executeCommand(COMMAND);
+    await waitFor(() => asked === 1);
+    await writeState(storage(), true);
+    h.send('ANSWER');
+    await run;
+    assert.strictEqual(text('edit-started.txt'), 'one\n');
+    assert.strictEqual(hasCopy('edit-started.txt'), false);
+    assert.deepStrictEqual(shown, [`${LOCKED} Nothing was applied.`]);
+    assert.deepStrictEqual(buttons, ['Copy Answer']);
+  });
+
+  test('refused while Claude is working: nothing is sent', async () => {
+    fs.writeFileSync(abs('edit-running.txt'), 'one\n');
+    await select('edit-running.txt', 0);
+    await setEditor(answer('two'));
+    await writeState(storage(), true);
+    await vscode.commands.executeCommand(COMMAND);
+    assert.strictEqual(asked, 0);
+    assert.deepStrictEqual(shown, [LOCKED]);
+    assert.strictEqual(text('edit-running.txt'), 'one\n');
+  });
+
+  test('a file outside the folder is refused: nothing is sent', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-review-edit-'));
+    try {
+      const file = path.join(dir, 'other.txt');
+      fs.writeFileSync(file, 'one\n');
+      await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(file));
+      await setEditor(answer('two'));
+      await vscode.commands.executeCommand(COMMAND);
+      assert.strictEqual(asked, 0);
+      assert.strictEqual(fs.readFileSync(file, 'utf8'), 'one\n');
+      assert.strictEqual(shown.length, 1);
+    } finally {
+      await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('a file with older pending changes: Undo goes back to before all of them, and the next prompt keeps none', async () => {
+    fs.writeFileSync(abs('edit-older.txt'), 'one\ntwo\n');
+    await captureBaseline(wsDir(), 'edit-older.txt', process.env, 'older-session');
+    fs.writeFileSync(abs('edit-older.txt'), 'ONE\ntwo\n');
+    await select('edit-older.txt', 1);
+    await setEditor(answer('TWO'));
+    await vscode.commands.executeCommand(COMMAND);
+    assert.strictEqual(text('edit-older.txt'), 'ONE\nTWO\n');
+    const env = { ...process.env, CLAUDE_PROJECT_DIR: wsDir() };
+    await runHook(['--claude-review', 'UserPromptSubmit'], JSON.stringify({ session_id: 'older-session' }), env);
+    await runHook(['--claude-review', 'Stop'], JSON.stringify({ session_id: 'older-session' }), env);
+    assert.ok(hasCopy('edit-older.txt'), 'still pending');
+    const s = await store();
+    await s.refresh();
+    await s.rejectFile('edit-older.txt');
+    assert.strictEqual(text('edit-older.txt'), 'one\ntwo\n');
+  });
+
+  test('a save that changes the selected code stops the edit', async () => {
+    fs.writeFileSync(abs('edit-format.txt'), 'one\ntwo\n');
+    const editor = await select('edit-format.txt', 1);
+    await editor.edit((b) => b.insert(new vscode.Position(2, 0), 'x\n'));
+    editor.selection = new vscode.Selection(1, 0, 1, 3);
+    const format = vscode.workspace.onWillSaveTextDocument((e) =>
+      e.waitUntil(Promise.resolve([vscode.TextEdit.insert(new vscode.Position(0, 0), 'header\n')])),
+    );
+    try {
+      await setEditor(answer('TWO'));
+      await vscode.commands.executeCommand(COMMAND);
+    } finally {
+      format.dispose();
+    }
+    assert.strictEqual(asked, 0);
+    assert.strictEqual(text('edit-format.txt'), 'header\none\ntwo\nx\n');
+    assert.strictEqual(shown.length, 1);
+  });
+
+  test('a save that fails takes the change back and leaves no copy', async () => {
+    fs.writeFileSync(abs('edit-readonly.txt'), 'one\n');
+    const editor = await select('edit-readonly.txt', 0);
+    await setEditor(answer('two'));
+    fs.chmodSync(abs('edit-readonly.txt'), 0o444);
+    await vscode.commands.executeCommand(COMMAND);
+    assert.strictEqual(text('edit-readonly.txt'), 'one\n');
+    assert.strictEqual(editor.document.getText(), 'one\n');
+    assert.strictEqual(hasCopy('edit-readonly.txt'), false);
+    await vscode.commands.executeCommand('workbench.action.files.revert');
+  });
+});

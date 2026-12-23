@@ -718,3 +718,97 @@ describe('ReviewStore keeps sessionId', () => {
     expect(readRecord('k.txt').sessionId).toBe('s-6');
   });
 });
+
+describe('copies for edits made from the editor', () => {
+  const ID = 'inline-edit';
+
+  test('recordBaseline creates a copy that lasts until the edit lands, also in a folder without hooks', async () => {
+    write(proj, 'a.txt', 'one\n');
+    await expect(store.recordBaseline('a.txt', Buffer.from('one\n'), ID)).resolves.toBe('created');
+    await store.refresh();
+    expect(readRecord('a.txt')).toMatchObject({ content: 'one\n', sessionId: ID, existed: true });
+    write(proj, 'a.txt', 'two\n');
+    await store.refresh();
+    await store.rejectFile('a.txt');
+    expect(read(proj, 'a.txt')).toBe('one\n');
+  });
+
+  test('a copy of an edit that never landed goes away after a while', async () => {
+    write(proj, 'a.txt', 'one\n');
+    await store.recordBaseline('a.txt', Buffer.from('one\n'), ID);
+    const rec = { ...readRecord('a.txt'), capturedAt: new Date(Date.now() - 3_600_000).toISOString() };
+    writeFileSync(baselinePath(storageDir, 'a.txt'), JSON.stringify(rec));
+    await store.refresh();
+    expect(baselineExists('a.txt')).toBe(false);
+  });
+
+  test('an older copy wins, and it is no longer kept by the next prompt of its session', async () => {
+    write(proj, 'a.txt', 'one\n');
+    await captureBaseline(proj, join(proj, 'a.txt'), env, 'session-a');
+    write(proj, 'a.txt', 'two\n');
+    await expect(store.recordBaseline('a.txt', Buffer.from('two\n'), ID)).resolves.toBe('exists');
+    expect(readRecord('a.txt')).toMatchObject({ content: 'one\n', sessionId: ID });
+  });
+
+  test('an older copy that cannot be read is not relied on', async () => {
+    write(proj, 'a.txt', 'one\n');
+    write(storageDir, path.relative(storageDir, baselinePath(storageDir, 'a.txt')), '{ broken');
+    await expect(store.recordBaseline('a.txt', Buffer.from('one\n'), ID)).rejects.toThrow();
+  });
+
+  test('bytes that are not UTF-8 come back exactly', async () => {
+    const bytes = Buffer.from([0x63, 0x61, 0x66, 0xe9, 0x0d, 0x0a]);
+    write(proj, 'a.txt', bytes);
+    await store.recordBaseline('a.txt', bytes, ID);
+    write(proj, 'a.txt', 'tea\r\n');
+    await store.refresh();
+    await store.rejectFile('a.txt');
+    expect(readBuf(proj, 'a.txt').equals(bytes)).toBe(true);
+  });
+
+  test('refuses a path outside the folder', async () => {
+    await expect(store.recordBaseline('../a.txt', Buffer.from('x'), ID)).rejects.toThrow(/not a file of this folder/);
+  });
+
+  test('refuses a symbolic link, also one in place of a parent folder', async () => {
+    const other = await fsp.mkdtemp(join(os.tmpdir(), 'cr-store-other-'));
+    try {
+      write(other, 'a.txt', 'x\n');
+      // A junction needs no special right on Windows; elsewhere the type is ignored.
+      await fsp.symlink(other, join(proj, 'linked'), 'junction');
+      await expect(store.recordBaseline('linked/a.txt', Buffer.from('x\n'), ID)).rejects.toThrow(/link/);
+      expect(baselineExists('linked/a.txt')).toBe(false);
+    } finally {
+      await fsp.rm(other, { recursive: true, force: true });
+    }
+  });
+
+  test('refused while Claude is working', async () => {
+    write(proj, 'a.txt', 'one\n');
+    await writeState(storageDir, true);
+    await expect(store.recordBaseline('a.txt', Buffer.from('one\n'), ID)).rejects.toThrow(ReviewLockedError);
+    expect(baselineExists('a.txt')).toBe(false);
+  });
+
+  test('dropBaseline removes its own unchanged copy', async () => {
+    write(proj, 'a.txt', 'one\n');
+    await store.recordBaseline('a.txt', Buffer.from('one\n'), ID);
+    await store.dropBaseline('a.txt', ID);
+    expect(baselineExists('a.txt')).toBe(false);
+  });
+
+  test('dropBaseline leaves a copy with another id, and one whose file changed', async () => {
+    // A turn that has just ended: a refresh then leaves a fresh copy alone, though it equals the file.
+    await writeState(storageDir, false);
+    await new Promise((r) => setTimeout(r, 20));
+    write(proj, 'a.txt', 'one\n');
+    await store.recordBaseline('a.txt', Buffer.from('one\n'), 'session-a');
+    await store.dropBaseline('a.txt', ID);
+    expect(baselineExists('a.txt')).toBe(true);
+    write(proj, 'b.txt', 'one\n');
+    await store.recordBaseline('b.txt', Buffer.from('one\n'), ID);
+    write(proj, 'b.txt', 'two\n');
+    await store.dropBaseline('b.txt', ID);
+    expect(baselineExists('b.txt')).toBe(true);
+  });
+});
