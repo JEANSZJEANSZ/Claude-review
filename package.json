@@ -197,10 +197,6 @@
       {
         "command": "claudeReview.fixWithClaude",
         "title": "Claude Review: Fix with Claude"
-      },
-      {
-        "command": "claudeReview.fixInChat",
-        "title": "Claude Review: Fix in Claude Code Chat"
       }
     ],
     "viewsContainers": {
@@ -347,10 +343,6 @@
         },
         {
           "command": "claudeReview.fixWithClaude",
-          "when": "false"
-        },
-        {
-          "command": "claudeReview.fixInChat",
           "when": "false"
         },
         {

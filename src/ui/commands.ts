@@ -1,8 +1,10 @@
 import * as vscode from 'vscode';
 import { StaleHunkError } from '../core/apply';
 import { plural } from '../shared/plural';
+import { reviewable } from '../shared/reviewable';
 import { BaselineUnavailableError, BatchError, ReviewLockedError } from '../store/store';
 import { rejectAllMessage, rejectBinariesMessage } from './confirmText';
+import { neighbour } from './fileNav';
 import type { HunkView } from './hunkView';
 import type { PendingRef, StoreSet } from './stores';
 import { parseElement } from './tree';
@@ -130,6 +132,27 @@ export function registerCommands(ctx: vscode.ExtensionContext, set: StoreSet, ou
     if (!(await view.step(dir))) void vscode.window.showInformationMessage('No pending Claude hunks.');
   };
 
+  /** Show the first change of the next or previous pending file. */
+  const stepFile = async (dir: 1 | -1): Promise<void> => {
+    // The tab first: an image preview has no text editor, and the next step must start from it, not from the top.
+    const input = vscode.window.tabGroups.activeTabGroup.activeTab?.input;
+    const uri =
+      input instanceof vscode.TabInputTextDiff
+        ? input.modified
+        : input instanceof vscode.TabInputText || input instanceof vscode.TabInputCustom
+          ? input.uri
+          : vscode.window.activeTextEditor?.document.uri;
+    const here = uri && set.find(uri);
+    const next = neighbour(set.shown().filter(reviewable), (p) => p.store === here?.store && p.file.relPath === here.file.relPath, dir);
+    if (!next) {
+      void vscode.window.showInformationMessage('No pending Claude changes.');
+      return;
+    }
+    // A deleted or binary file has no editor to move the cursor in.
+    const noCursor = next.file.status === 'deleted' || next.file.isBinary;
+    await view.show(next, { line: noCursor ? undefined : next.file.hunks[0]?.curStart });
+  };
+
   /** Run one batch op per store; merge failures into one BatchError. */
   const forAllStores = async (op: (ref: PendingRef) => Promise<void>, only?: (ref: PendingRef) => boolean): Promise<void> => {
     const seen = new Set<unknown>();
@@ -231,6 +254,8 @@ export function registerCommands(ctx: vscode.ExtensionContext, set: StoreSet, ou
     vscode.commands.registerCommand('claudeReview.rejectHunk', guard((...a) => hunkOp('reject', a))),
     vscode.commands.registerCommand('claudeReview.nextHunk', guard(() => step(1))),
     vscode.commands.registerCommand('claudeReview.prevHunk', guard(() => step(-1))),
+    vscode.commands.registerCommand('claudeReview.nextFile', guard(() => stepFile(1))),
+    vscode.commands.registerCommand('claudeReview.prevFile', guard(() => stepFile(-1))),
     vscode.commands.registerCommand('claudeReview.openOverview', () => overview.show()),
     vscode.commands.registerCommand(
       'claudeReview.reveal',
