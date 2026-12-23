@@ -21,7 +21,9 @@ everything at once. Nothing needs git, and the review works in folders that are 
   changed file (added, modified or deleted) as a diff: removed lines in red, added lines in green, line numbers
   and a few lines of context, with long unchanged stretches folded. Code is syntax-colored with your active
   color theme, the same way the editor colors it (files over 150,000 characters and lines over 1,000 characters
-  stay plain, and new code is colored once Claude stops). Every change ends with real **Undo** and
+  stay plain, and new code is colored once Claude stops). The tab opens
+  when all the code is colored: with hundreds of changed files that takes some seconds, and the status bar shows it.
+  Keep All in the chat bar and the `Changes` tree already works then. Every change ends with real **Undo** and
   **Keep** buttons; each file has Open in Editor, Undo File and Keep File; a floating bar at the bottom has
   previous / next change, the `i/N` position, Undo All and Keep All. Inside the tab, `Ctrl+Alt+Y` keeps and
   `Ctrl+Alt+N` undoes the highlighted change, and `Alt+F5` / `Shift+Alt+F5` move between changes. After each

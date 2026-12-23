@@ -194,6 +194,70 @@ suite('review overview tab', () => {
     }
   });
 
+  /** A turn that changes `count` code files, long enough that coloring them takes a moment. */
+  async function codeTurn(count: number): Promise<void> {
+    const ws = wsDir();
+    const api = await testApi();
+    await writeState(storage(), true);
+    await waitFor(() => [...api.stores.values()].every((s: any) => s.running));
+    try {
+      for (let i = 0; i < count; i++) {
+        const rel = `code/c${i}.ts`;
+        const body = Array.from({ length: 300 }, (_, n) => `export const v${n}: number = ${n} + ${i}; // line ${Date.now()}\n`).join('');
+        fs.mkdirSync(path.join(ws, 'code'), { recursive: true });
+        fs.writeFileSync(path.join(ws, rel), body);
+        await captureBaseline(ws, rel, process.env);
+        fs.writeFileSync(path.join(ws, rel), `${body}const last = true;\n`);
+      }
+    } finally {
+      await writeState(storage(), false);
+    }
+  }
+  const removeCode = () => retryTransient(async () => fs.rmSync(path.join(wsDir(), 'code'), { recursive: true, force: true }));
+  const colored = (html: string) => (html.match(/<span class="t\d+">last<\/span>/g) ?? []).length;
+
+  test('the page opens on Stop only when every file is colored', async () => {
+    const api = await testApi();
+    try {
+      await codeTurn(20);
+      await waitFor(() => api.overview.panel.isOpen, 20_000);
+      assert.strictEqual(colored(api.overview.html()), 20, 'the first page already has all colors');
+      await waitFor(() => overviewTabs().length === 1);
+    } finally {
+      await removeCode();
+    }
+  });
+
+  test('opened by the user while the colors are prepared: one page, with all colors', async () => {
+    const api = await testApi();
+    try {
+      await codeTurn(20);
+      await waitFor(async () => (await pendingCount()) === 20);
+      await vscode.commands.executeCommand('claudeReview.openOverview');
+      await waitFor(() => api.overview.panel.isOpen, 20_000);
+      assert.strictEqual(colored(api.overview.html()), 20);
+      await waitFor(() => overviewTabs().length === 1);
+    } finally {
+      await removeCode();
+    }
+  });
+
+  test('everything kept while the colors are prepared: the page does not open', async () => {
+    const api = await testApi();
+    try {
+      await codeTurn(40);
+      await waitFor(async () => (await pendingCount()) === 40);
+      assert.ok(!api.overview.panel.isOpen, 'still preparing');
+      await vscode.commands.executeCommand('claudeReview.acceptAll');
+      assert.strictEqual(await pendingCount(), 0);
+      await new Promise((r) => setTimeout(r, 2500));
+      assert.ok(!api.overview.panel.isOpen);
+      assert.strictEqual(overviewTabs().length, 0);
+    } finally {
+      await removeCode();
+    }
+  });
+
   test('no highlighting while Claude runs; it comes on Stop', async () => {
     const ws = wsDir();
     const rel = 'later.ts';

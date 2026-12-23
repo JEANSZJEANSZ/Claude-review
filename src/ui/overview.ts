@@ -9,6 +9,18 @@ import type { StoreSet } from './stores';
 import { buildOverviewModel, renderOverviewHtml, renderOverviewParts, type OverviewKeys, type OverviewModel } from './overviewModel';
 
 const CLOSE_DELAY_MS = 1500;
+/** The user who opens the tab gets a message when its colors take longer than this. */
+const PREPARE_NOTE_MS = 500;
+
+type Sources = Map<string, { base: string; cur: string; relPath: string }>;
+
+/** The tab is about to open: its code is being colored. */
+interface Opening {
+  background: boolean;
+  /** The pending files or the theme changed meanwhile. */
+  changed: boolean;
+  done: Promise<void>;
+}
 
 const COMMANDS = new Map<string, string>([
   ['accept', 'claudeReview.acceptFile'],
@@ -35,6 +47,7 @@ const HUNK_COMMANDS = new Map<string, string>([
  */
 export class OverviewPanel implements vscode.Disposable {
   private panel: vscode.WebviewPanel | undefined;
+  private opening: Opening | undefined;
   private closeTimer: NodeJS.Timeout | undefined;
   private lastHtml = '';
   /** Parts key of the HTML the page was loaded from, and the latest parts (resent when a reloaded page is behind). */
@@ -88,9 +101,58 @@ export class OverviewPanel implements vscode.Disposable {
 
   /**
    * Open the tab, or reveal and refresh it when already open. It always opens as a tab in the active editor group
-   * (no split); `background` (auto-open on Stop) leaves keyboard focus where it was.
+   * (no split); `background` (auto-open on Stop) leaves keyboard focus where it was. A new tab opens when all its code
+   * is colored; meanwhile Keep All and Undo All work from the other views.
    */
   show(background = false): void {
+    if (this.panel) return this.open(background);
+    if (this.opening) {
+      if (background || !this.opening.background) return;
+      this.opening.background = false; // now the user asks for it
+      this.noteOpening(this.opening);
+      return;
+    }
+    if (this.set.running || this.build().missing.length === 0) return this.open(background);
+    const opening: Opening = { background, changed: false, done: Promise.resolve() };
+    this.opening = opening;
+    opening.done = this.prepare(opening)
+      .catch((e) => this.log(`review tab: coloring failed: ${e instanceof Error ? e.message : String(e)}`))
+      .then(() => {
+        if (this.opening !== opening) return;
+        this.opening = undefined;
+        // Kept or undone meanwhile, or a new prompt runs (its own Stop opens the tab): nothing to pop up for.
+        if (opening.background && (this.set.running || this.set.shown().length === 0)) return;
+        this.open(opening.background);
+      });
+    this.noteOpening(opening);
+  }
+
+  /** Color all code of the page into the highlighter's cache; again for what changes meanwhile. Not while Claude runs. */
+  private async prepare(opening: Opening): Promise<void> {
+    do {
+      opening.changed = false;
+      if (this.set.running) return;
+      const { missing } = this.build();
+      if (missing.length === 0) return;
+      const hl = this.highlighter!;
+      const isCurrent = () => this.opening === opening && !opening.changed;
+      await highlightInTurn(missing, (text, relPath) => hl.lines(text, relPath), isCurrent, () => this.set.busy);
+    } while (this.opening === opening && opening.changed);
+  }
+
+  /** Say why no tab is there yet: in the status bar, and as a message for a user who waits for it. */
+  private noteOpening(opening: Opening): void {
+    const title = 'Claude Review: preparing the review page…';
+    if (opening.background) {
+      void vscode.window.withProgress({ location: vscode.ProgressLocation.Window, title }, () => opening.done);
+      return;
+    }
+    setTimeout(() => {
+      if (this.opening === opening) void vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title }, () => opening.done);
+    }, PREPARE_NOTE_MS);
+  }
+
+  private open(background: boolean): void {
     if (this.panel) {
       this.panel.reveal(undefined, background);
     } else {
@@ -187,13 +249,13 @@ export class OverviewPanel implements vscode.Disposable {
     this.clearTimer();
     const p = this.panel;
     this.panel = undefined;
+    this.opening = undefined;
     p?.dispose();
   }
 
-  private refresh(): void {
-    const panel = this.panel;
-    if (!panel) return;
-    const sources = new Map<string, { base: string; cur: string; relPath: string }>();
+  /** The page's content now, with the colors that are ready, and the texts that still need them. */
+  private build(): { model: OverviewModel; sources: Sources; missing: [string, string][] } {
+    const sources = new Map() as Sources;
     const model = buildOverviewModel(
       this.set.running,
       this.set.pending().map((p) => {
@@ -212,9 +274,16 @@ export class OverviewPanel implements vscode.Disposable {
         entries: this.history.entries(f),
       })),
     );
+    return { model, sources, missing: this.attachHighlights(model, sources) };
+  }
+
+  private refresh(): void {
+    if (this.opening) this.opening.changed = true;
+    const panel = this.panel;
+    if (!panel) return;
+    const { model, sources, missing } = this.build();
     // A section that is gone cannot be closed by the user any more.
     for (const key of this.openHistory) if (!model.history.some((h) => h.folderKey === key)) this.openHistory.delete(key);
-    const missing = this.attachHighlights(model, sources);
     this.publish(model, panel);
     // Tokenizing is synchronous on the shared extension host: not while Claude is still editing. Stop refreshes.
     if (missing.length > 0 && !this.set.running) {
@@ -264,7 +333,7 @@ export class OverviewPanel implements vscode.Disposable {
   }
 
   /** Put cached highlights on the model's rows; returns the texts that still need highlighting. */
-  private attachHighlights(model: OverviewModel, sources: Map<string, { base: string; cur: string; relPath: string }>): [string, string][] {
+  private attachHighlights(model: OverviewModel, sources: Sources): [string, string][] {
     const missing: [string, string][] = [];
     const hl = this.highlighter;
     if (!hl) return missing;
