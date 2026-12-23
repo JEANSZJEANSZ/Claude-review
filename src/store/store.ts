@@ -3,6 +3,7 @@ import path from 'node:path';
 import { StaleHunkError, applyAccept, applyReject } from '../core/apply';
 import { computeHunks } from '../core/diff';
 import { decodeBaseline, decodeTextBuffer, dominantEol, encodeText, sameIgnoringEol, withEol, type TextEncoding } from '../core/text';
+import { writeBaseline as createBaseline } from '../hook/capture';
 import { readState, readTurn } from '../hook/state';
 import { plural } from '../shared/plural';
 import { retryTransient } from '../shared/retry';
@@ -11,7 +12,7 @@ import { deleteBaselineFile } from '../shared/keep';
 import { baselinePath, fileId, toRelPath } from '../shared/paths';
 import { isBaselineRecord } from '../shared/record';
 import type { BaselineRecord, FileKind, FileStatus, Hunk, PendingFile, ReviewState } from '../shared/types';
-import type { CurrentFileIO } from './io';
+import { nodeFileIO, type CurrentFileIO } from './io';
 import { applyRestore, planRestore, type RestorePlan, type RestoreResult } from './restore';
 
 /**
@@ -21,6 +22,10 @@ import { applyRestore, planRestore, type RestorePlan, type RestoreResult } from 
 const WAITING_EDIT_MS = 86_400_000;
 /** How long a copy captured after the last turn ended waits for its edit. */
 const LATE_COPY_MS = 10 * 60_000;
+/** How long a copy made for an edit from the editor waits for that edit: it is saved right after the copy is made. */
+const INLINE_EDIT_MS = 60_000;
+/** `sessionId` of those copies (INLINE_EDIT_SESSION in edit/command.ts). */
+const INLINE_EDIT_ID = 'inline-edit';
 /** Copies that Keep All deletes at the same time. */
 const KEEP_GROUP = 16;
 
@@ -83,6 +88,8 @@ function errCode(e: unknown): string | undefined {
 async function editMayStillLand(storageDir: string, file: string, rec: BaselineRecord, state: ReviewState): Promise<boolean> {
   const captured = Date.parse(rec.capturedAt); // NaN (no readable time), or in the future: no
   const age = Date.now() - captured;
+  // Such a copy equals the file for a moment, and a folder without hooks has no state that would protect it.
+  if (rec.sessionId === INLINE_EDIT_ID && age >= 0 && age < INLINE_EDIT_MS) return true;
   if (captured > Date.parse(state.updatedAt) && age >= 0 && age < LATE_COPY_MS) return true;
   try {
     const own = rec.sessionId ? state.turns?.[rec.sessionId] : undefined;
@@ -151,6 +158,21 @@ function analyze(rec: BaselineRecord, cur: Buffer | undefined): Analysis {
     kind = baseBinary || curBinary ? 'binary' : 'undecodable';
   }
   return { resolved, status, baseText, curText, isBinary, kind, enc, hunks };
+}
+
+/** Whether the path, or a folder on the way to it from `projectDir`, is a symbolic link (or a Windows junction). */
+export async function goesThroughLink(projectDir: string, relPath: string): Promise<boolean> {
+  let p = projectDir;
+  for (const part of relPath.split('/')) {
+    p = path.join(p, part);
+    try {
+      if ((await fsp.lstat(p)).isSymbolicLink()) return true;
+    } catch (e) {
+      if (errCode(e) === 'ENOENT') return false;
+      throw e;
+    }
+  }
+  return false;
 }
 
 /**
@@ -300,6 +322,43 @@ export class ReviewStore {
       result = await applyRestore(plan, { projectDir: this.projectDir, storageDir: this.storageDir, ...o, io: this.io, log: this.log });
     });
     return result!;
+  }
+
+  /**
+   * Save `content` as the state Undo goes back to, before the extension itself changes the file (undefined: there was no
+   * file). An older copy wins; it takes over `sessionId`, so that the next prompt of the session that made it does not
+   * keep it together with the new change.
+   */
+  async recordBaseline(relPath: string, content: Buffer | undefined, sessionId: string): Promise<'created' | 'exists'> {
+    let result: 'created' | 'exists' = 'exists';
+    await this.mutate(async () => {
+      const abs = this.absPathFor(relPath);
+      if (abs === undefined) throw new Error(`${relPath} is not a file of this folder`);
+      if (await goesThroughLink(this.projectDir, relPath)) throw new Error(`${relPath} goes through a symbolic link`);
+      const mode = process.platform === 'win32' ? undefined : await fsp.lstat(abs).then((st) => st.mode & 0o777, () => undefined);
+      result = await createBaseline(this.projectDir, this.storageDir, relPath, content, sessionId, { mode });
+      if (result === 'created') return;
+      const rec = await this.readRecordFile(baselinePath(this.storageDir, relPath));
+      if (rec === undefined) throw new BaselineUnavailableError(relPath, 'missing');
+      if (rec === 'invalid') throw new BaselineUnavailableError(relPath, 'not-ready');
+      if (rec.sessionId !== sessionId) await this.writeBaseline(relPath, { ...rec, sessionId });
+    });
+    return result;
+  }
+
+  /** Take back a copy that recordBaseline made for a change that did not happen: only while the file still equals it. */
+  dropBaseline(relPath: string, sessionId: string): Promise<void> {
+    return this.mutate(async () => {
+      const abs = this.absPathFor(relPath);
+      if (abs === undefined) return;
+      const rec = await this.readRecordFile(baselinePath(this.storageDir, relPath));
+      if (rec === undefined || rec === 'invalid' || rec.sessionId !== sessionId) return;
+      const decoded = decodeBaseline(rec);
+      const base = typeof decoded === 'string' ? Buffer.from(decoded, 'utf8') : decoded;
+      const equals = (b: Buffer | undefined) => (rec.existed ? b !== undefined && base.equals(b) : b === undefined);
+      // The disk, and also what an editor holds: unsaved text could still be saved over the file.
+      if (equals(await nodeFileIO.read(abs)) && equals(await this.io.read(abs))) await this.deleteBaseline(relPath);
+    });
   }
 
   // ---- internals ----
