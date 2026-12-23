@@ -5,6 +5,7 @@ All the details behind the [README](../README.md): how changes are captured, wha
 - [How it works](#how-it-works)
 - [Enable per workspace](#enable-per-workspace)
 - [History](#history)
+- [Edit with Claude](#edit-with-claude)
 - [Commit messages](#commit-messages)
 - [Inline diff editor settings](#inline-diff-editor-settings)
 - [Storage](#storage)
@@ -24,12 +25,12 @@ All the details behind the [README](../README.md): how changes are captured, wha
 - A file is pending while its baseline and current content differ. When everything is resolved, the baseline is
   deleted.
 - **Pending changes are kept automatically when you send the next prompt.** On
-  `UserPromptSubmit` the hook keeps the changes this session made in the session's folder, and older changes that
-  carry no session id (it deletes their baselines exactly as Keep does; your files on disk are not touched), so the
+  `UserPromptSubmit` the hook keeps the changes this session made in the session's folder (it deletes their baselines exactly as Keep does; your files on disk are not touched), so the
   Review tab normally shows only the latest prompt's changes. Another Claude session's pending changes in the same
   folder stay until that session's own next prompt, or until you review them if that session has ended.
   A file that both sessions changed is one entry in the review. It is kept at the next prompt of the session that
   changed it first, but not while the other session is still working or was interrupted.
+  Changes recorded by a version before 0.6.0 carry no session id. They also stay until you review them.
   A new chat and `/clear` each start a new session, so an older chat's changes wait for your Keep or Undo.
   Changes the previous turn made in other open folders (routed edits, shell changes in sibling folders) are kept
   too; other pending changes in those folders, and folders another Claude session is using right now, are left
@@ -230,6 +231,37 @@ Good to know:
 **Summaries are off by default.** They send the diff of each prompt to Claude with your Claude Code login and use your
 limits. Binary files, and files that look like secrets by their name (`.env`, key files), are left out. Secrets inside
 other files are not detected.
+
+## Edit with Claude
+
+Select code and press `Ctrl+Alt+J`, or choose **Edit with Claude** in the editor's right-click menu, and say what to
+change. Without a selection, the current line is used. A selection can have at most 400 lines or 40,000 characters.
+
+**Fix with Claude** in the light-bulb menu of an error or warning does the same without a question. It selects the lines of
+the problem and 10 lines around them, and sends the text of the error. Claude Code has an entry of its own there, **Fix
+with Claude Code**, which opens a chat instead.
+
+What happens:
+
+1. The file is saved, so that Undo also brings back what you had not saved yet.
+2. Claude writes the new code. A notification offers **Cancel**. Each call has 120 seconds; an unusable answer is asked for
+   once more.
+3. A copy of the file is stored for Undo. Then the change is applied and the file is saved.
+4. The change waits in the review. The next prompt does not keep it for you. If the file already had changes to review,
+   those now stay until you review them too.
+
+Nothing is applied when you type in the file, the file changes on disk, or a Claude Code prompt starts while the answer is
+on its way. **Copy Answer** then gives you the text. If the file cannot be saved afterwards, the change is taken back.
+
+It is refused while Claude Code works in the folder, for files outside the open folders, for files behind a symbolic link,
+and when saving changes the selected code (for example format on save). In a folder where Claude Review is not enabled, a
+running Claude Code is not noticed; the checks of the file still apply.
+
+What is sent to Claude: the selected code, up to 60 lines before and after it, the file's path in the folder, its language
+and your instruction. This is true for every file, also for `.env` files, so do not use it on code that Claude must not see.
+The run has no tools, MCP servers or hooks, and does not start in your project folder. It uses your Claude Code login and
+its limits, with the model in `claudeReview.inlineEdit.model` (`haiku`, `sonnet` or `opus`; default `sonnet`). The CLI is
+found as described under "Commit messages", including the setting `claudeReview.commitMessage.claudePath`.
 
 ## Commit messages
 

@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.8.0
+
+- New: **Edit with Claude**. Select code, press `Ctrl+Alt+J` (or use the right-click menu) and say what to change. Without a
+  selection, the current line is used. The file is saved and the change waits in the review like every other one. Undo
+  brings back the file as it was. The next prompt does not keep the change for you.
+- If you type in the file, or Claude Code starts working, while the answer is on its way, nothing is changed. **Copy Answer**
+  gives you the text.
+- New: **Fix with Claude** in the light-bulb menu of an error or warning. It works like Edit with Claude.
+- New commands **Next Changed File** and **Previous Changed File**, also as arrows above the diff.
+- New setting: `claudeReview.inlineEdit.model` (`sonnet`). Edits use your Claude Code login and its limits.
+- Changes recorded by a version before 0.6.0 are no longer kept by the next prompt. They stay in the review until you keep
+  or undo them.
+
 ## 0.7.1
 
 - New command **Claude Review: Check Setup**. It tests Node.js, Git, the storage folder and the hooks on this machine,

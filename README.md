@@ -18,6 +18,8 @@ change in one tab. You keep or undo single changes, whole files, or everything a
   edits. This needs `git` on your `PATH`; your own repository is not touched.
 - **In the Claude sidebar.** Keep All, Undo All and the list of changed files appear next to the Claude Code chat.
 - **Inline diff.** Open a file in the editor, change the code yourself, and keep or undo change by change.
+- **Edit with Claude.** Select code, press `Ctrl+Alt+J` and say what to change. The change waits in the review like any
+  other. **Fix with Claude** in the light-bulb menu does the same for an error or warning.
 - **Commit messages.** The ✨ button in Source Control writes a commit message with your Claude Code login. It never
   commits.
 
@@ -50,8 +52,9 @@ first, or go back later with **History**. If you stopped Claude with Esc, its ch
 | Keep / undo this change | `Ctrl+Alt+Y` / `Ctrl+Alt+N` |
 | Keep / undo this file | `Ctrl+Alt+Shift+Y` / `Ctrl+Alt+Shift+N` |
 | Next / previous change | `Alt+F5` / `Shift+Alt+F5` |
+| Edit the selected code with Claude | `Ctrl+Alt+J` |
 
-The file shortcuts work in the diff editor. Closed the tab? Run **Claude Review: Open Review Tab**.
+The file shortcuts work in the diff editor. The arrows above the diff go to the next or previous changed file. Closed the tab? Run **Claude Review: Open Review Tab**.
 
 ## Settings
 
@@ -64,6 +67,7 @@ The file shortcuts work in the diff editor. Closed the tab? Run **Claude Review:
 | `claudeReview.history.maxMB` | `200` | Largest size of the History per folder. |
 | `claudeReview.history.aiSummary` | `false` | One sentence about each prompt, written by Claude. |
 | `claudeReview.storage.pruneDays` | `30` | Delete the stored data of folders not used for this many days. `0` turns it off. |
+| `claudeReview.inlineEdit.model` | `sonnet` | Model for Edit with Claude and Fix with Claude: `haiku`, `sonnet` or `opus`. |
 | `claudeReview.commitMessage.model` | `haiku` | Model for commit messages: `haiku`, `sonnet` or `opus`. |
 | `claudeReview.update.mode` | `notify` | `notify`, `auto` (install without asking) or `off`. |
 
@@ -73,8 +77,9 @@ The rest are in VS Code's settings under **Claude Review**.
 
 - To undo changes, Claude Review keeps copies of changed files, and the first 500 characters of each prompt, in
   `~/.claude-review` on your PC. Copies can include small git-ignored files such as `.env`.
-- Claude Review itself sends your code to Claude only when you use commit messages or turn on History summaries. Files that look like
-  secrets by their name are left out.
+- Claude Review itself sends your code to Claude only when you use commit messages, Edit with Claude or Fix with Claude, or
+  turn on History summaries. Commit messages and summaries leave out files that look like secrets by their name. An edit
+  sends what you selected and up to 60 lines around it, from any file.
 - Checking for updates downloads a small file from `claude-review.pages.dev`.
 - **Claude Review: Clean Up Storage** shows and deletes what is stored.
 
