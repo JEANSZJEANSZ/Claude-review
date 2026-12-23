@@ -237,4 +237,27 @@ describe('the prompt', () => {
     for (const text of ['src/total.ts', 'typescript', 'Use reduce.', "from './item'"]) expect(calls[0].stdin).toContain(text);
     expect(calls[0].system).not.toContain('src/total.ts');
   });
+
+  test.each([
+    ['  for f in *; do\n    echo $f\n  done\n', 'done\n', '  for f in *.txt; do\n    echo "$f"\n  done\n'],
+    ['      a();\n      break;\n', '      break;\n', '      b();\n      break;\n'],
+    ['  x = 1\n', '  return x\n', '  if y:\n    return x\n'],
+  ])('whole lines may end like the line after them', async (selection, after, answer) => {
+    const { result, calls } = await edit([ok(answer)], { selection, after });
+    expect(result).toEqual({ replacement: answer, explanation: 'Uses reduce.' });
+    expect(calls).toHaveLength(1);
+  });
+
+  test('indentation is not put back when the instruction is about indentation', async () => {
+    const over = { instruction: 'Remove the indentation.', before: '', selection: '    a()\n    b()\n', after: '' };
+    expect((await edit([ok('a()\nb()\n')], over)).result).toEqual({ replacement: 'a()\nb()\n', explanation: 'Uses reduce.' });
+  });
+
+  test.each(['Remove the log call', 'delete unused variables'])('"%s" does not allow an empty answer', async (instruction) => {
+    expect((await edit([ok(''), ok('')], { instruction })).result).toEqual(UNUSABLE);
+  });
+
+  test.each(['remove the selected lines', 'Delete the function.', 'delete all of it', 'Remove'])('"%s" allows an empty answer', async (instruction) => {
+    expect((await edit([ok('')], { instruction })).result).toEqual({ replacement: '', explanation: 'Uses reduce.' });
+  });
 });

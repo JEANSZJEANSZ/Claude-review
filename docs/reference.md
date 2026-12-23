@@ -238,7 +238,8 @@ Select code and press `Ctrl+Alt+J`, or choose **Edit with Claude** in the editor
 change. Without a selection, the current line is used. A selection can have at most 400 lines or 40,000 characters.
 
 **Fix with Claude** in the light-bulb menu of an error or warning does the same without a question. It selects the lines of
-the problem and 10 lines around them, and sends the text of the error. Claude Code has an entry of its own there, **Fix
+the problem and 10 lines around them, and sends the text of the error. Only those lines can change, so an import that is
+missing at the top of a long file is a case for a chat. Claude Code has an entry of its own there, **Fix
 with Claude Code**, which opens a chat instead.
 
 What happens:
@@ -251,13 +252,13 @@ What happens:
    those now stay until you review them too.
 
 Nothing is applied when you type in the file, the file changes on disk, or a Claude Code prompt starts while the answer is
-on its way. **Copy Answer** then gives you the text. If the file cannot be saved afterwards, the change is taken back.
+on its way, or when the file has an older text encoding that may not have a character of the answer. **Copy Answer** then gives you the text. If the file cannot be saved afterwards, the change is taken back.
 
 It is refused while Claude Code works in the folder, for files outside the open folders, for files behind a symbolic link,
 and when saving changes the selected code (for example format on save). In a folder where Claude Review is not enabled, a
 running Claude Code is not noticed; the checks of the file still apply.
 
-What is sent to Claude: the selected code, up to 60 lines before and after it, the file's path in the folder, its language
+What is sent to Claude: the selected code, up to 60 lines (20,000 characters) before and after it, the file's path in the folder, its language
 and your instruction. This is true for every file, also for `.env` files, so do not use it on code that Claude must not see.
 The run has no tools, MCP servers or hooks, and does not start in your project folder. It uses your Claude Code login and
 its limits, with the model in `claudeReview.inlineEdit.model` (`haiku`, `sonnet` or `opus`; default `sonnet`). The CLI is

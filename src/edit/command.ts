@@ -19,9 +19,12 @@ const MAX_LINES = 400;
 const MAX_CHARS = 40_000;
 /** Lines sent along before and after the selection. */
 const CONTEXT_LINES = 60;
+/** And at most this much text on each side: a data file can have very long lines. */
+const CONTEXT_CHARS = 20_000;
 
 const BUSY = 'Claude is already editing. Wait for it, or press Cancel.';
 const CHANGED = 'The file changed while Claude was working, so nothing was applied.';
+const ENCODING = 'This file has an older text encoding that may not have every character of the answer, so nothing was applied.';
 const COPY = 'Copy Answer';
 
 export interface EditTarget {
@@ -103,6 +106,13 @@ function showsFile(bytes: Buffer, text: string): boolean {
   return !bytes.subarray(0, 8192).includes(0) && !text.includes('\uFFFD'); // another encoding the editor knows
 }
 
+/** Whether saving could turn a character of `text` into "?": only encodings other than UTF-8 and UTF-16 lack some. */
+function mayLoseCharacters(bytes: Buffer, docText: string, text: string): boolean {
+  if (decodeTextBuffer(bytes)) return false;
+  const known = new Set(docText);
+  return [...text].some((c) => c > '\x7F' && !known.has(c));
+}
+
 /** The answer in the document's line endings, ending like the selection: whole lines stay whole lines. */
 function fitted(replacement: string, selection: string, eol: string): string {
   let text = lf(replacement);
@@ -163,6 +173,9 @@ async function edit(set: StoreSet, out: vscode.OutputChannel, target?: EditTarge
   const prefix = doc.getText(upToEnd);
   const instruction = (target?.instruction ?? (await ask()))?.trim();
   if (!instruction) return;
+  const storageDir = storageDirFor(folder.uri.fsPath, process.env);
+  // Claude can have started while the question was open.
+  if ((await readState(storageDir)).running) return refuse(MSG_LOCKED);
   if (doc.isClosed || doc.version !== startVersion) return refuse('The file changed in the meantime. Select the code again.');
 
   if (doc.isDirty && !(await doc.save())) return refuse('The file could not be saved. Save it, then try again.');
@@ -174,7 +187,6 @@ async function edit(set: StoreSet, out: vscode.OutputChannel, target?: EditTarge
   if (bytes === undefined || !showsFile(bytes, doc.getText())) {
     return refuse('The editor does not show what the file holds. Save or reopen the file, then try again.');
   }
-  const storageDir = storageDirFor(folder.uri.fsPath, process.env);
   const turn = (await readState(storageDir)).turnStartedAt;
 
   const selection = doc.getText(range);
@@ -183,9 +195,9 @@ async function edit(set: StoreSet, out: vscode.OutputChannel, target?: EditTarge
     relPath,
     languageId: doc.languageId,
     instruction,
-    before: lf(doc.getText(new vscode.Range(Math.max(0, range.start.line - CONTEXT_LINES), 0, range.start.line, range.start.character))),
+    before: lf(doc.getText(new vscode.Range(Math.max(0, range.start.line - CONTEXT_LINES), 0, range.start.line, range.start.character))).slice(-CONTEXT_CHARS),
     selection: lf(selection),
-    after: lf(doc.getText(new vscode.Range(range.end, doc.lineAt(lastLine).range.end))),
+    after: lf(doc.getText(new vscode.Range(range.end, doc.lineAt(lastLine).range.end))).slice(0, CONTEXT_CHARS),
   };
 
   const cfg = vscode.workspace.getConfiguration('claudeReview.inlineEdit');
@@ -237,7 +249,7 @@ async function edit(set: StoreSet, out: vscode.OutputChannel, target?: EditTarge
     return !storeNow() || !disk?.equals(bytes) || doc.isClosed || doc.version !== version ? CHANGED : undefined;
   };
 
-  let why = await obstacle();
+  let why = mayLoseCharacters(bytes, doc.getText(), text) ? ENCODING : await obstacle();
   if (why) return notApplied(why);
   let created = false;
   const drop = async (): Promise<void> => {

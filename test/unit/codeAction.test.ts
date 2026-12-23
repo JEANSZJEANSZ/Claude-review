@@ -119,6 +119,17 @@ describe('Fix with Claude', () => {
     expect(instruction).toContain('- Line 11 of the selected code (E1): early\n- Line 13 of the selected code (ts 2322): late');
   });
 
+  it('leaves out problems too far below the first one, and cuts one that is too long', async () => {
+    vs.doc = document(2000);
+    await run(actions([diagnostic(30, 'first'), diagnostic(900, 'far away')])[0]);
+    expect([vs.edits[0].range.start.line, vs.edits[0].range.end.line]).toEqual([20, 40]);
+    expect(vs.edits[0].instruction).not.toContain('far away');
+    await run(actions([diagnostic(30, 'long', { range: new vscode.Range(30, 0, 1500, 0) })])[0]);
+    const { range } = vs.edits[1];
+    expect(range.start.line).toBe(20);
+    expect(range.end.line - range.start.line + 1).toBeLessThanOrEqual(400);
+  });
+
   it('stays inside the file', async () => {
     vs.doc = document(5);
     await run(actions([diagnostic(2, 'a')])[0]);
