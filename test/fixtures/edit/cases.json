@@ -38,8 +38,9 @@
     "instruction": "Return 0 when the list is empty.",
     "check": {
       "must": [
-        "^ {2}if \\(",
-        "\\breturn 0\\b",
+        "^ {2}(if \\(|return )",
+        "values\\.length (===? 0|< 1|> 0|\\?)|!values\\.length",
+        "(\\breturn|\\?|:) 0\\b",
         "/ values\\.length"
       ],
       "mustNot": [

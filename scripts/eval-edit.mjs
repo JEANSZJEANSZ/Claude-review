@@ -21,6 +21,7 @@ const only = onlyIdx >= 0 ? args[onlyIdx + 1] : undefined;
 const TOTAL = 15;
 const MIN_PASS = 14;
 const CONTEXT_LINES = 60;
+const AT_ONCE = 5;
 
 // Temp dirs are removed at the end; only these two, created below.
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'eval-edit-'));
@@ -152,7 +153,7 @@ if (!bin) {
 console.log(`model ${model}, ${selected.length} fixture(s), cli ${bin.command}`);
 let passed = 0;
 let cost = 0;
-for (const c of selected) {
+async function score(c) {
   let caseCost = 0;
   const run = async (b, a) => {
     const r = await runClaude(b, a);
@@ -166,6 +167,12 @@ for (const c of selected) {
   console.log(`${c.name.padEnd(28)} ${bad.length ? `FAIL ${bad.join(', ')}` : 'ok'}  $${caseCost.toFixed(4)}`);
   if (bad.length && !('error' in r)) console.log(r.replacement.replace(/^/gm, '    | '));
 }
+const queue = [...selected];
+await Promise.all(
+  Array.from({ length: AT_ONCE }, async () => {
+    for (let c = queue.shift(); c; c = queue.shift()) await score(c);
+  }),
+);
 cleanup();
 
 // A --only run has to pass each case it ran; the threshold applies to the full set.
