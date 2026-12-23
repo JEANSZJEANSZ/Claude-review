@@ -13,6 +13,7 @@ import { storageDirFor, storageRoot, toRelPath } from '../shared/paths';
 import { goesThroughLink, ReviewLockedError, type ReviewStore } from '../store/store';
 import { MSG_LOCKED } from '../ui/commands';
 import type { StoreSet } from '../ui/stores';
+import { askInEditor, closeAskBox, registerAskBox } from './askBox';
 import { editSelection, type InlineEditRequest, type InlineEditResult } from './inlineEdit';
 
 const MAX_LINES = 400;
@@ -61,19 +62,17 @@ const editWithCli: Editor = async (req, opts) => {
   return editSelection(req, { bin, ...opts });
 };
 
-const askUser = (): Thenable<string | undefined> =>
-  vscode.window.showInputBox({ prompt: 'What should Claude change?', placeHolder: 'What should Claude change?', ignoreFocusOut: true });
-
 let editor: Editor = editWithCli;
-let ask: () => Thenable<string | undefined> = askUser;
+let ask: typeof askInEditor = askInEditor;
 
-/** Test hook: replace the call to Claude and the answer of the input box. No arguments: the real ones again. */
+/** Test hook: replace the call to Claude and, with `instruction`, the question box. No arguments: the real ones again. */
 export function __setEditorForTests(fake?: Editor, instruction?: string): void {
   editor = fake ?? editWithCli;
-  ask = fake && instruction !== undefined ? () => Promise.resolve(instruction) : askUser;
+  ask = fake && instruction !== undefined ? () => Promise.resolve(instruction) : askInEditor;
 }
 
-let busy = false;
+/** The edit in progress, from the question on. */
+let current: Promise<void> | undefined;
 /** Aborts the run in progress: what the notification's Cancel button does. */
 let cancelCurrent: (() => void) | undefined;
 
@@ -123,18 +122,23 @@ function fitted(replacement: string, selection: string, eol: string): string {
 }
 
 export async function runInlineEdit(set: StoreSet, out: vscode.OutputChannel, target?: EditTarget): Promise<void> {
-  if (busy) {
+  // A question that is still open makes way for the new one; an edit that Claude works on does not.
+  while (current && closeAskBox()) await current;
+  if (current) {
     void vscode.window.showInformationMessage(BUSY);
     return;
   }
-  busy = true;
+  current = guarded(set, out, target).finally(() => (current = undefined));
+  await current;
+}
+
+async function guarded(set: StoreSet, out: vscode.OutputChannel, target?: EditTarget): Promise<void> {
   try {
     await edit(set, out, target);
   } catch (e) {
     out.appendLine(`edit: ${e instanceof Error ? e.stack ?? e.message : String(e)}`);
     void vscode.window.showErrorMessage(e instanceof ReviewLockedError ? MSG_LOCKED : `Claude Review: ${message(e)}`);
   } finally {
-    busy = false;
     cancelCurrent = undefined;
   }
 }
@@ -171,7 +175,7 @@ async function edit(set: StoreSet, out: vscode.OutputChannel, target?: EditTarge
   // Everything up to the end of the selection: a save that changes it moves or changes the selected code.
   const upToEnd = new vscode.Range(new vscode.Position(0, 0), range.end);
   const prefix = doc.getText(upToEnd);
-  const instruction = (target?.instruction ?? (await ask()))?.trim();
+  const instruction = (target?.instruction ?? (await ask(uri, range)))?.trim();
   if (!instruction) return;
   const storageDir = storageDirFor(folder.uri.fsPath, process.env);
   // Claude can have started while the question was open.
@@ -309,5 +313,6 @@ async function edit(set: StoreSet, out: vscode.OutputChannel, target?: EditTarge
 }
 
 export function registerInlineEdit(ctx: vscode.ExtensionContext, set: StoreSet, out: vscode.OutputChannel): void {
+  registerAskBox(ctx);
   ctx.subscriptions.push(vscode.commands.registerCommand('claudeReview.inlineEdit', () => runInlineEdit(set, out)));
 }

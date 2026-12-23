@@ -197,6 +197,15 @@
       {
         "command": "claudeReview.fixWithClaude",
         "title": "Claude Review: Fix with Claude"
+      },
+      {
+        "command": "claudeReview.inlineEditSend",
+        "title": "Send",
+        "enablement": "!commentIsEmpty"
+      },
+      {
+        "command": "claudeReview.inlineEditClose",
+        "title": "Close"
       }
     ],
     "viewsContainers": {
@@ -346,6 +355,14 @@
           "when": "false"
         },
         {
+          "command": "claudeReview.inlineEditSend",
+          "when": "false"
+        },
+        {
+          "command": "claudeReview.inlineEditClose",
+          "when": "false"
+        },
+        {
           "command": "claudeReview.nextFile",
           "when": "!claudeReview.running"
         },
@@ -403,11 +420,18 @@
           "group": "navigation@9"
         }
       ],
+      "comments/commentThread/context": [
+        {
+          "command": "claudeReview.inlineEditSend",
+          "when": "commentController == claudeReview.edit",
+          "group": "inline@1"
+        }
+      ],
       "editor/context": [
         {
           "command": "claudeReview.inlineEdit",
           "when": "resourceScheme == file && !editorReadonly",
-          "group": "1_modification@9"
+          "group": "0_claude@1"
         }
       ]
     },
@@ -444,8 +468,19 @@
       },
       {
         "command": "claudeReview.inlineEdit",
-        "key": "ctrl+alt+j",
+        "key": "alt+i",
+        "mac": "ctrl+alt+j",
         "when": "editorTextFocus && !editorReadonly && resourceScheme == file"
+      },
+      {
+        "command": "editor.action.submitComment",
+        "key": "enter",
+        "when": "commentEditorFocused && claudeReview.editBoxOpen && !suggestWidgetVisible"
+      },
+      {
+        "command": "claudeReview.inlineEditClose",
+        "key": "escape",
+        "when": "commentEditorFocused && claudeReview.editBoxOpen && !suggestWidgetVisible"
       }
     ],
     "configuration": {

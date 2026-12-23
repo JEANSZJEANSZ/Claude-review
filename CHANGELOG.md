@@ -2,8 +2,8 @@
 
 ## 0.8.0
 
-- New: **Edit with Claude**. Select code, press `Ctrl+Alt+J` (or use the right-click menu) and say what to change. Without a
-  selection, the current line is used. The file is saved and the change waits in the review like every other one. Undo
+- New: **Edit with Claude**. Select code, press `Alt+I` (Mac: `Ctrl+Alt+J`) or use the right-click menu, and type what to
+  change in the box that opens above the code. Without a selection, the current line is used. The file is saved and the change waits in the review like every other one. Undo
   brings back the file as it was. The next prompt does not keep the change for you.
 - If you type in the file, or Claude Code starts working, while the answer is on its way, nothing is changed. **Copy Answer**
   gives you the text.

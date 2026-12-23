@@ -162,6 +162,35 @@ suite('inline edit', () => {
     assert.strictEqual(text('edit-cancel.txt'), 'two\n');
   });
 
+  test('the question box: an answer goes to Claude, closing it does nothing, a new question replaces an open one', async () => {
+    fs.writeFileSync(abs('edit-box.txt'), 'zero\none\n');
+    await select('edit-box.txt', 1);
+    const seen: string[] = [];
+    (await testApi()).inlineEdit.setEditor(async (req: { instruction: string }) => {
+      seen.push(req.instruction);
+      return { replacement: 'ONE', explanation: 'done' };
+    });
+    // Sending does nothing until the box is open, so these repeat until the edit has ended.
+    const until = async (run: Thenable<unknown>, command: string, ...args: unknown[]) => {
+      let ended = false;
+      void run.then(() => (ended = true));
+      await waitFor(async () => {
+        if (!ended) await vscode.commands.executeCommand(command, ...args);
+        return ended;
+      });
+    };
+    await until(vscode.commands.executeCommand(COMMAND), 'claudeReview.inlineEditClose');
+    assert.deepStrictEqual([seen, text('edit-box.txt')], [[], 'zero\none\n']);
+
+    let firstEnded = false;
+    void vscode.commands.executeCommand(COMMAND).then(() => (firstEnded = true));
+    await new Promise((r) => setTimeout(r, 500));
+    assert.strictEqual(firstEnded, false, 'the first question is open');
+    await until(vscode.commands.executeCommand(COMMAND), 'claudeReview.inlineEditSend', { text: 'make it loud' });
+    assert.strictEqual(firstEnded, true);
+    assert.deepStrictEqual([seen, text('edit-box.txt'), shown], [['make it loud'], 'zero\nONE\n', []]);
+  });
+
   test('an empty instruction does nothing', async () => {
     fs.writeFileSync(abs('edit-empty.txt'), 'one\n');
     await select('edit-empty.txt', 0);

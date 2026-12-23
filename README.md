@@ -18,8 +18,9 @@ change in one tab. You keep or undo single changes, whole files, or everything a
   edits. This needs `git` on your `PATH`; your own repository is not touched.
 - **In the Claude sidebar.** Keep All, Undo All and the list of changed files appear next to the Claude Code chat.
 - **Inline diff.** Open a file in the editor, change the code yourself, and keep or undo change by change.
-- **Edit with Claude.** Select code, press `Ctrl+Alt+J` and say what to change. The change waits in the review like any
-  other. **Fix with Claude** in the light-bulb menu does the same for an error or warning.
+- **Edit with Claude.** Select code, press `Alt+I` or right-click and choose **Edit with Claude**, and type what to change in
+  the box above the code. The change waits in the review like any other. **Fix with Claude** in the light-bulb menu does
+  the same for an error or warning.
 - **Commit messages.** The ✨ button in Source Control writes a commit message with your Claude Code login. It never
   commits.
 
@@ -52,7 +53,7 @@ first, or go back later with **History**. If you stopped Claude with Esc, its ch
 | Keep / undo this change | `Ctrl+Alt+Y` / `Ctrl+Alt+N` |
 | Keep / undo this file | `Ctrl+Alt+Shift+Y` / `Ctrl+Alt+Shift+N` |
 | Next / previous change | `Alt+F5` / `Shift+Alt+F5` |
-| Edit the selected code with Claude | `Ctrl+Alt+J` |
+| Edit the selected code with Claude | `Alt+I` (Mac: `Ctrl+Alt+J`) |
 
 The file shortcuts work in the diff editor. The arrows above the diff go to the next or previous changed file. Closed the tab? Run **Claude Review: Open Review Tab**.
 
