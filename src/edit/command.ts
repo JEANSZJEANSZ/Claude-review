@@ -8,14 +8,12 @@ import { findClaude, NOT_FOUND } from '../commitMsg/claudeCli';
 import { badClaudePathError, whichOnPath } from '../commitMsg/command';
 import { decodeTextBuffer } from '../core/text';
 import { readState } from '../hook/state';
+import { INLINE_EDIT_SESSION } from '../shared/keep';
 import { storageDirFor, storageRoot, toRelPath } from '../shared/paths';
 import { goesThroughLink, ReviewLockedError, type ReviewStore } from '../store/store';
 import { MSG_LOCKED } from '../ui/commands';
 import type { StoreSet } from '../ui/stores';
 import { editSelection, type InlineEditRequest, type InlineEditResult } from './inlineEdit';
-
-/** `sessionId` of the copies made for these edits: the next prompt does not keep them, like the changes of another chat. */
-export const INLINE_EDIT_SESSION = 'inline-edit';
 
 const MAX_LINES = 400;
 const MAX_CHARS = 40_000;

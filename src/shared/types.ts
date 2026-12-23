@@ -88,7 +88,7 @@ export interface ReviewState {
   /** Epoch ms of the UserPromptSubmit that started this turn; kept by every later write of the turn (and Stop), unlike `updatedAt`. */
   turnStartedAt?: number;
   /**
-   * The folder-wide summary of `turns[...].unfinishedSince`, for older versions, copies without an id and sessions
+   * The folder-wide summary of `turns[...].unfinishedSince`, for older versions and sessions
    * without an entry (epoch ms; 0 = that start is unknown). Auto-keep keeps nothing captured at or after it. Dropped
    * when nothing runs here any more.
    */

@@ -161,6 +161,15 @@ describe('auto-keep by session id', () => {
     expect(has(proj, 'b.txt')).toBe(false);
   });
 
+  test('no prompt keeps the copy of an edit made from the editor, also not one without a session_id', async () => {
+    mark(proj, [proj], { trackBash: false });
+    await pending(proj, 'edit.txt', 'inline-edit');
+    await prompt('A');
+    expect(has(proj, 'edit.txt')).toBe(true);
+    await prompt(undefined);
+    expect(has(proj, 'edit.txt')).toBe(true);
+  });
+
   test('linked folder: own copy kept outside the window, other session copy stays, id-less copies stay', async () => {
     const sd = sdOf(proj);
     const other = sdOf(proj2);

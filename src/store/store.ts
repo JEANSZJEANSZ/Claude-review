@@ -8,7 +8,7 @@ import { readState, readTurn } from '../hook/state';
 import { plural } from '../shared/plural';
 import { retryTransient } from '../shared/retry';
 import { readChanges } from '../shared/changes';
-import { deleteBaselineFile } from '../shared/keep';
+import { deleteBaselineFile, INLINE_EDIT_SESSION } from '../shared/keep';
 import { baselinePath, fileId, toRelPath } from '../shared/paths';
 import { isBaselineRecord } from '../shared/record';
 import type { BaselineRecord, FileKind, FileStatus, Hunk, PendingFile, ReviewState } from '../shared/types';
@@ -24,8 +24,6 @@ const WAITING_EDIT_MS = 86_400_000;
 const LATE_COPY_MS = 10 * 60_000;
 /** How long a copy made for an edit from the editor waits for that edit: it is saved right after the copy is made. */
 const INLINE_EDIT_MS = 60_000;
-/** `sessionId` of those copies (INLINE_EDIT_SESSION in edit/command.ts). */
-const INLINE_EDIT_ID = 'inline-edit';
 /** Copies that Keep All deletes at the same time. */
 const KEEP_GROUP = 16;
 
@@ -89,7 +87,7 @@ async function editMayStillLand(storageDir: string, file: string, rec: BaselineR
   const captured = Date.parse(rec.capturedAt); // NaN (no readable time), or in the future: no
   const age = Date.now() - captured;
   // Such a copy equals the file for a moment, and a folder without hooks has no state that would protect it.
-  if (rec.sessionId === INLINE_EDIT_ID && age >= 0 && age < INLINE_EDIT_MS) return true;
+  if (rec.sessionId === INLINE_EDIT_SESSION && age >= 0 && age < INLINE_EDIT_MS) return true;
   if (captured > Date.parse(state.updatedAt) && age >= 0 && age < LATE_COPY_MS) return true;
   try {
     const own = rec.sessionId ? state.turns?.[rec.sessionId] : undefined;

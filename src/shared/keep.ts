@@ -14,6 +14,9 @@ export async function deleteBaselineFile(file: string): Promise<void> {
   await deleteChanges(file);
 }
 
+/** `sessionId` of the copies made for edits from the editor (Edit with Claude): no prompt keeps them. */
+export const INLINE_EDIT_SESSION = 'inline-edit';
+
 export interface AutoKeepOptions {
   /** Keep only baselines whose capture time (epoch ms; undefined when unreadable) passes this test. Absent: keep all. */
   capturedIn?: (capturedAt: number | undefined) => boolean;
@@ -75,8 +78,8 @@ export async function keepPendingBaselines(storageDir: string, opts: AutoKeepOpt
       res.skipped++;
       continue;
     }
-    if (opts.sessionId && rec.sessionId !== opts.sessionId) {
-      res.skipped++; // another session's copy, or one without an id: it waits for the review
+    if (rec.sessionId === INLINE_EDIT_SESSION || (opts.sessionId && rec.sessionId !== opts.sessionId)) {
+      res.skipped++; // an edit from the editor, another session's copy, or one without an id: it waits for the review
       continue;
     }
     const test = opts.sessionId ? opts.ownCapturedIn : opts.capturedIn;
