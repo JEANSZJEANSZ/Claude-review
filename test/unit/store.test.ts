@@ -430,6 +430,25 @@ describe('ReviewStore', () => {
     expect(read(proj, 'a.txt')).toBe('y\n');
   });
 
+  test('busy from the call until the list is up to date, also when the operation fails', async () => {
+    write(proj, 'a.txt', 'old\n');
+    await capture('a.txt');
+    write(proj, 'a.txt', 'new\n');
+    await store.refresh();
+    expect(store.busy).toBe(false);
+    const keep = store.acceptAll();
+    expect(store.busy).toBe(true);
+    await keep;
+    await new Promise((r) => setImmediate(r));
+    expect(store.files).toHaveLength(0);
+    expect(store.busy).toBe(false);
+    const failing = store.acceptFile('missing.txt');
+    expect(store.busy).toBe(true);
+    await expect(failing).rejects.toThrow();
+    await new Promise((r) => setImmediate(r));
+    expect(store.busy).toBe(false);
+  });
+
   describe('acceptAll with many files', () => {
     const N = 40;
     const rel = (i: number) => `f${String(i).padStart(2, '0')}.txt`;

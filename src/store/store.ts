@@ -173,6 +173,8 @@ export class ReviewStore {
   private readonly opReads = new Set<string>();
   private _files: readonly PendingFile[] = [];
   private _running = false;
+  /** Keep, Undo and Restore operations that wait or run. */
+  private ops = 0;
   /** At least one refresh has completed, so `files` is a real list. */
   private refreshed = false;
   private _stateUpdatedAt = '';
@@ -195,6 +197,11 @@ export class ReviewStore {
 
   get running(): boolean {
     return this._running;
+  }
+
+  /** A Keep, Undo or Restore waits or runs, up to and including the refresh after it. */
+  get busy(): boolean {
+    return this.ops > 0;
   }
 
   /** `updatedAt` of the last read state.json; changes whenever a turn starts or stops. */
@@ -299,6 +306,7 @@ export class ReviewStore {
 
   /** `trustList`: skip the refresh before the op when no turn has started or ended since the last one. */
   private mutate(fn: () => Promise<void>, opts: { trustList?: boolean } = {}): Promise<void> {
+    this.ops++;
     const run = this.opChain.then(async () => {
       if (!(opts.trustList && (await this.listIsCurrent()))) await this.refresh();
       if (this._running) throw new ReviewLockedError();
@@ -314,7 +322,7 @@ export class ReviewStore {
       // The op succeeded: a failing follow-up refresh must not turn it into a reported failure.
       await this.refresh().catch((e) => this.log(`refresh after operation failed: ${e instanceof Error ? e.message : String(e)}`));
     });
-    this.opChain = run.catch(() => undefined);
+    this.opChain = run.catch(() => undefined).then(() => void this.ops--);
     return run;
   }
 

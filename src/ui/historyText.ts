@@ -8,7 +8,9 @@ export const RESTORE_ALL = 'Restore all';
 export const SKIP_EDITED = 'Restore, skip edited files';
 export const UNDO_RESTORE = 'Undo restore';
 
+/** Longest prompt text shown on one line. */
 const LINE_MAX = 60;
+/** Most file names listed before "and N more". */
 const NAMES_MAX = 5;
 /** For files that are deleted or lose edits: the user decides by these names. */
 const LOSS_NAMES_MAX = 20;

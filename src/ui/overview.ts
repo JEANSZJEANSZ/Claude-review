@@ -3,6 +3,7 @@ import * as vscode from 'vscode';
 import * as path from 'node:path';
 import { currentFromHunks } from './diffRows';
 import type { PageHighlighter, ThemeSource } from './highlight';
+import { highlightInTurn } from './highlightQueue';
 import type { HistoryFeed } from './historyFeed';
 import type { StoreSet } from './stores';
 import { buildOverviewModel, renderOverviewHtml, renderOverviewParts, type OverviewKeys, type OverviewModel } from './overviewModel';
@@ -220,12 +221,13 @@ export class OverviewPanel implements vscode.Disposable {
       // Highlight in the background, then re-render once (only if nothing newer was rendered meanwhile).
       const gen = ++this.generation;
       const hl = this.highlighter!;
-      void Promise.all(missing.map(([text, relPath]) => hl.lines(text, relPath))).then(() => {
+      const isCurrent = () => gen === this.generation && this.panel === panel;
+      void highlightInTurn(missing, (text, relPath) => hl.lines(text, relPath), isCurrent, () => this.set.busy).then((done) => {
         if (hl.lastError) {
           this.log(`review tab: highlighting failed: ${hl.lastError}`);
           hl.lastError = undefined;
         }
-        if (gen !== this.generation || this.panel !== panel) return;
+        if (!done) return;
         this.attachHighlights(model, sources);
         this.publish(model, panel);
       });

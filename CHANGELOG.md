@@ -15,6 +15,8 @@
 - Disable and Clean Up Storage ask before they delete a folder's History.
 - Undo of a deleted script keeps it executable (Linux, macOS).
 - Fixed: the review stopped working when a changed file was replaced by a folder.
+- Fixed: right after a prompt that changed many files, Keep All could take many seconds, because the Review tab was still
+  coloring the code. Coloring now pauses while you keep, undo or restore.
 
 ## 0.6.1
 

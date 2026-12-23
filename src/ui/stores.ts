@@ -102,6 +102,11 @@ export class StoreSet implements vscode.Disposable {
     return [...this.entries.values()].some((e) => e.store.running);
   }
 
+  /** A Keep, Undo or Restore waits or runs in a folder. */
+  get busy(): boolean {
+    return [...this.entries.values()].some((e) => e.store.busy);
+  }
+
   /** Pending entry for a `file:` URI or a `claude-review:` (baseline / empty) URI, if any. */
   find(uri: vscode.Uri): PendingRef | undefined {
     let folder: vscode.WorkspaceFolder | undefined;
