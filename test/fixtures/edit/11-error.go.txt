@@ -1,0 +1,15 @@
+package store
+
+import (
+	"fmt"
+	"os"
+)
+
+func read(name string) ([]byte, error) {
+	data, err := os.ReadFile(name)
+	if err != nil {
+		return nil, err
+	}
+	fmt.Println(len(data))
+	return data, nil
+}

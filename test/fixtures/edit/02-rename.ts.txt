@@ -1,0 +1,6 @@
+const cache = new Map<string, string>();
+
+export function lookup(k: string): string {
+  const v = cache.get(k);
+  return v ?? k;
+}

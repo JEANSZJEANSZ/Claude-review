@@ -1,0 +1,10 @@
+class Basket:
+    def __init__(self, items):
+        self.items = items
+
+    def total(self):
+        result = 0
+        for item in self.items:
+            if item.active:
+                result += item.price
+        return result
