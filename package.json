@@ -6,7 +6,7 @@
   "version": "0.7.0",
   "publisher": "MarqoChocolate",
   "private": true,
-  "license": "UNLICENSED",
+  "license": "MIT",
   "engines": {
     "vscode": "^1.90.0"
   },

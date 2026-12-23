@@ -94,3 +94,7 @@ npm run package    # create claude-review-<version>.vsix
 ```
 
 Found a bug or have an idea? [Open an issue](https://github.com/JEANSZJEANSZ/claude-review/issues).
+
+## License
+
+[MIT](https://github.com/JEANSZJEANSZ/claude-review/blob/main/LICENSE)
