@@ -152,29 +152,6 @@ describe('auto-keep by session id', () => {
     expect(hookLog(proj)).toContain('pending changes were not auto-kept');
   });
 
-  test('a 0.4.x copy with no id still follows the time rule', async () => {
-    mark(proj, [proj], { trackBash: false });
-    const t0 = Date.now() - 10_000;
-    await pending(proj, 'before.txt', undefined, t0 - 1_000);
-    await pending(proj, 'after.txt', undefined, t0 + 1_000);
-    await writeState(sdOf(proj), { running: true, turnStartedAt: t0 });
-    await prompt('A');
-    expect(has(proj, 'before.txt')).toBe(false);
-    expect(has(proj, 'after.txt')).toBe(true);
-    await writeState(sdOf(proj), { running: false });
-    await prompt('A');
-    expect(has(proj, 'after.txt')).toBe(false);
-  });
-
-  test('mixed: the id-less copy is kept, the other session copy stays', async () => {
-    mark(proj, [proj], { trackBash: false });
-    await pending(proj, 'old.txt', undefined);
-    await pending(proj, 'b.txt', 'B');
-    await prompt('A');
-    expect(has(proj, 'old.txt')).toBe(false);
-    expect(has(proj, 'b.txt')).toBe(true);
-  });
-
   test('a prompt with no session_id keeps every copy (0.5.0 behavior)', async () => {
     mark(proj, [proj], { trackBash: false });
     await pending(proj, 'a.txt', 'A');
@@ -184,7 +161,7 @@ describe('auto-keep by session id', () => {
     expect(has(proj, 'b.txt')).toBe(false);
   });
 
-  test('linked folder: own copy kept outside the window, other session copy stays, id-less copy only inside the window', async () => {
+  test('linked folder: own copy kept outside the window, other session copy stays, id-less copies stay', async () => {
     const sd = sdOf(proj);
     const other = sdOf(proj2);
     mark(proj, [proj], { trackBash: false });
@@ -197,7 +174,7 @@ describe('auto-keep by session id', () => {
     await prompt('A');
     expect(has(proj2, 'a.txt')).toBe(false);
     expect(has(proj2, 'b.txt')).toBe(true);
-    expect(has(proj2, 'in.txt')).toBe(false);
+    expect(has(proj2, 'in.txt')).toBe(true);
     expect(has(proj2, 'out.txt')).toBe(true);
   });
 
@@ -248,22 +225,22 @@ describe('auto-keep by session id', () => {
 });
 
 describe('keepPendingBaselines with a sessionId', () => {
-  test('ownCapturedIn gates only own copies; capturedIn gates id-less ones; other sessions never kept', async () => {
+  test('ownCapturedIn gates own copies; other sessions and copies without an id are never kept', async () => {
     const sd = sdOf(proj);
     await writeBaseline(proj, sd, 'a.txt', Buffer.from('x'), 'A');
     await writeBaseline(proj, sd, 'b.txt', Buffer.from('x'), 'B');
     await writeBaseline(proj, sd, 'c.txt', Buffer.from('x'));
     const r = await keepPendingBaselines(sd, { sessionId: 'A', ownCapturedIn: () => false, capturedIn: () => true });
-    expect(r).toEqual({ kept: 1, skipped: 2, failed: 0 });
-    expect(has(proj, 'c.txt')).toBe(false);
+    expect(r).toEqual({ kept: 0, skipped: 3, failed: 0 });
   });
-  test('own and id-less copies are kept, another session copy is skipped', async () => {
+  test('only own copies are kept; another session copy and one without an id are skipped', async () => {
     const sd = sdOf(proj);
     await writeBaseline(proj, sd, 'a.txt', Buffer.from('x'), 'A');
     await writeBaseline(proj, sd, 'b.txt', Buffer.from('x'), 'B');
     await writeBaseline(proj, sd, 'c.txt', Buffer.from('x'));
-    expect(await keepPendingBaselines(sd, { sessionId: 'A' })).toEqual({ kept: 2, skipped: 1, failed: 0 });
+    expect(await keepPendingBaselines(sd, { sessionId: 'A' })).toEqual({ kept: 1, skipped: 2, failed: 0 });
     expect(has(proj, 'b.txt')).toBe(true);
+    expect(has(proj, 'c.txt')).toBe(true);
   });
 });
 
@@ -430,11 +407,11 @@ describe('turn endings: Interrupt, StopFailure and turns per session', () => {
     expect(['a.txt', 'b.txt', 'c.txt'].some((f) => has(proj, f))).toBe(false);
   });
 
-  test('a copy without an id from an interrupted turn stays pending too', async () => {
+  test('Interrupt of a turn that an older version began keeps only what it captured pending', async () => {
     mark(proj, [proj], { trackBash: false });
     const t0 = Date.now() - 10_000;
-    await pending(proj, 'before.txt', undefined, t0 - 1_000);
-    await pending(proj, 'after.txt', undefined, t0 + 1_000);
+    await pending(proj, 'before.txt', 'A', t0 - 1_000);
+    await pending(proj, 'after.txt', 'A', t0 + 1_000);
     await writeState(sdOf(proj), { running: true, turnStartedAt: t0 }); // an older version's turn, interrupted after the update
     await run('Interrupt', 'A');
     expect((await readState(sdOf(proj))).running).toBe(false);
@@ -506,5 +483,76 @@ describe('turn endings: Interrupt, StopFailure and turns per session', () => {
     await prompt('A');
     expect(has(proj2, 'a.txt')).toBe(true);
     expect(has(proj2, 'a-old.txt')).toBe(false);
+  });
+});
+
+describe('a copy without a session id (made before 0.6.0)', () => {
+  const e = () => ({ ...env, CLAUDE_PROJECT_DIR: proj });
+  const stop = () => runHook(['--claude-review', 'Stop'], JSON.stringify({ session_id: 'A' }), e());
+  const raw = (rel: string, dir = proj) => readFileSync(baselinePath(sdOf(dir), rel), 'utf8');
+
+  test('survives prompts and a Stop in the own folder, unchanged', async () => {
+    mark(proj, [proj], { trackBash: false });
+    await pending(proj, 'old.txt', undefined, Date.now() - 60_000);
+    await pending(proj, 'own.txt', 'A', Date.now() - 60_000);
+    const before = raw('old.txt');
+    await prompt('A');
+    expect(has(proj, 'own.txt')).toBe(false);
+    await stop();
+    await prompt('A');
+    await prompt('B');
+    expect(raw('old.txt')).toBe(before);
+    expect(readFileSync(join(proj, 'old.txt'), 'utf8')).toBe('after\n');
+  });
+
+  test('survives a prompt in a linked folder, inside and outside the previous turn', async () => {
+    mark(proj, [proj], { trackBash: false });
+    const t0 = Date.now() - 10_000;
+    await pending(proj2, 'in.txt', undefined, t0 + 100);
+    await pending(proj2, 'out.txt', undefined, t0 - 50_000);
+    await writeState(sdOf(proj), { running: false, turnStartedAt: t0, prevTurn: { linked: [sdOf(proj2)], startedAt: t0, endedAt: t0 + 1_000 } });
+    await prompt('A');
+    expect([has(proj2, 'in.txt'), has(proj2, 'out.txt')]).toEqual([true, true]);
+  });
+
+  test('a state.json from 0.7.1 with prevTurn: own copies in the linked folder are kept, id-less ones stay', async () => {
+    mark(proj, [proj], { trackBash: false });
+    const sd = sdOf(proj);
+    const t0 = Date.now() - 10_000;
+    await pending(proj2, 'own.txt', 'A', t0 + 100);
+    await pending(proj2, 'old.txt', undefined, t0 + 100);
+    const turns = { A: { startedAt: t0, seenAt: t0 + 1_000, open: false } };
+    const prevTurn = { linked: [sdOf(proj2)], startedAt: t0, endedAt: t0 + 1_000 };
+    writeFileSync(join(sd, 'state.json'), JSON.stringify({ running: false, updatedAt: 'x', turnStartedAt: t0, turns, prevTurn }));
+    await prompt('A');
+    expect([has(proj2, 'own.txt'), has(proj2, 'old.txt')]).toEqual([false, true]);
+    expect((await readState(sd)).prevTurn).toBeUndefined();
+  });
+
+  test('a state.json from 0.7.1 with carry: after a normal Stop own copies are kept, id-less ones stay', async () => {
+    mark(proj, [proj], { trackBash: false });
+    const sd = sdOf(proj);
+    const t0 = Date.now() - 10_000;
+    await pending(proj2, 'own.txt', 'A', t0 + 100);
+    await pending(proj2, 'old.txt', undefined, t0 + 100);
+    const turns = { A: { startedAt: t0 + 500, seenAt: Date.now(), open: true, unfinishedSince: t0 } };
+    const carry = { linked: [sdOf(proj2)], startedAt: t0 };
+    writeFileSync(join(sd, 'state.json'), JSON.stringify({ running: true, updatedAt: 'x', turnStartedAt: t0 + 500, unfinishedSince: t0, turns, carry }));
+    await stop();
+    expect((await readState(sd)).prevTurn?.linked).toEqual([sdOf(proj2)]);
+    await prompt('A');
+    expect([has(proj2, 'own.txt'), has(proj2, 'old.txt')]).toEqual([false, true]);
+  });
+
+  test('a prompt that has no session id itself still keeps it: a hook without one stamps no id on its copies', async () => {
+    mark(proj, [proj], { trackBash: false });
+    writeFileSync(join(proj, 'a.txt'), 'a0\n');
+    await prompt(undefined);
+    await runHook(['--claude-review', 'PreToolUse'], JSON.stringify({ tool_name: 'Edit', tool_input: { file_path: join(proj, 'a.txt') } }), e());
+    writeFileSync(join(proj, 'a.txt'), 'a1\n');
+    expect(JSON.parse(raw('a.txt')).sessionId).toBeUndefined();
+    await runHook(['--claude-review', 'Stop'], '{}', e());
+    await prompt(undefined);
+    expect(has(proj, 'a.txt')).toBe(false);
   });
 });

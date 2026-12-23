@@ -21,9 +21,9 @@ export interface AutoKeepOptions {
   deadline?: number;
   log?: (message: string) => void;
   /**
-   * The session sending the new prompt. Set: a copy with another session's id is left pending; a copy with this id is
-   * kept (if `ownCapturedIn` is set, only when it passes that test); a copy with no id follows `capturedIn` (remove that
-   * rule in 0.8.0, copies without sessionId). Unset: every copy follows `capturedIn` (the 0.5.0 rule).
+   * The session sending the new prompt. Set: only copies with this id are kept (if `ownCapturedIn` is set, only those
+   * that pass that test); a copy with another id, or with none (made before 0.6.0), is left pending. Unset: every copy
+   * follows `capturedIn` (the 0.5.0 rule).
    */
   sessionId?: string;
   /** Like `capturedIn`, but for copies carrying this session's id (used when this session has an unfinished turn). Absent: own copies are always kept. */
@@ -75,11 +75,11 @@ export async function keepPendingBaselines(storageDir: string, opts: AutoKeepOpt
       res.skipped++;
       continue;
     }
-    const test = opts.sessionId && rec.sessionId ? opts.ownCapturedIn : opts.capturedIn;
-    if (opts.sessionId && rec.sessionId && rec.sessionId !== opts.sessionId) {
-      res.skipped++; // another session's copy: never kept from here
+    if (opts.sessionId && rec.sessionId !== opts.sessionId) {
+      res.skipped++; // another session's copy, or one without an id: it waits for the review
       continue;
     }
+    const test = opts.sessionId ? opts.ownCapturedIn : opts.capturedIn;
     if (test) {
       const t = typeof rec.capturedAt === 'string' ? Date.parse(rec.capturedAt) : NaN;
       if (!test(Number.isFinite(t) ? t : undefined)) {
