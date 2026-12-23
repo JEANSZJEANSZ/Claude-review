@@ -5,6 +5,9 @@
 - New command **Claude Review: Check Setup**. It tests Node.js, Git, the storage folder and the hooks on this machine,
   records two changes in a throwaway folder, and says in plain words what is missing. Use it where no changes show up,
   for example on a remote server.
+- Fixed on macOS: in a project that was new to Claude Review, new changes, notices and History entries could stop showing
+  up until the window was reloaded.
+- Fixed on Linux: after Enable, the welcome view could still show the Enable button.
 
 ## 0.7.0
 

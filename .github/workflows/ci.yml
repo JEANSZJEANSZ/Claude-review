@@ -62,10 +62,6 @@ jobs:
       - name: Type check
         run: npx tsc --noEmit -p tsconfig.json
 
-      - name: Watch probe (temporary)
-        if: ${{ runner.os == 'macOS' }}
-        run: node scripts/tmp-watch-probe.mjs
-
       - name: Unit tests
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: npx vitest run

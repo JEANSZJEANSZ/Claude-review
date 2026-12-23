@@ -134,7 +134,12 @@ suite('Remove Hooks From All Folders', () => {
 
       // The watcher must have seen the hooks switched on first: a file created and removed too fast reports nothing,
       // and then no later setContext(false) is recorded.
-      await waitFor(() => contexts.includes(true));
+      // On Linux the watcher can miss a file made in the same moment as its folder: write it again until it is seen.
+      for (let i = 0; i < 20 && !contexts.includes(true); i++) {
+        fs.writeFileSync(wsFile, readText(wsFile)!);
+        await waitFor(() => contexts.includes(true), 500).catch(() => undefined);
+      }
+      assert.ok(contexts.includes(true), 'the window noticed that the hooks are on');
 
       const shown = await runCommand();
 

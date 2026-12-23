@@ -38,8 +38,11 @@ function folderEnabled(folder: vscode.WorkspaceFolder): boolean {
   }
 }
 
-/** Keeps the `claudeReview.enabled` context key (welcome view button) in sync with settings. */
-function trackEnabled(ctx: vscode.ExtensionContext): void {
+/**
+ * Keeps the `claudeReview.enabled` context key (welcome view button) in sync with settings. Returns the update: on Linux
+ * the watcher can miss a file made in the same moment as its folder, so Enable and Disable call it too.
+ */
+function trackEnabled(ctx: vscode.ExtensionContext): () => void {
   const update = () =>
     void vscode.commands.executeCommand(
       'setContext',
@@ -55,6 +58,7 @@ function trackEnabled(ctx: vscode.ExtensionContext): void {
     vscode.workspace.onDidChangeWorkspaceFolders(update),
   );
   update();
+  return update;
 }
 
 const HOOK_SETTINGS = ['trackBash', 'snapshotBudgetSeconds', 'history.maxTurns', 'history.maxMB'];
@@ -110,11 +114,13 @@ export function activate(ctx: vscode.ExtensionContext) {
   const out = vscode.window.createOutputChannel('Claude Review');
   ctx.subscriptions.push(out);
   let liveNotices: NoticeWatcher | undefined;
+  let updateEnabled: (() => void) | undefined;
   let liveStores: StoreSet | undefined; // built below; Disable reaches it through these hooks
   try {
     registerInstaller(ctx, out, {
       beforeDisable: async (folders) =>
         liveStores ? confirmDisableStorage(folders, liveStores) : { proceed: [...folders], deleteFor: [] }, // no store: remove hooks only, delete nothing
+      settingsWritten: () => updateEnabled?.(),
       recheckDisable: (folder) => refusalOf(folder.uri.fsPath),
       afterDisable: async (deleted) => {
         for (const f of deleted) {
@@ -192,7 +198,7 @@ export function activate(ctx: vscode.ExtensionContext) {
       liveNotices?.reset(f); // before resetFolder (done by the command): its change event makes the notice watcher watch the new folder
       writeHookConfig([f]);
     });
-    trackEnabled(ctx);
+    updateEnabled = trackEnabled(ctx);
     syncHookConfig(ctx);
     void runPruneIfDue(ctx.globalState, out);
     // Test-only API.

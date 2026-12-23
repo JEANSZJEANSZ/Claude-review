@@ -221,7 +221,7 @@ suite('multi-root', () => {
         await vscode.commands.executeCommand('claudeReview.disable');
 
         assert.deepStrictEqual(asked, [1], 'asked about alpha only');
-        assert.ok(!fs.existsSync(files()[0]), 'alpha is disabled');
+        assert.ok(!fs.existsSync(files()[0]), `alpha is disabled; messages: ${JSON.stringify([infos, errors])}; file: ${fs.existsSync(files()[0]) ? fs.readFileSync(files()[0], 'utf8').slice(0, 80) : 'gone'}`);
         assert.strictEqual(count(alpha), 0, 'alpha data deleted');
         assert.strictEqual(fs.readFileSync(files()[1], 'utf8'), settingsBefore, 'beta keeps its hooks: the running turn still needs its Stop hook');
         assert.strictEqual(count(beta), 2, 'beta data kept');

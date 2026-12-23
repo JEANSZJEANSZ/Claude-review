@@ -169,6 +169,25 @@ describe('watchStorage', () => {
     expect(fs.existsSync(dir)).toBe(false);
   });
 
+  it.each(['darwin', 'linux'] as const)('%s plan: a late report about a folder that is still there is not a deletion', async (platform) => {
+    const listeners = new Map<string, fs.WatchListener<string>>();
+    vi.mocked(fs.watch).mockImplementation(((target: string, _opts: unknown, listener: fs.WatchListener<string>) => {
+      listeners.set(target, listener);
+      opened.push({ dir: target, recursive: false, open: true });
+      return { close: () => undefined, on: () => undefined };
+    }) as unknown as typeof fs.watch);
+    start(platform);
+    const count = opened.length;
+    listeners.get(dir)!('rename', path.basename(dir));
+    listeners.get(baselines)?.('rename', 'baselines');
+    expect(onGone).not.toHaveBeenCalled();
+    expect(opened).toHaveLength(count);
+    fs.rmSync(dir, { recursive: true });
+    fs.mkdirSync(dir); // another folder with the same name
+    listeners.get(dir)!('rename', path.basename(dir));
+    expect(onGone).toHaveBeenCalledTimes(1);
+  });
+
   it('uses the linux plan where a recursive watch fails', () => {
     noRecursive = true;
     start('win32');

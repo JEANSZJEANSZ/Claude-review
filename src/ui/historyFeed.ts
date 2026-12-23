@@ -4,7 +4,7 @@ import type * as vscode from 'vscode';
 import { historyDir, isTurnId, turnPath } from '../shared/history';
 import { storageDirFor } from '../shared/paths';
 import { listHistory, type HistoryEntry } from '../store/history';
-import { folderGone } from './watchPlan';
+import { goneCheck } from './watchPlan';
 
 const DEBOUNCE_MS = 150;
 /** Newest history entries whose own folder is watched on Linux: there turn.json is written after the folder is made. */
@@ -109,9 +109,10 @@ export class HistoryFeed implements vscode.Disposable {
     for (const dir of dirs) {
       if (this.disposed || this.watchers.has(dir)) continue;
       try {
+        const gone = goneCheck(dir);
         const w = fs.watch(dir, (event, name) => {
           // A watch on a deleted folder stays dead: drop it, the next update watches the folder that is there then.
-          if (folderGone(event, name, dir)) this.unwatch(dir);
+          if (gone(event, name)) this.unwatch(dir);
           this.schedule();
         });
         w.on('error', () => {

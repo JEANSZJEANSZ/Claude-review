@@ -21,12 +21,24 @@ export function watchPlan(storageDir: string, platform: NodeJS.Platform): WatchT
   ];
 }
 
+/** Which folder is at this path now. A folder that was deleted and made again is another one. Undefined: there is none. */
+function identity(dir: string): string | undefined {
+  try {
+    const st = fs.statSync(dir, { bigint: true });
+    return `${st.dev}:${st.ino}:${st.birthtimeNs}`; // Linux can give a new folder the inode of the deleted one
+  } catch {
+    return undefined;
+  }
+}
+
 /**
- * True for an `fs.watch` event about the watched folder itself: it was deleted or renamed. A watch that stays open then
- * is dead, and on Windows it reports the same event without end.
+ * Call right before `fs.watch(dir)`. The result tells, for each event, whether the watched folder itself was deleted or
+ * renamed. A watch that stays open then is dead, and on Windows it reports the same event without end.
+ * The event alone is no proof: macOS also reports a folder that was made just before the watch began.
  */
-export function folderGone(event: string, name: string | null, dir: string): boolean {
-  return event === 'rename' && !!name && path.basename(name) === path.basename(dir);
+export function goneCheck(dir: string): (event: string, name: string | null) => boolean {
+  const watched = identity(dir);
+  return (event, name) => event === 'rename' && !!name && path.basename(name) === path.basename(dir) && (watched === undefined || identity(dir) !== watched);
 }
 
 /**
@@ -37,13 +49,16 @@ export function folderGone(event: string, name: string | null, dir: string): boo
 export function watchStorage(storageDir: string, platform: NodeJS.Platform, onEvent: () => void, onGone: () => void, log: (message: string) => void): { close(): void } {
   /** Keyed by dir: starting a dir again replaces its watch. */
   const watchers = new Map<string, fs.FSWatcher>();
+  let watchedBaselines: string | undefined;
   const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
   const start = ({ dir, recursive }: WatchTarget): void => {
     watchers.get(dir)?.close();
     watchers.delete(dir);
+    if (dir !== storageDir) watchedBaselines = identity(dir);
+    const gone = goneCheck(dir);
     const w = fs.watch(dir, { recursive }, (event, name) => {
-      if (dir === storageDir && folderGone(event, name, dir)) {
+      if (dir === storageDir && gone(event, name)) {
         close();
         onGone();
         return;
@@ -69,6 +84,7 @@ export function watchStorage(storageDir: string, platform: NodeJS.Platform, onEv
 
   const renewBaselines = (): void => {
     const dir = path.join(storageDir, BASELINES);
+    if (watchedBaselines !== undefined && identity(dir) === watchedBaselines) return; // still the same folder, see goneCheck
     try {
       start({ dir, recursive: false });
     } catch (e) {

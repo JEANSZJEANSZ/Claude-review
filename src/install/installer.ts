@@ -120,6 +120,8 @@ export interface InstallerHooks {
   /** `confirmed`: the folders of `deleteFor` where the user agreed to delete pending changes. */
   beforeDisable?(folders: readonly vscode.WorkspaceFolder[]): Promise<{ proceed: vscode.WorkspaceFolder[]; deleteFor: vscode.WorkspaceFolder[]; confirmed?: vscode.WorkspaceFolder[] }>;
   afterDisable?(deleted: vscode.WorkspaceFolder[]): Promise<void>;
+  /** After Enable or Disable wrote settings files. */
+  settingsWritten?(): void;
   /** After the questions: why this folder must be left alone now (a turn started meanwhile), or undefined. */
   recheckDisable?(folder: vscode.WorkspaceFolder): Promise<string | undefined>;
 }
@@ -232,6 +234,7 @@ export function registerInstaller(ctx: vscode.ExtensionContext, out: vscode.Outp
         failures.push(`${folder.name}: ${writeErrorHint(e)}`);
       }
     }
+    hooks.settingsWritten?.();
     if (done.length > 0) void vscode.window.showInformationMessage(`Claude Review enabled in ${names(done)}.`);
     reportFailures();
   };
@@ -302,6 +305,7 @@ export function registerInstaller(ctx: vscode.ExtensionContext, out: vscode.Outp
           failures.push(`${folder.name}: ${errText(e)}`);
         }
       }
+      hooks.settingsWritten?.();
       if (deleted.length > 0 && hooks.afterDisable) {
         try {
           await hooks.afterDisable(deleted);
