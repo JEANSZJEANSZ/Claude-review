@@ -184,11 +184,33 @@ suite('inline edit', () => {
 
     let firstEnded = false;
     void vscode.commands.executeCommand(COMMAND).then(() => (firstEnded = true));
-    await new Promise((r) => setTimeout(r, 500));
-    assert.strictEqual(firstEnded, false, 'the first question is open');
+    // VS Code reports the text field of the box as the active editor.
+    await waitFor(() => firstEnded || vscode.window.activeTextEditor?.document.uri.scheme === 'comment');
+    assert.strictEqual(firstEnded, false, `the first question is open: ${shown.join()}`);
     await until(vscode.commands.executeCommand(COMMAND), 'claudeReview.inlineEditSend', { text: 'make it loud' });
-    assert.strictEqual(firstEnded, true);
+    assert.strictEqual(firstEnded, true, shown.join());
     assert.deepStrictEqual([seen, text('edit-box.txt'), shown], [['make it loud'], 'zero\nONE\n', []]);
+  });
+
+  test('the question box opens again right after it was closed, also when it was still opening', async () => {
+    fs.writeFileSync(abs('edit-again.txt'), 'zero\none\n');
+    await select('edit-again.txt', 1);
+    (await testApi()).inlineEdit.setEditor(answer('ONE'));
+    // Closed while it opens, just after, and with the cursor in it; the next one starts at once.
+    for (const open of [0, 60, 150, 300, 500, 500]) {
+      let ended = false;
+      const run = vscode.commands.executeCommand(COMMAND).then(() => (ended = true));
+      await new Promise((r) => setTimeout(r, open));
+      assert.strictEqual(ended, false, `the question is open after ${open} ms: ${shown.join()}`);
+      await waitFor(async () => {
+        if (!ended) await vscode.commands.executeCommand('claudeReview.inlineEditClose');
+        return ended;
+      }, 1500);
+      await run;
+    }
+    assert.deepStrictEqual(shown, []);
+    assert.strictEqual(vscode.window.activeTextEditor?.document.uri.fsPath.toLowerCase(), abs('edit-again.txt').toLowerCase());
+    assert.strictEqual(text('edit-again.txt'), 'zero\none\n');
   });
 
   test('an empty instruction does nothing', async () => {

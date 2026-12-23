@@ -26,9 +26,9 @@ const pause = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms
  */
 async function focusBox(editor: vscode.TextEditor, place: vscode.Range): Promise<boolean> {
   const selected = editor.selection;
-  const end = Date.now() + FOCUS_MS;
+  const until = Date.now() + FOCUS_MS;
   try {
-    while (Date.now() < end && finish) {
+    while (Date.now() < until && finish) {
       const after = new vscode.Position(place.start.line, 1);
       const cursor = editor.document.validatePosition(after).character > 0 ? after : new vscode.Position(place.start.line + 1, 0);
       editor.selection = new vscode.Selection(cursor, cursor);
@@ -45,11 +45,24 @@ async function focusBox(editor: vscode.TextEditor, place: vscode.Range): Promise
   }
 }
 
+/** End the question. False when none is open. */
+function end(instruction: string | undefined): boolean {
+  const resolve = finish;
+  finish = undefined; // at once: focusBox stops when it sees this
+  resolve?.(instruction);
+  return resolve !== undefined;
+}
+
 /** Close the box without an answer. False when it is not open. */
-export function closeAskBox(): boolean {
-  if (!finish) return false;
-  finish(undefined);
-  return true;
+export const closeAskBox = (): boolean => end(undefined);
+
+/**
+ * Give the focus back to the code. While the box has it, VS Code reports the text field of the box as the active editor:
+ * the next edit would take that for the file to change.
+ */
+async function focusCode(): Promise<void> {
+  await vscode.commands.executeCommand('workbench.action.focusActiveEditorGroup');
+  for (let i = 0; i < 50 && vscode.window.activeTextEditor?.document.uri.scheme === 'comment'; i++) await pause(10);
 }
 
 const askAtTop = (): Thenable<string | undefined> =>
@@ -80,8 +93,7 @@ export async function askInEditor(uri: vscode.Uri, range: vscode.Range): Promise
     closed.dispose();
     thread.dispose();
     void vscode.commands.executeCommand('setContext', OPEN_KEY, false);
-    // The text field had the focus; without this it is nowhere, and the next key press is lost.
-    void vscode.commands.executeCommand('workbench.action.focusActiveEditorGroup');
+    await focusCode();
   }
   return askAtTop();
 }
@@ -93,7 +105,7 @@ export function registerAskBox(ctx: vscode.ExtensionContext): void {
     controller,
     { dispose: () => void closeAskBox() },
     vscode.commands.registerCommand('claudeReview.inlineEditSend', (reply?: { text?: string }) => {
-      if (reply?.text?.trim()) finish?.(reply.text);
+      if (reply?.text?.trim()) end(reply.text);
     }),
     vscode.commands.registerCommand('claudeReview.inlineEditClose', () => void closeAskBox()),
   );
