@@ -5,6 +5,8 @@ import { fixInstruction, pickProblems, type Problem } from './fixPrompt';
 
 /** Lines around the problem that are part of the selection, so that the fix has room. */
 const AROUND = 10;
+/** Lines from the first problem on that one edit covers: with the lines around them below the limit of an edit. */
+const MAX_SPAN = 370;
 
 const usable = (d: vscode.Diagnostic): boolean => d.severity <= vscode.DiagnosticSeverity.Warning;
 
@@ -29,7 +31,9 @@ function atCursor(): [vscode.Uri, Problem[]] | undefined {
   return found.length > 0 ? [editor.document.uri, pickProblems(found.map(toProblem))] : undefined;
 }
 
-async function fixInPlace(set: StoreSet, out: vscode.OutputChannel, uri: vscode.Uri, problems: Problem[]): Promise<void> {
+async function fixInPlace(set: StoreSet, out: vscode.OutputChannel, uri: vscode.Uri, found: Problem[]): Promise<void> {
+  const end = Math.min(...found.map((p) => p.startLine)) + MAX_SPAN - 1;
+  const problems = found.filter((p) => p.startLine <= end).map((p) => ({ ...p, endLine: Math.min(p.endLine, end) }));
   const doc = await vscode.workspace.openTextDocument(uri);
   const last = doc.lineCount - 1;
   // The file can have become shorter since the light bulb was shown.

@@ -34,7 +34,9 @@ const solidLength = (text: string): number => text.replace(/\s/g, '').length;
 /** A deletion must be what the user asked for, not a word inside a quoted error message. */
 function asksToDelete(instruction: string): boolean {
   const text = instruction.trim();
-  if (/^(please\s+|just\s+|can you\s+)?(delete|remove|drop|erase|cut|get rid of)\b/i.test(text)) return true;
+  // "Remove the log call" is about a part of the selection; "remove this" and "delete the function" are about all of it.
+  const all = /^(please\s+|just\s+|can you\s+)*(delete|remove|drop|erase|cut|get rid of)(\s+((all of|all)\s+)?(it|this|these|them|that|those|everything)\b.*|\s+(all\s+)?the\s+(selected\s+|whole\s+|entire\s+)?(selection|code|text|block|lines?|function|method|class|comments?|imports?))?[.!?]?$/i;
+  if (all.test(text)) return true;
   return !text.includes('\n') && /\b(delete|remove) (it|this|these|them)[.!]?$/i.test(text);
 }
 
@@ -70,7 +72,8 @@ function repeatsSurroundings(answer: string, req: InlineEditRequest): boolean {
   // A selection inside a line: the rest of that line must not come back either.
   const lead = req.before.slice(req.before.lastIndexOf('\n') + 1);
   if (solidLength(lead) >= 4 && answer.startsWith(lead) && !req.selection.startsWith(lead)) return true;
-  const rest = req.after.split('\n')[0];
+  // After whole lines comes a new line, which the line-by-line check above looks at.
+  const rest = req.selection.endsWith('\n') ? '' : req.after.split('\n')[0];
   return solidLength(rest) >= 4 && answer.endsWith(rest) && !req.selection.endsWith(rest);
 }
 
@@ -82,7 +85,7 @@ function reindent(code: string, req: InlineEditRequest): string {
 
   const [first, ...others] = nonBlank(req.selection);
   const base = first === undefined ? '' : indentOf(first);
-  if (!base || indentOf(code)) return code;
+  if (!base || indentOf(code) || /\b(in|de|un|out)dent/i.test(req.instruction)) return code;
   const minIndent = (lines: string[]): number => Math.min(...lines.map((l) => indentOf(l).length));
   const rest = nonBlank(code).slice(1);
   // All later lines moved left by the same amount as the first one: the whole block was moved.

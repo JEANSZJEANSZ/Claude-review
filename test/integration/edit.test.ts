@@ -297,4 +297,89 @@ suite('inline edit', () => {
     assert.strictEqual(hasCopy('edit-readonly.txt'), false);
     await vscode.commands.executeCommand('workbench.action.files.revert');
   });
+
+  test('an edit that the editor refuses leaves no new copy, but keeps an older one', async () => {
+    const ws = vscode.workspace as any;
+    const realApply = ws.applyEdit;
+    fs.writeFileSync(abs('edit-refused.txt'), 'one\n');
+    fs.writeFileSync(abs('edit-refused-older.txt'), 'one\n');
+    await captureBaseline(wsDir(), 'edit-refused-older.txt', process.env, 'older-session');
+    fs.writeFileSync(abs('edit-refused-older.txt'), 'ONE\n');
+    await setEditor(answer('two'));
+    ws.applyEdit = async () => false;
+    try {
+      for (const rel of ['edit-refused.txt', 'edit-refused-older.txt']) {
+        await select(rel, 0);
+        await vscode.commands.executeCommand(COMMAND);
+      }
+    } finally {
+      ws.applyEdit = realApply;
+    }
+    const changed = 'The file changed while Claude was working, so nothing was applied.';
+    assert.deepStrictEqual(shown, [changed, changed]);
+    assert.strictEqual(text('edit-refused.txt'), 'one\n');
+    assert.strictEqual(hasCopy('edit-refused.txt'), false);
+    assert.strictEqual(text('edit-refused-older.txt'), 'ONE\n');
+    assert.strictEqual(copy('edit-refused-older.txt').content, 'one\n');
+  });
+
+  test('Claude started while the question was open: nothing is sent', async () => {
+    fs.writeFileSync(abs('edit-asked.txt'), 'one\n');
+    await select('edit-asked.txt', 0);
+    await setEditor(answer('two'));
+    const s = await store();
+    const refresh = s.refresh;
+    // The last thing before the question is the refresh of the review.
+    s.refresh = async (...a: unknown[]) => {
+      await refresh.apply(s, a);
+      delete s.refresh;
+      fs.writeFileSync(path.join(storage(), 'state.json'), JSON.stringify({ running: true, updatedAt: new Date().toISOString() }));
+    };
+    await vscode.commands.executeCommand(COMMAND);
+    assert.strictEqual(asked, 0);
+    assert.deepStrictEqual(shown, [LOCKED]);
+  });
+
+  test('a character that an older encoding may not have is not applied', async () => {
+    const files = vscode.workspace.getConfiguration('files');
+    await files.update('encoding', 'windows1252', vscode.ConfigurationTarget.Global);
+    try {
+      const before = Buffer.from([0x63, 0x61, 0x66, 0xe9, 0x0a]); // "café" in Windows-1252
+      fs.writeFileSync(abs('edit-legacy.txt'), before);
+      const editor = await select('edit-legacy.txt', 0);
+      assert.strictEqual(editor.document.getText(), 'café\n');
+      await setEditor(answer('café →'));
+      await vscode.commands.executeCommand(COMMAND);
+      assert.ok(bytes('edit-legacy.txt').equals(before));
+      assert.strictEqual(hasCopy('edit-legacy.txt'), false);
+      assert.deepStrictEqual(buttons, ['Copy Answer']);
+      await setEditor(answer('café noir'));
+      await vscode.commands.executeCommand(COMMAND);
+      assert.strictEqual(bytes('edit-legacy.txt').toString('latin1'), 'café noir\n');
+    } finally {
+      await files.update('encoding', undefined, vscode.ConfigurationTarget.Global);
+    }
+  });
+
+  test('next and previous changed file, also from a deleted file and around the end', async () => {
+    const names = ['edit-nav-a.txt', 'edit-nav-b.txt', 'edit-nav-c.txt'];
+    for (const n of names) {
+      fs.writeFileSync(abs(n), 'one\n');
+      await captureBaseline(wsDir(), n, process.env, 'nav-session');
+      fs.writeFileSync(abs(n), 'two\n');
+    }
+    fs.rmSync(abs(names[1]));
+    const s = await store();
+    await s.refresh();
+    const order: string[] = s.files.map((f: any) => f.relPath).filter((r: string) => names.includes(r));
+    assert.deepStrictEqual([...order].sort(), names);
+    assert.strictEqual(s.files.length, 3);
+    const at = () => names.find((n) => vscode.window.tabGroups.activeTabGroup.activeTab?.label.includes(n));
+    const go = async (command: string, want: string) => {
+      await vscode.commands.executeCommand(`claudeReview.${command}`);
+      await waitFor(() => at() === want).catch(() => assert.strictEqual(at(), want, command));
+    };
+    for (const n of [order[0], order[1], order[2], order[0]]) await go('nextFile', n);
+    for (const n of [order[2], order[1], order[0]]) await go('prevFile', n);
+  });
 });
