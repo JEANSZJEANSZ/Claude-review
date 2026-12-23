@@ -171,6 +171,8 @@ body.vscode-light .pill.keep:hover:not([disabled]) { background: #388e3c; }
 .history .what { flex: 1 1 16em; min-width: 0; overflow-wrap: anywhere; }
 .history .what .meta { display: block; }
 .note { padding: 10px 14px; color: var(--vscode-descriptionForeground); }
+.loading { padding: 64px 16px; text-align: center; }
+.loading progress { width: min(320px, 80%); height: 6px; accent-color: var(--vscode-progressBar-background); }
 .empty { padding: 48px 16px; text-align: center; opacity: .8; font-size: 1.1em; }
 .bar { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); z-index: 5; display: flex; align-items: center; gap: 6px; padding: 5px 8px; border-radius: 9px; background: var(--vscode-editorWidget-background, #1f2933); border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border)); box-shadow: 0 4px 16px rgba(0,0,0,.35); }
 .bar .pos { min-width: 3.6em; text-align: center; font-variant-numeric: tabular-nums; }
@@ -470,11 +472,18 @@ function renderHistory(h: OverviewModel['history'][number], disabled: boolean, s
   return `<details class="history" ${folder}><summary>${esc(title)}</summary><ul>${items.join('')}</ul></details>`;
 }
 
-/** The parts of the page that change on every store update. */
+/** How many texts are colored, while the page waits for all of them. */
+export interface LoadingState {
+  done: number;
+  total: number;
+}
+
+/** The parts of the page that change on every store update. `loading`: a progress bar in place of the changes. */
 export function renderOverviewParts(
   model: OverviewModel,
   keys: OverviewKeys = NO_KEYS,
   css = '',
+  loading?: LoadingState,
 ): { top: string; files: string; bar: string; css: string } {
   const dis = model.running ? ' disabled' : '';
   const title = model.running
@@ -489,6 +498,12 @@ export function renderOverviewParts(
       ? `<button class="ghost" data-action="rejectAll"${dis}>Undo All</button><button class="pill keep" data-action="acceptAll"${dis}>Keep All</button>`
       : '';
   const top = `<h1>${esc(title)}</h1>${actions}`;
+  if (loading) {
+    const files =
+      '<div class="loading"><p role="status">Preparing the changes…</p>' +
+      `<progress max="${loading.total}" value="${loading.done}" aria-label="Preparing the changes"></progress></div>`;
+    return { top, files, bar: '', css };
+  }
   // History may belong to a folder without pending files: then the folder names tell the sections apart.
   const showFolders = new Set([...model.groups, ...model.history].map((g) => g.folderKey)).size > 1;
   const prompts = new Map(model.history.map((h) => [h.folderKey, h.prompt]));
@@ -530,8 +545,9 @@ export function renderOverviewHtml(
   cspSource: string,
   keys: OverviewKeys = NO_KEYS,
   css = '',
+  loading?: LoadingState,
 ): string {
-  const { top, files, bar } = renderOverviewParts(model, keys, css);
+  const { top, files, bar } = renderOverviewParts(model, keys, css, loading);
   return `<!DOCTYPE html>
 <html lang="en"><head><meta charset="UTF-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${cspSource} 'nonce-${nonce}'; script-src 'nonce-${nonce}';">

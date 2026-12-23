@@ -233,3 +233,14 @@ describe('overview history', () => {
     expect(out).toContain("!el.closest('.history')");
   });
 });
+
+describe('the page while its code is colored', () => {
+  it('shows a progress bar and Keep All, but no changes yet', () => {
+    const m = buildOverviewModel(false, [{ ...entry(file('a.ts', { hunks: [hunk('1', ['x\n'], ['y\n'])] })), baseText: 'x\n' }]);
+    const p = renderOverviewParts(m, undefined, '', { done: 3, total: 10 });
+    expect(p.files).toContain('<progress max="10" value="3"');
+    expect(p.files).not.toContain('class="file"');
+    expect(p.top).toContain('data-action="acceptAll"');
+    expect(p.bar).toBe('');
+  });
+});

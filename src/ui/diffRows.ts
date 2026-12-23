@@ -93,3 +93,18 @@ export function currentFromHunks(baseText: string, hunks: readonly Hunk[]): stri
   out.push(...base.slice(bi));
   return out.join('');
 }
+
+/**
+ * The part of both texts that the page needs colors for: up to the last line shown. The start stays, because a comment or
+ * string can begin far above. Only removed lines take their colors from the base; '' when a side needs none.
+ */
+export function shownTexts(rows: readonly DiffRow[], base: string, cur: string): { base: string; cur: string } {
+  let oldNo = 0;
+  let newNo = 0;
+  for (const r of rows) {
+    if (r.kind === 'del') oldNo = Math.max(oldNo, r.oldNo);
+    else if (r.kind === 'ctx' || r.kind === 'add') newNo = Math.max(newNo, r.newNo);
+  }
+  const upTo = (text: string, n: number) => (n === 0 ? '' : splitLinesKeepEnds(text).slice(0, n).join(''));
+  return { base: upTo(base, oldNo), cur: upTo(cur, newNo) };
+}

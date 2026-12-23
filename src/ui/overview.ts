@@ -1,26 +1,18 @@
 import * as crypto from 'node:crypto';
 import * as vscode from 'vscode';
 import * as path from 'node:path';
-import { currentFromHunks } from './diffRows';
+import { currentFromHunks, shownTexts } from './diffRows';
 import type { PageHighlighter, ThemeSource } from './highlight';
 import { highlightInTurn } from './highlightQueue';
 import type { HistoryFeed } from './historyFeed';
 import type { StoreSet } from './stores';
-import { buildOverviewModel, renderOverviewHtml, renderOverviewParts, type OverviewKeys, type OverviewModel } from './overviewModel';
+import { buildOverviewModel, renderOverviewHtml, renderOverviewParts, type LoadingState, type OverviewKeys, type OverviewModel } from './overviewModel';
 
 const CLOSE_DELAY_MS = 1500;
-/** The user who opens the tab gets a message when its colors take longer than this. */
-const PREPARE_NOTE_MS = 500;
+/** Least time between two steps of the progress bar. */
+const PROGRESS_MS = 150;
 
 type Sources = Map<string, { base: string; cur: string; relPath: string }>;
-
-/** The tab is about to open: its code is being colored. */
-interface Opening {
-  background: boolean;
-  /** The pending files or the theme changed meanwhile. */
-  changed: boolean;
-  done: Promise<void>;
-}
 
 const COMMANDS = new Map<string, string>([
   ['accept', 'claudeReview.acceptFile'],
@@ -47,7 +39,8 @@ const HUNK_COMMANDS = new Map<string, string>([
  */
 export class OverviewPanel implements vscode.Disposable {
   private panel: vscode.WebviewPanel | undefined;
-  private opening: Opening | undefined;
+  /** A new tab shows a progress bar until all its code is colored; undefined once the changes were shown. */
+  private loading: LoadingState | undefined;
   private closeTimer: NodeJS.Timeout | undefined;
   private lastHtml = '';
   /** Parts key of the HTML the page was loaded from, and the latest parts (resent when a reloaded page is behind). */
@@ -101,58 +94,10 @@ export class OverviewPanel implements vscode.Disposable {
 
   /**
    * Open the tab, or reveal and refresh it when already open. It always opens as a tab in the active editor group
-   * (no split); `background` (auto-open on Stop) leaves keyboard focus where it was. A new tab opens when all its code
-   * is colored; meanwhile Keep All and Undo All work from the other views.
+   * (no split); `background` (auto-open on Stop) leaves keyboard focus where it was. A new tab shows a progress bar
+   * until its code is colored; Keep All and Undo All work meanwhile.
    */
   show(background = false): void {
-    if (this.panel) return this.open(background);
-    if (this.opening) {
-      if (background || !this.opening.background) return;
-      this.opening.background = false; // now the user asks for it
-      this.noteOpening(this.opening);
-      return;
-    }
-    if (this.set.running || this.build().missing.length === 0) return this.open(background);
-    const opening: Opening = { background, changed: false, done: Promise.resolve() };
-    this.opening = opening;
-    opening.done = this.prepare(opening)
-      .catch((e) => this.log(`review tab: coloring failed: ${e instanceof Error ? e.message : String(e)}`))
-      .then(() => {
-        if (this.opening !== opening) return;
-        this.opening = undefined;
-        // Kept or undone meanwhile, or a new prompt runs (its own Stop opens the tab): nothing to pop up for.
-        if (opening.background && (this.set.running || this.set.shown().length === 0)) return;
-        this.open(opening.background);
-      });
-    this.noteOpening(opening);
-  }
-
-  /** Color all code of the page into the highlighter's cache; again for what changes meanwhile. Not while Claude runs. */
-  private async prepare(opening: Opening): Promise<void> {
-    do {
-      opening.changed = false;
-      if (this.set.running) return;
-      const { missing } = this.build();
-      if (missing.length === 0) return;
-      const hl = this.highlighter!;
-      const isCurrent = () => this.opening === opening && !opening.changed;
-      await highlightInTurn(missing, (text, relPath) => hl.lines(text, relPath), isCurrent, () => this.set.busy);
-    } while (this.opening === opening && opening.changed);
-  }
-
-  /** Say why no tab is there yet: in the status bar, and as a message for a user who waits for it. */
-  private noteOpening(opening: Opening): void {
-    const title = 'Claude Review: preparing the review page…';
-    if (opening.background) {
-      void vscode.window.withProgress({ location: vscode.ProgressLocation.Window, title }, () => opening.done);
-      return;
-    }
-    setTimeout(() => {
-      if (this.opening === opening) void vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title }, () => opening.done);
-    }, PREPARE_NOTE_MS);
-  }
-
-  private open(background: boolean): void {
     if (this.panel) {
       this.panel.reveal(undefined, background);
     } else {
@@ -163,6 +108,7 @@ export class OverviewPanel implements vscode.Disposable {
         { enableScripts: true, retainContextWhenHidden: true },
       );
       this.panel = panel;
+      this.loading = { done: 0, total: 0 };
       this.lastHtml = '';
       this.loadedHtml = '';
       this.lastParts = undefined;
@@ -249,7 +195,6 @@ export class OverviewPanel implements vscode.Disposable {
     this.clearTimer();
     const p = this.panel;
     this.panel = undefined;
-    this.opening = undefined;
     p?.dispose();
   }
 
@@ -278,29 +223,46 @@ export class OverviewPanel implements vscode.Disposable {
   }
 
   private refresh(): void {
-    if (this.opening) this.opening.changed = true;
     const panel = this.panel;
     if (!panel) return;
     const { model, sources, missing } = this.build();
     // A section that is gone cannot be closed by the user any more.
     for (const key of this.openHistory) if (!model.history.some((h) => h.folderKey === key)) this.openHistory.delete(key);
-    this.publish(model, panel);
     // Tokenizing is synchronous on the shared extension host: not while Claude is still editing. Stop refreshes.
     if (missing.length > 0 && !this.set.running) {
+      if (this.loading) {
+        const total = Math.max(this.loading.total, missing.length); // a change meanwhile starts again with what is left
+        this.loading = { done: total - missing.length, total };
+      }
+      this.publish(model, panel);
       // Highlight in the background, then re-render once (only if nothing newer was rendered meanwhile).
       const gen = ++this.generation;
       const hl = this.highlighter!;
       const isCurrent = () => gen === this.generation && this.panel === panel;
-      void highlightInTurn(missing, (text, relPath) => hl.lines(text, relPath), isCurrent, () => this.set.busy).then((done) => {
+      let shownAt = Date.now();
+      const highlight = async (text: string, relPath: string) => {
+        await hl.lines(text, relPath);
+        if (!this.loading || !isCurrent()) return;
+        this.loading = { ...this.loading, done: this.loading.done + 1 };
+        if (Date.now() - shownAt < PROGRESS_MS) return;
+        shownAt = Date.now();
+        this.publish(model, panel);
+      };
+      void highlightInTurn(missing, highlight, isCurrent, () => this.set.busy).then((done) => {
         if (hl.lastError) {
           this.log(`review tab: highlighting failed: ${hl.lastError}`);
           hl.lastError = undefined;
         }
         if (!done) return;
+        this.loading = undefined;
         this.attachHighlights(model, sources);
         this.publish(model, panel);
       });
-    } else this.generation++;
+    } else {
+      this.generation++;
+      this.loading = undefined;
+      this.publish(model, panel);
+    }
     if (model.fileCount > 0 || model.hiddenBinaryCount > 0) {
       this.hadFiles = true;
       this.clearTimer();
@@ -341,8 +303,9 @@ export class OverviewPanel implements vscode.Disposable {
       for (const r of [...g.rows, ...g.binaries]) {
         const src = sources.get(`${r.folderKey}\u0000${r.relPath}`);
         if (!src || r.diff.length === 0) continue;
-        for (const text of [src.base, src.cur]) if (!hl.has(text, src.relPath)) missing.push([text, src.relPath]);
-        r.hl = { base: hl.cached(src.base, src.relPath), cur: hl.cached(src.cur, src.relPath) };
+        const shown = shownTexts(r.diff, src.base, src.cur);
+        for (const text of [shown.base, shown.cur]) if (text && !hl.has(text, src.relPath)) missing.push([text, src.relPath]);
+        r.hl = { base: hl.cached(shown.base, src.relPath), cur: hl.cached(shown.cur, src.relPath) };
       }
     }
     return missing;
@@ -350,11 +313,11 @@ export class OverviewPanel implements vscode.Disposable {
 
   private publish(model: OverviewModel, panel: vscode.WebviewPanel): void {
     const css = this.highlighter?.css() ?? '';
-    const parts = renderOverviewParts(model, this.keys, css);
+    const parts = renderOverviewParts(model, this.keys, css, this.loading);
     const key = JSON.stringify(parts);
     if (key === this.lastHtml) return;
     if (!this.lastHtml) this.nonce = crypto.randomBytes(16).toString('base64');
-    this.fullHtml = renderOverviewHtml(model, this.nonce, panel.webview.cspSource, this.keys, css);
+    this.fullHtml = renderOverviewHtml(model, this.nonce, panel.webview.cspSource, this.keys, css, this.loading);
     this.lastParts = parts;
     // First render sets the page; later ones patch it in place so scroll and the current change survive.
     if (!this.lastHtml) {

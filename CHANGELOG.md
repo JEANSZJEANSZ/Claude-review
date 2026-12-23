@@ -17,8 +17,8 @@
 - Fixed: the review stopped working when a changed file was replaced by a folder.
 - Fixed: right after a prompt that changed many files, Keep All could take many seconds, because the Review tab was still
   coloring the code. Coloring now pauses while you keep, undo or restore.
-- The Review tab opens once all its code is colored, instead of showing plain code first. The status bar shows when it is
-  being prepared.
+- A new Review tab shows a progress bar until all its code is colored, instead of showing plain code first. Coloring is
+  faster: it stops at the last line the tab shows.
 
 ## 0.6.1
 
