@@ -1412,7 +1412,7 @@ describe('timeout notices and warm-up', () => {
     await snapshot(proj, storage);
     let spawned = 0;
     const spawnWarm = () => (spawned++, process.pid);
-    await snapshotAll(proj, storage, { snapshotBudgetMs: 1, spawnWarm }); // dies before ls-files: count unknown
+    await snapshotAll(proj, storage, { snapshotBudgetMs: 0, spawnWarm }); // dies before ls-files, also on a fast machine: count unknown
     expect(spawned).toBe(0);
     expect(existsSync(warmFile())).toBe(false);
     write('b.ts', 'v0');

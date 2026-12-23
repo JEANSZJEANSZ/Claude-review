@@ -31,6 +31,9 @@ You need VS Code 1.90 or newer, [Claude Code](https://claude.com/product/claude-
 3. Open your project and run **Claude Review: Enable for this Workspace** from the Command Palette (`Ctrl+Shift+P`).
    It shows what it adds to `.claude/settings.local.json` and asks before it writes.
 
+**No changes show up?** Run **Claude Review: Check Setup**. It says what works on this machine and what is missing.
+On a remote server, the extension must be installed on the server too, through VS Code's Remote - SSH.
+
 Claude Review checks for updates and tells you when there is a new version.
 
 ## Use it

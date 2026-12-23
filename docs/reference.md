@@ -400,6 +400,8 @@ changes you did not agree to delete is put back instead of deleted. Clean Up Sto
   Enable stops with an error and does not modify the file. Fix the file to plain JSON, then run Enable again.
 - **Requires `node` on `PATH`.** The hooks run as `node -e "…" -- "…/dist/hook.js" --claude-review <Event>`. If the
   extension folder is gone (for example, the extension was deleted by hand), the hook does nothing and shows no error.
+  **Claude Review: Check Setup** tests this: it runs the hook commands in a throwaway folder and writes a report, without
+  file paths, to the Output panel. It does not call Claude and does not touch your project.
 - **Creation-time probe file.** The first time a folder needs it on a device, shell tracking creates and deletes a
   short file named `.claude-review-probe-<pid>-<random>` in the workspace folder, to test whether file creation times
   are reliable. The result is kept in `fs-probe.json` under the storage root, so this happens once per device (some

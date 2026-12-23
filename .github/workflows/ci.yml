@@ -1,6 +1,4 @@
 # Tests on Windows, Linux and macOS.
-# While the repo is private, a macOS minute costs 10 Linux minutes and a Windows minute costs 2.
-# So Windows and Linux run on every push (and on pull requests from forks); macOS runs only on main, on release/** and on a manual start.
 name: CI
 
 on:
@@ -13,7 +11,7 @@ permissions:
   contents: read
 
 # A newer run of the same branch (or the same pull request) cancels the older one.
-# The event is part of the name, so a push does not cancel a manual run and its macOS minutes.
+# The event is part of the name, so a push does not cancel a manual run.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
@@ -29,8 +27,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # `matrix` is not available in a job-level `if`, so the list itself depends on the trigger.
-        os: ${{ (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/')))) && fromJSON('["ubuntu-latest", "windows-latest", "macos-latest"]') || fromJSON('["ubuntu-latest", "windows-latest"]') }}
+        os: [ubuntu-latest, windows-latest, macos-latest]
     steps:
       - uses: actions/checkout@v5
         with:
@@ -61,9 +58,13 @@ jobs:
         id: install
         run: npm ci
 
-      # The next steps all run, also after a failure in one of them: one paid run then shows every problem.
+      # The next steps all run, also after a failure in one of them: one run then shows every problem.
       - name: Type check
         run: npx tsc --noEmit -p tsconfig.json
+
+      - name: Watch probe (temporary)
+        if: ${{ runner.os == 'macOS' }}
+        run: node scripts/tmp-watch-probe.mjs
 
       - name: Unit tests
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
@@ -72,8 +73,15 @@ jobs:
       # VS Code needs a screen. The Linux machines have none, so xvfb provides a virtual one.
       - name: Integration tests (Linux)
         if: ${{ !cancelled() && steps.install.outcome == 'success' && runner.os == 'Linux' }}
-        run: xvfb-run -a npm run test:int
+        shell: bash # with pipefail: tee does not hide a failure
+        run: xvfb-run -a npm run test:int 2>&1 | tee integration.log
 
       - name: Integration tests
         if: ${{ !cancelled() && steps.install.outcome == 'success' && runner.os != 'Linux' }}
-        run: npm run test:int
+        shell: bash
+        run: npm run test:int 2>&1 | tee integration.log
+
+      # Logs need a GitHub login; annotations do not.
+      - name: Show the failed integration tests
+        if: ${{ failure() && steps.install.outcome == 'success' }}
+        run: node scripts/annotate-failures.mjs integration.log

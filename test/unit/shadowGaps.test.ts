@@ -37,7 +37,11 @@ vi.mock('node:child_process', async (importOriginal) => {
     if (inject.afterAdd && args.includes('-A')) {
       const then = inject.afterAdd;
       inject.afterAdd = undefined;
-      return real(file, args, options, (...r: unknown[]) => (then(), (cb as (...a: unknown[]) => void)(...r)));
+      return real(file, args, options, (...r: unknown[]) => {
+        then();
+        // A write less than 50 ms before the command starts counts as unsure (START_SLACK_MS): the rest of a snapshot can be faster than that.
+        setTimeout(() => (cb as (...a: unknown[]) => void)(...r), 120);
+      });
     }
     return real(file, args, options, cb);
   };

@@ -1,0 +1,37 @@
+import * as path from 'node:path';
+import * as vscode from 'vscode';
+import { checkFolder, checkPrograms, checkStorage, countProblems, formatReport, runProgram, type Section, trialRun } from '../install/checkSetup';
+
+const SYSTEMS: Partial<Record<NodeJS.Platform, string>> = { win32: 'Windows', darwin: 'macOS', linux: 'Linux' };
+
+async function check(ctx: vscode.ExtensionContext): Promise<Section[]> {
+  const system = SYSTEMS[process.platform] ?? process.platform;
+  const { node, git } = await checkPrograms(runProgram);
+  const trial = node.status === 'ok' ? await trialRun(path.join(ctx.extensionPath, 'dist', 'hook.js'), runProgram, git.status === 'ok') : [];
+  const machine: Section = {
+    title: `This machine (${system}${vscode.env.remoteName ? `, remote: ${vscode.env.remoteName}` : ''}), Claude Review ${ctx.extension.packageJSON?.version ?? ''}`,
+    checks: [node, git, checkStorage(), ...trial],
+  };
+  const folders = (vscode.workspace.workspaceFolders ?? []).filter((f) => f.uri.scheme === 'file');
+  if (folders.length === 0) {
+    return [machine, { title: 'Folder', checks: [{ status: 'info', text: 'No folder is open.', fix: 'Open your project folder, then check again.' }] }];
+  }
+  return [machine, ...folders.map((f) => ({ title: `Folder ${f.name}`, checks: checkFolder(f.uri.fsPath, ctx.extensionPath) }))];
+}
+
+/** "Claude Review: Check Setup". Returns the report, for tests. */
+export function registerCheckSetup(ctx: vscode.ExtensionContext, out: vscode.OutputChannel): void {
+  ctx.subscriptions.push(
+    vscode.commands.registerCommand('claudeReview.checkSetup', async (): Promise<Section[]> => {
+      const sections = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'Claude Review: checking the setup...' }, () => check(ctx));
+      out.appendLine('');
+      out.appendLine('--- Check Setup ---');
+      for (const line of formatReport(sections)) out.appendLine(line);
+      out.show(true);
+      const n = countProblems(sections);
+      if (n === 0) void vscode.window.showInformationMessage('Claude Review: no setup problems found. The details are in the Output panel.');
+      else void vscode.window.showWarningMessage(`Claude Review: ${n} setup problem${n === 1 ? '' : 's'} found. The Output panel says what to do.`);
+      return sections;
+    }),
+  );
+}

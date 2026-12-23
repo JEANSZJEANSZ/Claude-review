@@ -6,6 +6,7 @@ import { registerHistorySummary } from './history/aiSummary';
 import { registerInstaller } from './install/installer';
 import { isEnabled, parseSettings } from './install/settings';
 import { storageDirFor } from './shared/paths';
+import { registerCheckSetup } from './ui/checkSetupCommand';
 import { BASELINE_SCHEME, BaselineContentProvider } from './ui/baselineProvider';
 import { CHAT_BAR_VIEWS, ChatBarProvider, trackClaudeCode } from './ui/chatBar';
 import { HunkCodeLensProvider, HunkHoverProvider } from './ui/codeLens';
@@ -126,6 +127,8 @@ export function activate(ctx: vscode.ExtensionContext) {
   } catch (e) {
     out.appendLine(`activation error: ${e instanceof Error ? e.stack ?? e.message : String(e)}`);
   }
+
+  registerCheckSetup(ctx, out); // on its own: it must also work when the rest does not
 
   try {
     registerUpdater(ctx, out);

@@ -564,10 +564,10 @@ describe('otherVersionPresent (vscode:uninstall during an update)', () => {
     mk(tmp, 'marqochocolate.claude-review-0.5.0');
     expect(otherVersionPresent(ours)).toBe(true);
   });
-  it('is case-insensitive on Windows (a differently cased publisher prefix)', () => {
+  it('ignores the letter case of the extension id, as VS Code does', () => {
     const ours = mk(tmp, 'MarqoChocolate.claude-review-0.6.0');
     mk(tmp, 'marqochocolate.claude-review-0.7.0');
-    expect(otherVersionPresent(ours)).toBe(process.platform === 'win32');
+    expect(otherVersionPresent(ours)).toBe(true);
   });
   it('ignores a sibling listed in .obsolete (case-insensitive on Windows); a live sibling still counts', () => {
     const ours = mk(tmp, 'marqochocolate.claude-review-0.6.0');

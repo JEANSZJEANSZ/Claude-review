@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- New command **Claude Review: Check Setup**. It tests Node.js, Git, the storage folder and the hooks on this machine,
+  records two changes in a throwaway folder, and says in plain words what is missing. Use it where no changes show up,
+  for example on a remote server.
+
 ## 0.7.0
 
 - New: **History**. Go back to the files as they were before an earlier prompt, also when the changes came from a shell

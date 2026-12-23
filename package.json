@@ -54,6 +54,10 @@
         "title": "Claude Review: Disable for this Workspace"
       },
       {
+        "command": "claudeReview.checkSetup",
+        "title": "Claude Review: Check Setup"
+      },
+      {
         "command": "claudeReview.cleanUpStorage",
         "title": "Claude Review: Clean Up Storage"
       },

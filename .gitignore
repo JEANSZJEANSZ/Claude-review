@@ -6,3 +6,4 @@ out/
 .superpowers/
 release/
 .wrangler/
+integration.log
