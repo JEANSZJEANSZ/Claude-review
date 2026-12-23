@@ -197,6 +197,7 @@ suite('hunk review', () => {
 
   test('acceptHunk then nextHunk moves cursor to remaining hunk', async () => {
     await simulateClaude({ modify: 'a.txt', from: '1\n2\n3\n4\n', to: 'X\n2\n3\nY\n' });
+    await loadDoc('a.txt'); // the cursor cannot go to a line that a stale document does not have
     await vscode.commands.executeCommand('claudeReview.openFile', 'a.txt');
     await waitFor(() => vscode.window.activeTextEditor?.document.uri.scheme === 'file');
     const ed = vscode.window.activeTextEditor!;
