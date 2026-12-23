@@ -721,8 +721,8 @@ async function lockedOrAnyway(dir: string, what: string, shadowLog: (m: string) 
 }
 
 /**
- * Capture-time span (epoch ms, inclusive) of this session's changes in one other folder.
- * Remove in 0.8.0 (copies without sessionId): KeepWindow.own, prevTurn windows and carry below.
+ * Capture-time span (epoch ms, inclusive) of this session's changes in one other folder. A prompt with a session id keeps
+ * its copies there by id, whenever they were captured; the span chooses the copies only for a prompt without one.
  */
 interface KeepWindow {
   from: number;
@@ -735,7 +735,6 @@ interface KeepWindow {
  * Other folders whose pending changes this session made in its previous, finished turn, with when: only `prevTurn`
  * (recorded at Stop; `starts` widens a folder carried over from an interrupted turn). `linked` left over at
  * UserPromptSubmit means that turn never reached Stop (Esc): those folders get no window here (unlock only, see `carry`).
- * Remove in 0.8.0 (copies without sessionId).
  */
 export function linkedKeepWindows(st: ReviewState): Map<string, KeepWindow> {
   const out = new Map<string, KeepWindow>();
@@ -747,7 +746,6 @@ export function linkedKeepWindows(st: ReviewState): Map<string, KeepWindow> {
 /**
  * At UserPromptSubmit: the interrupted turn's leftover links (and any older carry) to remember until the next Stop.
  * Undefined when nothing is left over, or when the interrupted turn has no recorded start (then unlock only).
- * Remove in 0.8.0 (copies without sessionId).
  */
 export function nextCarry(st: ReviewState, sessionId?: string): ReviewState['carry'] {
   const begun = startOf(st, sessionId);
@@ -785,8 +783,9 @@ function autoKeptLine(n: number): string {
 /**
  * UserPromptSubmit, under the session folder's lock: keep the pending changes of this session (id) that are not from an
  * unfinished turn of its own (Esc, an API error, a crash, a prompt during the turn): those stay pending and roll into
- * the new review until a turn ends normally. Another session's copies stay. Copies without an id (0.4.x) also stay when
- * captured after a turn began that is still marked running here. No recorded start: keep nothing.
+ * the new review until a turn ends normally. Another session's copies stay, and so do copies without an id (made before
+ * 0.6.0). A prompt without a session id treats every copy alike, by the folder's running turn. No recorded start: keep
+ * nothing.
  * While a shell call of another session is open, what was captured since it began waits for a later prompt: that call's
  * diff would only find those files again and show them as the other session's changes. A copy that an unfinished turn of
  * any session needs (stillNeeded) waits too.
@@ -794,13 +793,11 @@ function autoKeptLine(n: number): string {
 async function autoKeepSession(sd: string, deadline: number, shadowLog: (m: string) => void, sessionId?: string): Promise<void> {
   try {
     const st = await readState(sd);
-    const own = pendingSince(st, sessionId);
+    const own = pendingSince(st, sessionId); // without a session id: the folder's
     const folder = pendingSince(st);
-    // Remove in 0.8.0 (copies without sessionId): they stay pending by either rule.
-    const noId = earlier(own, folder);
     if (folder !== undefined) {
       const who = st.lockedBy ? ` (session ${st.lockedBy})` : '';
-      if (own === 0 && noId === 0) {
+      if (own === 0) {
         shadowLog(`a turn is still running here${who} with no recorded start; pending changes were not auto-kept`);
         return;
       }
@@ -808,8 +805,9 @@ async function autoKeepSession(sd: string, deadline: number, shadowLog: (m: stri
     } else if (own !== undefined) shadowLog('the previous turn did not end normally; its changes stay pending');
     const rival = rivalCall(st.calls, st.turns, sessionId, Date.now())?.startedAt;
     if (rival !== undefined) shadowLog('a shell call of another session is open; changes since it began stay pending for now');
-    const before = (since: number | undefined) => (since === undefined ? undefined : (t: number | undefined) => t !== undefined && t < since);
-    const r = await keepPendingBaselines(sd, { capturedIn: before(earlier(noId, rival)), ownCapturedIn: before(earlier(own, rival)), neededBy: stillNeeded, deadline, log: shadowLog, sessionId });
+    const since = earlier(own, rival);
+    const inTime = since === undefined ? undefined : (t: number | undefined) => t !== undefined && t < since;
+    const r = await keepPendingBaselines(sd, { capturedIn: inTime, ownCapturedIn: inTime, neededBy: stillNeeded, deadline, log: shadowLog, sessionId });
     if (r.kept > 0 || r.failed > 0) shadowLog(autoKeptLine(r.kept) + (r.failed > 0 ? `; ${r.failed} could not be kept` : ''));
   } catch (e) {
     shadowLog(`auto-keep failed (${sd}): ${(e as Error)?.message ?? String(e)}`);
@@ -817,10 +815,10 @@ async function autoKeepSession(sd: string, deadline: number, shadowLog: (m: stri
 }
 
 /**
- * UserPromptSubmit, under `dir`'s lock: keep the baselines this session captured in another folder during `win`. A
- * folder now running a session other than this one is left alone; a turn of the folder's own that began inside the
- * window ends it (its changes are its own). `ownSince`: this session's own copies captured at or after it are from an
- * unfinished turn and stay pending. Returns true when some have to wait for another session (its open shell call, or a
+ * UserPromptSubmit, under `dir`'s lock: keep this session's baselines in another folder it worked in; without a session
+ * id, the baselines captured there during `win`. A folder now running a session other than this one is left alone; a
+ * turn of the folder's own that began inside the window ends it (its changes are its own). `ownSince`: this session's
+ * own copies captured at or after it are from an unfinished turn and stay pending. Returns true when some have to wait for another session (its open shell call, or a
  * file it changed too, see autoKeepSession): the folder has to be looked at again.
  */
 async function autoKeepLinked(dir: string, sd: string, win: KeepWindow, deadline: number, shadowLog: (m: string) => void, sessionId?: string, ownSince?: number): Promise<boolean> {
@@ -835,11 +833,8 @@ async function autoKeepLinked(dir: string, sd: string, win: KeepWindow, deadline
     let to = rival === undefined ? win.to : Math.min(win.to, rival - 1);
     // A later turn start here ends the window, unless it is this session's own turn (a carried folder edited again).
     if (st.lockedBy !== sd && st.turnStartedAt && st.turnStartedAt > win.from && st.turnStartedAt !== win.own) to = Math.min(to, st.turnStartedAt - 1);
-    let capturedIn = (t: number | undefined) => t !== undefined && t >= win.from && t <= to; // remove in 0.8.0 (copies without sessionId)
-    if (to < win.from) {
-      if (!sessionId) return rival !== undefined;
-      capturedIn = () => false; // empty window: only this session's own copies (by id)
-    }
+    if (!sessionId && to < win.from) return rival !== undefined; // an empty window, and no id to keep copies by
+    const capturedIn = (t: number | undefined) => t !== undefined && t >= win.from && t <= to;
     const ownCapturedIn = since === undefined ? undefined : (t: number | undefined) => t !== undefined && t < since;
     let held = false;
     const neededBy = async (file: string, rec: Partial<BaselineRecord>) => {
