@@ -245,7 +245,15 @@ suite('inline edit', () => {
       assert.strictEqual(shown.length, 1);
     } finally {
       await vscode.commands.executeCommand('workbench.action.closeAllEditors');
-      fs.rmSync(dir, { recursive: true, force: true });
+      // On Windows the folder can stay held for a moment after its file was closed.
+      await waitFor(() => {
+        try {
+          fs.rmSync(dir, { recursive: true, force: true });
+          return true;
+        } catch {
+          return false;
+        }
+      });
     }
   });
 

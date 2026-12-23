@@ -73,7 +73,9 @@ async function waitFor(predicate: () => boolean | Promise<boolean>, timeoutMs = 
   }
 }
 
-suite('storage Disable', () => {
+suite('storage Disable', function () {
+  // freshClaudeDir alone may wait 15 seconds for Windows to let go of a deleted folder.
+  this.timeout(60_000);
   const w = vscode.window as any;
   const realInfo = w.showInformationMessage;
   const realWarn = w.showWarningMessage;
