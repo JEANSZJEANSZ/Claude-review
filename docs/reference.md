@@ -39,7 +39,7 @@ All the details behind the [README](../README.md): how changes are captured, wha
 - **After Esc or an API error.** With Claude Code 2.1.335 or later the review unlocks right away, so you can Keep or
   Undo at once. Older versions do not report an interrupted turn: the review stays locked until the next turn in this
   folder ends normally, or until you unlock it (see "Stale review and Unlock"). The version of the Claude Code extension
-  in this editor counts; with only the Claude Code CLI, the rules for older versions apply.
+  in this editor counts; without the extension, that of the Claude Code CLI.
   With every version, the interrupted turn's changes are not auto-kept by the next prompt: they stay pending and show
   together with that prompt's changes, until the first prompt after a turn that ends normally. This also holds after
   several interruptions in a row, and in other open folders that turn changed.
