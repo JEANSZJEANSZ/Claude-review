@@ -13,6 +13,29 @@ export function settingsFilePath(projectDir: string): string {
   return path.join(projectDir, '.claude', 'settings.local.json');
 }
 
+/**
+ * The part of the settings path that is a link leading out of the project, else undefined. A downloaded project could
+ * point it at the user's own settings. The project folder itself may be reached through a link.
+ */
+export function linkLeavingProject(projectDir: string): string | undefined {
+  for (const name of ['.claude', '.claude/settings.local.json']) {
+    const at = path.join(projectDir, name);
+    try {
+      if (!fs.lstatSync(at).isSymbolicLink()) continue;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === 'ENOENT') continue;
+      return name;
+    }
+    try {
+      const rel = path.relative(fs.realpathSync(projectDir), fs.realpathSync(at));
+      if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) return name;
+    } catch {
+      return name; // where it leads cannot be known
+    }
+  }
+  return undefined;
+}
+
 export function normPath(p: string): string {
   const s = p.replace(/\\/g, '/');
   return isWin ? s.toLowerCase() : s;
