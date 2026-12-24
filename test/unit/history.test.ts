@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, test } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { encodeContent } from '../../src/hook/capture';
 import { contentTime, copyPath, cutPrompt, historyDir, isTurnId, parseTurnRecord, removedPendingPath, restoreIdOf, summaryPath, turnIdOf, turnPath } from '../../src/shared/history';
 import { storageDirFor } from '../../src/shared/paths';
@@ -315,27 +315,29 @@ describe('HistoryFeed: changes without a new state', () => {
 
   test('on Linux it watches the history folder itself, also after it was deleted', async () => {
     const f = make('linux');
+    const poll = { timeout: 15_000 }; // file events come late on a busy machine
+    const shows = (n: number) => vi.waitFor(() => expect(f.entries(folder)).toHaveLength(n), poll);
+    const watched = (...dirs: string[]) =>
+      vi.waitFor(() => expect([...(f as unknown as { watchers: Map<string, unknown> }).watchers.keys()]).toEqual(expect.arrayContaining(dirs)), poll);
     await wait();
     const first = turn(T, { 'a.txt': '1' }, null, restoreIdOf(T));
     await fire(); // the storage folder's watch reports the new history folder
+    await watched(historyDir(sd), path.dirname(turnPath(sd, first)));
     expect(f.entries(folder)).toHaveLength(0);
     put(turnPath(sd, first), JSON.stringify({ version: 1, turnId: first, kind: 'restore', startedAt: T, prompt: 'p' }));
-    await wait(); // no event from outside
-    expect(f.entries(folder)).toHaveLength(1);
+    await shows(1); // no event from outside
     turn(T + 1000, { 'a.txt': '2' });
-    await wait();
-    expect(f.entries(folder)).toHaveLength(2);
+    await shows(2);
     rmSync(historyDir(sd), { recursive: true, force: true });
-    await wait();
-    expect(f.entries(folder)).toHaveLength(0);
+    await shows(0);
     turn(T + 2000, { 'a.txt': '3' });
     await fire();
+    await watched(historyDir(sd));
     turn(T + 3000, { 'a.txt': '4' });
-    await wait();
-    expect(f.entries(folder)).toHaveLength(2);
+    await shows(2);
     f.dispose();
     rmSync(historyDir(sd), { recursive: true, force: true });
-  });
+  }, 60_000);
 });
 
 test('readAfter: a copy is never older than its turn', async () => {
