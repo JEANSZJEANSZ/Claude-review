@@ -3,6 +3,7 @@
 import { plural } from '../shared/plural';
 import type { RestorePlan, RestoreResult } from '../store/restore';
 import type { TurnRecord } from '../shared/types';
+import { noLinks } from './noLinks';
 
 export const RESTORE_ALL = 'Restore all';
 export const SKIP_EDITED = 'Restore, skip edited files';
@@ -30,9 +31,6 @@ export interface Question {
   detail: string;
   buttons: string[];
 }
-
-/** Notifications turn `[text](link)` into a link, and a prompt or a file name must not make one. */
-const noLinks = (text: string): string => text.replace(/\]\(/g, '] (');
 
 /** One short line, for titles and labels. */
 export function oneLine(text: string): string {

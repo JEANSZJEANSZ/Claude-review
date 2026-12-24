@@ -5,12 +5,15 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { storageRoot } from '../shared/paths';
+import { noLinks } from '../ui/noLinks';
 import type { StoreSet } from '../ui/stores';
 import { findClaude, NOT_FOUND } from './claudeCli';
 import { generateMessage, NO_CHANGES, type GenerateResult } from './generate';
 import { pickRepo } from './pickRepo';
+import { whichOnPath } from './which';
 
 export { pickRepo } from './pickRepo';
+export { whichOnPath } from './which';
 
 export const COMMAND_ID = 'claudeReview.generateCommitMessage';
 export const GIT_UNAVAILABLE = 'Git extension is not available.';
@@ -49,22 +52,6 @@ const defaultConfirm = confirm;
 export function __setGenerateForTests(g?: Generator, answer?: 'Replace' | 'Keep mine'): void {
   generator = g ?? defaultGenerator;
   confirm = g && answer !== undefined ? () => Promise.resolve(answer) : defaultConfirm;
-}
-
-/** `name` in a PATH folder, or undefined. No shell, no `where`/`which` process. */
-export function whichOnPath(name: string): string | undefined {
-  for (const entry of (process.env.PATH ?? '').split(path.delimiter)) {
-    // Windows PATH entries may be quoted ("C:\Program Files\x"); empty entries are skipped.
-    const dir = entry.replace(/^"|"$/g, '');
-    if (!dir) continue;
-    const candidate = path.join(dir, name);
-    try {
-      if (fs.statSync(candidate).isFile()) return candidate;
-    } catch {
-      // not here
-    }
-  }
-  return undefined;
 }
 
 function readText(p: string): string | undefined {
@@ -152,7 +139,7 @@ export async function runGenerateCommitMessage(set: StoreSet, out: vscode.Output
       void vscode.window.showInformationMessage(error);
       return;
     }
-    void vscode.window.showErrorMessage(error, 'Show Log').then((pick) => {
+    void vscode.window.showErrorMessage(noLinks(error), 'Show Log').then((pick) => {
       if (pick === 'Show Log') out.show(true);
     });
   };

@@ -1,5 +1,6 @@
 // Asks Claude to rewrite one selection. No `vscode` import.
 import { runClaude, type ClaudeBin } from '../commitMsg/claudeCli';
+import { noLinks } from '../ui/noLinks';
 import { MAX_EXPLANATION, SCHEMA, SYSTEM_PROMPT, userPrompt } from './prompt';
 
 export interface InlineEditRequest {
@@ -25,6 +26,9 @@ export interface InlineEditDeps {
 
 const TIMEOUT_MS = 120_000;
 const UNUSABLE = 'Claude returned an unusable answer. Try again.';
+
+/** The message when the answer equals the selection. The explanation is Claude's text about the code. */
+export const nothingChanged = (explanation: string): string => noLinks(`Claude changed nothing. ${explanation}`.trim());
 
 const lf = (text: string): string => text.replace(/\r\n/g, '\n');
 const indentOf = (line: string): string => /^[ \t]*/.exec(line)![0];

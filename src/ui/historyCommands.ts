@@ -9,6 +9,7 @@ import { ReviewLockedError, type ReviewStore } from '../store/store';
 import { copyText, historyUri } from './checkpointProvider';
 import { MSG_LOCKED } from './commands';
 import type { HistoryFeed, HistoryRef } from './historyFeed';
+import { noLinks } from './noLinks';
 import {
   nothingText,
   pickItem,
@@ -76,7 +77,7 @@ export function registerHistoryCommands(ctx: vscode.ExtensionContext, stores: St
         await fn(...args);
       } catch (e) {
         log(e);
-        void vscode.window.showErrorMessage(`Claude Review: ${errText(e)}`);
+        void vscode.window.showErrorMessage(noLinks(`Claude Review: ${errText(e)}`));
       }
     };
 
@@ -167,7 +168,7 @@ export function registerHistoryCommands(ctx: vscode.ExtensionContext, stores: St
       }
     }
     if (ready.length === 0) {
-      void vscode.window.showErrorMessage(`Claude Review: cannot restore. ${unplanned.map((f) => f.message).join(' ')}`);
+      void vscode.window.showErrorMessage(noLinks(`Claude Review: cannot restore. ${unplanned.map((f) => f.message).join(' ')}`));
       return;
     }
 

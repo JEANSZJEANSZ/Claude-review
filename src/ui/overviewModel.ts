@@ -312,8 +312,13 @@ document.addEventListener('click', (e) => {
   if (a === 'prev') return step(-1);
   send(el);
 });
+// The letter on the key. Where the typed character is no Latin letter (Option changes it on a Mac, and so do other
+// alphabets), the key's position decides.
+function letterOf(e) {
+  return /^[a-z]$/i.test(e.key) ? e.key.toLowerCase() : (e.code || '').replace(/^Key/, '').toLowerCase();
+}
 document.addEventListener('keydown', (e) => {
-  const k = e.key.toLowerCase();
+  const k = letterOf(e);
   if (e.ctrlKey && e.altKey && !e.shiftKey && k === 'y') { e.preventDefault(); act('keepHunk'); }
   else if (e.ctrlKey && e.altKey && !e.shiftKey && k === 'n') { e.preventDefault(); act('undoHunk'); }
   else if (e.altKey && !e.ctrlKey && e.key === 'F5') { e.preventDefault(); step(e.shiftKey ? -1 : 1); }
@@ -421,7 +426,8 @@ function renderFile(r: OverviewRow, disabled: boolean, keys: OverviewKeys): stri
         body += chunk + lineHtml(row);
         chunk = '';
       } else if (row.kind === 'more') {
-        chunk += lineHtml(row).replace('DATA', data);
+        // A function: a file name may hold `$&` and the like, which a replacement text would expand.
+        chunk += lineHtml(row).replace('DATA', () => data);
       } else {
         // Context and changed lines join the next change's block (flushed at its `end`, or at the file end).
         chunk += lineHtml(row, r.hl);

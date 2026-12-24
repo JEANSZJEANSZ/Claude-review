@@ -3,6 +3,7 @@
 import { execFile } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { whichOnPath } from './which';
 
 export interface DiffInput {
   source: 'staged' | 'working';
@@ -200,20 +201,71 @@ export function envCopies(nameStatusZ: string): Set<string> {
   return out;
 }
 
+/**
+ * The repository is a folder that somebody may have downloaded, and its own `.git/config` can name programs that git runs.
+ * These switch that off: the file system monitor and hooks here, filters in `filterOverrides`, textconv and external diffs
+ * by the diff flags.
+ */
+const SAFE_CONFIG = ['-c', 'core.quotepath=off', '-c', 'core.fsmonitor=', '-c', 'core.hooksPath=/dev/null'];
+
+function execGit(repoRoot: string, args: string[]): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const git = whichOnPath(process.platform === 'win32' ? 'git.exe' : 'git');
+    if (!git) return reject(new Error('Git was not found. Install Git, then restart the editor.'));
+    // A partial clone fetches missing content by itself, with the programs its config names: no protocol is allowed.
+    const env = { ...process.env, GIT_ALLOW_PROTOCOL: 'none', GIT_NO_LAZY_FETCH: '1' };
+    execFile(
+      git,
+      [...SAFE_CONFIG, ...args],
+      { cwd: repoRoot, env, shell: false, windowsHide: true, maxBuffer: 64 * 1024 * 1024, encoding: 'utf8' },
+      (err, stdout, stderr) => {
+        if (err) reject(Object.assign(new Error(String(stderr).trim() || err.message), { exitCode: err.code }));
+        else resolve(String(stdout));
+      },
+    );
+  });
+}
+
+/** Git ends with 1 when no setting matches. */
+const noneFound = (e: unknown): string => {
+  if ((e as { exitCode?: unknown }).exitCode === 1) return '';
+  throw e;
+};
+
+/**
+ * `-c` arguments that switch off the filters which the repository's own config defines. Filters of the user's and the
+ * system's config (Git LFS as installed) stay.
+ */
+async function filterOverrides(repoRoot: string): Promise<string[]> {
+  const list = ['config', '--null', '--name-only', '--includes'];
+  const match = ['--get-regexp', '^filter\\.'];
+  let names: string[];
+  try {
+    const out = (await execGit(repoRoot, [...list, '--show-scope', ...match]).catch(noneFound)).split('\0');
+    names = out.filter((_, i) => i % 2 === 1 && (out[i - 1] === 'local' || out[i - 1] === 'worktree'));
+  } catch {
+    // Git before 2.26 cannot say where a setting comes from.
+    names = (await execGit(repoRoot, [...list, '--local', ...match]).catch(noneFound)).split('\0');
+  }
+  const drivers = new Set(
+    names.filter((n) => /\.(clean|smudge|process)$/.test(n)).map((n) => n.slice('filter.'.length, n.lastIndexOf('.'))),
+  );
+  return [...drivers].flatMap((d) => {
+    // `-c` splits at the first "=", so such a filter cannot be switched off.
+    if (d.includes('=')) {
+      throw new Error("This repository's git config runs a program on its files (a filter), so no commit message was written. Remove the filter from .git/config, or write the message yourself.");
+    }
+    return ['clean=', 'smudge=', 'process=', 'required=false'].flatMap((v) => ['-c', `filter.${d}.${v}`]);
+  });
+}
+
 /** Runs git with an args array and no shell. */
 export function runGit(repoRoot: string): (args: string[]) => Promise<string> {
-  return (args) =>
-    new Promise((resolve, reject) => {
-      execFile(
-        'git',
-        ['-c', 'core.quotepath=off', ...args],
-        { cwd: repoRoot, shell: false, windowsHide: true, maxBuffer: 64 * 1024 * 1024, encoding: 'utf8' },
-        (err, stdout, stderr) => {
-          if (err) reject(new Error(String(stderr).trim() || err.message));
-          else resolve(String(stdout));
-        },
-      );
-    });
+  let overrides: Promise<string[]> | undefined;
+  return async (args) => {
+    overrides ??= filterOverrides(repoRoot);
+    return execGit(repoRoot, [...(await overrides), ...args]);
+  };
 }
 
 function lines(text: string): string[] {
@@ -289,10 +341,13 @@ export function capList(items: string[], max: number, what = ''): string[] {
 // name) plus an add, never as a rename hunk whose context is the old content.
 // Fixed prefixes so user config (diff.noprefix, diff.mnemonicPrefix) cannot
 // change the paths the filters see.
-const DIFF_FLAGS = ['--no-color', '--no-ext-diff', '--no-renames', '--src-prefix=a/', '--dst-prefix=b/'];
-const STAT_FLAGS = ['--no-color', '--no-renames'];
+// No program of the project's config is run (external diff, textconv), and git does not look into a submodule's files,
+// which would read that folder's config too.
+const NO_PROGRAMS = ['--no-ext-diff', '--no-textconv', '--ignore-submodules=dirty', '--submodule=short'];
+const DIFF_FLAGS = ['--no-color', ...NO_PROGRAMS, '--no-renames', '--src-prefix=a/', '--dst-prefix=b/'];
+const STAT_FLAGS = ['--no-color', ...NO_PROGRAMS, '--no-renames'];
 // Only to find renames/copies of `.env*` files; never sent to the model.
-const RENAME_FLAGS = ['--name-status', '-z', '-M', '-C', '--find-copies-harder', '--no-ext-diff'];
+const RENAME_FLAGS = ['--name-status', '-z', '-M', '-C', '--find-copies-harder', ...NO_PROGRAMS];
 
 /**
  * Staged changes when anything is staged; otherwise unstaged changes plus
@@ -306,7 +361,7 @@ export async function collectDiff(
   // Avoid an unhandled rejection warning if an earlier await throws.
   recent.catch(() => undefined);
 
-  const staged = lines(await git(['diff', '--cached', '--name-only', '--no-renames']));
+  const staged = lines(await git(['diff', '--cached', '--name-only', '--no-renames', '--ignore-submodules=dirty']));
   if (staged.length > 0) {
     const stat = await git(['diff', '--cached', '--stat=200', ...STAT_FLAGS]);
     const raw = await git(['diff', '--cached', ...DIFF_FLAGS]);
@@ -315,7 +370,7 @@ export async function collectDiff(
     return { source: 'staged', stat: capStat(stat), diff, omitted: capList(omitted, MAX_LIST), recentSubjects: await recent };
   }
 
-  const changed = lines(await git(['diff', '--name-only', '--no-renames']));
+  const changed = lines(await git(['diff', '--name-only', '--no-renames', '--ignore-submodules=dirty']));
   // -z: names are NUL-separated and unquoted, so odd names survive intact.
   const untracked = (await git(['ls-files', '-z', '--others', '--exclude-standard'])).split('\0').filter((f) => f.length > 0);
   if (changed.length === 0 && untracked.length === 0) return null;

@@ -12,9 +12,10 @@ import { INLINE_EDIT_SESSION } from '../shared/keep';
 import { storageDirFor, storageRoot, toRelPath } from '../shared/paths';
 import { goesThroughLink, ReviewLockedError, type ReviewStore } from '../store/store';
 import { MSG_LOCKED } from '../ui/commands';
+import { noLinks } from '../ui/noLinks';
 import type { StoreSet } from '../ui/stores';
 import { askInEditor, closeAskBox, registerAskBox } from './askBox';
-import { editSelection, type InlineEditRequest, type InlineEditResult } from './inlineEdit';
+import { editSelection, nothingChanged, type InlineEditRequest, type InlineEditResult } from './inlineEdit';
 import { editModel } from './model';
 
 const MAX_LINES = 400;
@@ -138,7 +139,7 @@ async function guarded(set: StoreSet, out: vscode.OutputChannel, target?: EditTa
     await edit(set, out, target);
   } catch (e) {
     out.appendLine(`edit: ${e instanceof Error ? e.stack ?? e.message : String(e)}`);
-    void vscode.window.showErrorMessage(e instanceof ReviewLockedError ? MSG_LOCKED : `Claude Review: ${message(e)}`);
+    void vscode.window.showErrorMessage(e instanceof ReviewLockedError ? MSG_LOCKED : noLinks(`Claude Review: ${message(e)}`));
   } finally {
     cancelCurrent = undefined;
   }
@@ -148,7 +149,7 @@ async function guarded(set: StoreSet, out: vscode.OutputChannel, target?: EditTa
 async function edit(set: StoreSet, out: vscode.OutputChannel, target?: EditTarget): Promise<void> {
   const refuse = (text: string): void => {
     out.appendLine(`edit: ${text}`);
-    void vscode.window.showWarningMessage(text);
+    void vscode.window.showWarningMessage(noLinks(text));
   };
 
   const active = vscode.window.activeTextEditor;
@@ -228,18 +229,18 @@ async function edit(set: StoreSet, out: vscode.OutputChannel, target?: EditTarge
   }
   if ('error' in result) {
     out.appendLine(`edit: ${result.error}`);
-    void vscode.window.showErrorMessage(result.error);
+    void vscode.window.showErrorMessage(noLinks(result.error));
     return;
   }
   const text = fitted(result.replacement, selection, doc.eol === vscode.EndOfLine.CRLF ? '\r\n' : '\n');
   if (text === selection) {
-    void vscode.window.showInformationMessage(`Claude changed nothing. ${result.explanation}`.trim());
+    void vscode.window.showInformationMessage(nothingChanged(result.explanation));
     return;
   }
 
   const notApplied = (why: string): void => {
     out.appendLine(`edit: ${why}`);
-    void vscode.window.showWarningMessage(why, COPY).then((picked) => {
+    void vscode.window.showWarningMessage(noLinks(why), COPY).then((picked) => {
       if (picked === COPY) return vscode.env.clipboard.writeText(result.replacement);
     });
   };
@@ -306,7 +307,7 @@ async function edit(set: StoreSet, out: vscode.OutputChannel, target?: EditTarge
     await storeNow()?.recordBaseline(relPath, bytes, INLINE_EDIT_SESSION);
   } catch (e) {
     out.appendLine(`edit: could not check the copy of ${relPath}: ${message(e)}`);
-    if (!(e instanceof ReviewLockedError)) void vscode.window.showWarningMessage(`The change is saved, but Undo may not work for it: ${message(e)}`);
+    if (!(e instanceof ReviewLockedError)) void vscode.window.showWarningMessage(noLinks(`The change is saved, but Undo may not work for it: ${message(e)}`));
   }
   out.appendLine(`edit: ${relPath} (model ${model}): ${result.explanation}`);
 }

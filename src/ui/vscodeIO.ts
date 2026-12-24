@@ -1,7 +1,9 @@
+import { promises as fsp, type Stats } from 'node:fs';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { StaleHunkError } from '../core/apply';
 import { isTextBuffer } from '../core/text';
+import { toRelPath } from '../shared/paths';
 import { retryTransient } from '../shared/retry';
 import { setMode, type CurrentFileIO } from '../store/io';
 import {
@@ -32,6 +34,42 @@ function docState(doc: vscode.TextDocument | undefined): DocState {
 }
 
 const MAX_READ_ATTEMPTS = 3;
+
+/** Undefined: nothing is there. */
+async function lstatIfThere(p: string): Promise<Stats | undefined> {
+  try {
+    return await fsp.lstat(p);
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return undefined;
+    throw e;
+  }
+}
+
+/**
+ * Refuse to change a file that is outside its folder because of a link: a command may have put one where a file or folder
+ * was, and Undo would then write the old content over a file elsewhere. `removing`: deleting a link leaves its target.
+ */
+async function refuseOutsideLink(absPath: string, removing: boolean): Promise<void> {
+  const root = vscode.workspace.getWorkspaceFolder?.(vscode.Uri.file(absPath))?.uri.fsPath;
+  const rel = root === undefined ? undefined : toRelPath(root, absPath);
+  if (root === undefined || rel === undefined) return;
+  const parts = rel.split('/');
+  if (removing) parts.pop();
+  let at = root;
+  for (let i = 0; i < parts.length; i++) {
+    at = path.join(at, parts[i]);
+    const st = await lstatIfThere(at);
+    if (!st) return; // nothing further down, so no link either
+    if (!st.isSymbolicLink()) continue;
+    const real = await fsp.realpath(at).catch(() => undefined);
+    const realRoot = await fsp.realpath(root);
+    if (real === undefined || (path.relative(realRoot, real) !== '' && toRelPath(realRoot, real) === undefined)) {
+      throw new Error(`${rel} is a link that leads outside this folder, so Claude Review does not change it. Check where ${parts.slice(0, i + 1).join('/')} points.`);
+    }
+    at = real;
+  }
+}
 
 function isNotFound(e: unknown): boolean {
   return e instanceof vscode.FileSystemError && e.code === 'FileNotFound';
@@ -140,6 +178,7 @@ export function createVscodeIO(): CurrentFileIO {
     async write(absPath, data, opts) {
       const key = keyOf(absPath);
       try {
+        await refuseOutsideLink(absPath, false);
         await writeChecked(absPath, data);
         await setMode(absPath, opts?.mode);
       } finally {
@@ -149,6 +188,7 @@ export function createVscodeIO(): CurrentFileIO {
 
     async remove(absPath) {
       try {
+        await refuseOutsideLink(absPath, true);
         await ensureFresh(absPath);
         await retryTransient(() => {
           checkFresh(absPath);
