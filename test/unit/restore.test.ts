@@ -699,8 +699,8 @@ describe('restore', () => {
   test('Undo All brings back a file that Claude replaced by a folder; a folder with other files stays', async () => {
     put('a', 'file');
     await captureBaseline(proj, at('a'), env);
-    await captureBaseline(proj, at('a/b'), env);
     rmSync(at('a'));
+    await captureBaseline(proj, at('a/b'), env);
     put('a/b', 'made by Claude');
     put('a/mine.txt', 'mine');
     const store = new ReviewStore({ projectDir: proj, storageDir: sd, io: nodeFileIO });
