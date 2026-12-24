@@ -9,6 +9,7 @@ import { runHook } from '../../src/hook/hook';
 import { writeState } from '../../src/hook/state';
 import { baselinePath, storageDirFor } from '../../src/shared/paths';
 import { retryTransient } from '../../src/shared/retry';
+import { requireFocus } from './focus';
 
 const COMMAND = 'claudeReview.inlineEdit';
 const LOCKED = 'Claude is still working — wait until it finishes.';
@@ -167,7 +168,8 @@ suite('inline edit', () => {
     assert.strictEqual(text('edit-cancel.txt'), 'two\n');
   });
 
-  test('the question box: an answer goes to Claude, closing it does nothing, a new question replaces an open one', async () => {
+  test('the question box: an answer goes to Claude, closing it does nothing, a new question replaces an open one', async function () {
+    await requireFocus(this); // the box counts as open once the cursor is in it
     fs.writeFileSync(abs('edit-box.txt'), 'zero\none\n');
     await select('edit-box.txt', 1);
     const seen: string[] = [];
@@ -218,7 +220,8 @@ suite('inline edit', () => {
     assert.strictEqual(text('edit-again.txt'), 'zero\none\n');
   });
 
-  test('the model chosen in the question box is used at once, is remembered, and leaves the box open', async () => {
+  test('the model chosen in the question box is used at once, is remembered, and leaves the box open', async function () {
+    await requireFocus(this); // the box counts as open once the cursor is in it
     fs.writeFileSync(abs('edit-model.txt'), 'zero\none\n');
     await select('edit-model.txt', 1);
     const models: string[] = [];

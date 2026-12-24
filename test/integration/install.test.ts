@@ -57,7 +57,11 @@ suite('install', () => {
     try {
       await vscode.commands.executeCommand('claudeReview.enable');
       const s = JSON.parse(fs.readFileSync(file, 'utf8'));
-      assert.deepStrictEqual(Object.keys(s.hooks).sort(), ['PostToolUse', 'PostToolUseFailure', 'PreToolUse', 'Stop', 'UserPromptSubmit']);
+      // The last three only when this machine has a Claude Code command-line tool that knows them.
+      const events = Object.keys(s.hooks).sort();
+      const turnEnd = ['Interrupt', 'SessionEnd', 'StopFailure'];
+      const always = ['PostToolUse', 'PostToolUseFailure', 'PreToolUse', 'Stop', 'UserPromptSubmit'];
+      assert.deepStrictEqual(events, (events.includes('Interrupt') ? [...always, ...turnEnd] : always).sort());
       assert.ok(JSON.stringify(s).includes('--claude-review'));
       assert.ok(Object.values<any>(s.hooks).every((g) => g[0].hooks[0].command.startsWith('node -e ')), 'the tolerant loader command');
       for (const ev of Object.keys(s.hooks)) {
