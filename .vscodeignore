@@ -3,6 +3,12 @@
 !README.md
 !CHANGELOG.md
 !LICENSE
+!THIRD-PARTY-NOTICES.md
+!licenses/README.md
+!licenses/tm-grammars-NOTICE.txt
+!licenses/tm-themes-NOTICE.txt
+!licenses/vscode-oniguruma-LICENSE.txt
+!licenses/vscode-oniguruma-NOTICES.txt
 !media/icon.png
 !dist/extension.js
 !dist/hook.js

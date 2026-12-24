@@ -1,4 +1,5 @@
 import * as esbuild from 'esbuild';
+import { leaveOutGpl } from './scripts/lib/leaveOut.mjs';
 
 const watch = process.argv.includes('--watch');
 const common = { bundle: true, platform: 'node', format: 'cjs', target: 'node18', sourcemap: true, logLevel: 'info' };
@@ -9,7 +10,7 @@ const configs = [
   // Entry for vscode:uninstall: plain node, no vscode API.
   { ...common, entryPoints: ['src/uninstall.ts'], outfile: 'dist/uninstall.js' },
   // Syntax highlighting (shiki, ~9 MB) is loaded lazily by the review tab, so activation stays fast.
-  { ...common, entryPoints: ['src/ui/highlight.ts'], outfile: 'dist/highlight.js', sourcemap: false },
+  { ...common, entryPoints: ['src/ui/highlight.ts'], outfile: 'dist/highlight.js', sourcemap: false, plugins: [leaveOutGpl] },
 ];
 
 if (watch) {

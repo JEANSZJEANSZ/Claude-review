@@ -130,8 +130,8 @@ The extension and the hooks can differ in version when two editors use the same 
 
 | Data | What a version does when it does not know it |
 |---|---|
-| Copy with another `version` | Not shown in the review and not deleted by Keep All or a new prompt. The extension logs `skipping unreadable baseline`. It still counts as a pending change for the automatic cleanup, so the folder is kept. |
-| `turn.json` with another `version` | Listed as an incomplete entry if it has copies. History limits can still delete it. |
+| Copy with another `version` | Higher: not shown in the review, never changed or deleted, and a message asks you to update. Any other: not shown and not deleted by Keep All or a new prompt; the extension logs `skipping unreadable baseline`. It still counts as a pending change for the automatic cleanup, so the folder is kept. |
+| `turn.json` with another `version` | Higher: not listed, changed or deleted, and Restore is refused for this folder. Any other: listed as an incomplete entry if it has copies, and history limits can delete it. |
 | History copy with another `version` | Restore leaves that file alone. |
 | `summary.json` with another `version` | No summary is shown. |
 | Unknown field in `state.json` | Ignored, and dropped at the next write. A `state.json` without a boolean `running` counts as not running. |
@@ -144,4 +144,5 @@ Data of older versions stays readable:
 - The one-snapshot-per-turn fields of `state.json` are still read.
 - `fs-probe.json` entries without `v2:` are kept and not used.
 
-Deleting a project folder (Disable, Clean Up, automatic cleanup) removes it whatever version wrote it.
+A project folder that holds a copy or a `turn.json` with a higher `version` is not deleted (Disable, Clean Up, automatic
+cleanup). Update Claude Review first.

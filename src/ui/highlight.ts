@@ -76,7 +76,10 @@ export function loadVsCodeTheme(file: string, light: boolean, depth = 0): ThemeR
   } as ThemeRegistrationRaw;
 }
 
-/** shiki language id for a file path ('' when unknown). */
+/** Languages that are not in the package because of their license. The same list as in scripts/lib/leaveOut.mjs. */
+export const LEFT_OUT: ReadonlySet<string> = new Set(['ada', 'gnuplot', 'nginx', 'racket']);
+
+/** shiki language id for a file path ('' when unknown or left out). */
 export function languageFor(relPath: string): string {
   const base = path.basename(relPath).toLowerCase();
   const special: Record<string, string> = { dockerfile: 'docker', makefile: 'make', 'cmakelists.txt': 'cmake' };
@@ -86,7 +89,7 @@ export function languageFor(relPath: string): string {
   const extra: Record<string, string> = { mjs: 'js', cjs: 'js', mts: 'ts', cts: 'ts', h: 'c', hpp: 'cpp', cc: 'cpp', htm: 'html', ps1: 'powershell', psm1: 'powershell' };
   const want = Object.hasOwn(extra, ext) ? extra[ext] : ext;
   const info = bundledLanguagesInfo.find((l) => l.id === want || (l.aliases ?? []).includes(want));
-  return info?.id ?? '';
+  return info && !LEFT_OUT.has(info.id) ? info.id : '';
 }
 
 /**

@@ -275,6 +275,11 @@ describe('history made by a newer version', () => {
     untouched();
   });
 
+  test('is not removed when the history is switched off', async () => {
+    await trimHistory(storage, { maxTurns: 0, maxBytes: 1, running: new Set() });
+    untouched();
+  });
+
   test('is not removed by a new prompt', async () => {
     await newPrompt();
     untouched();

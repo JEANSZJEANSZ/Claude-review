@@ -9,7 +9,7 @@ import { baselinePath, fileId, storageDirFor, toRelPath } from '../shared/paths'
 import { isBaselineRecord, recordHash, sha256 } from '../shared/record';
 import { retryTransient } from '../shared/retry';
 import type { BaselineRecord, TurnEntry, TurnRecord } from '../shared/types';
-import { listTurns, readCopyFile, type StoredTurn } from '../store/history';
+import { hasNewerHistory, listTurns, readCopyFile, type StoredTurn } from '../store/history';
 import { encodeContent } from './capture';
 import { withSnapshotLock } from './shadow';
 import { TURN_DEAD_MS, historyStart } from './turns';
@@ -529,6 +529,7 @@ export async function trimHistory(
 ): Promise<void> {
   try {
     if (o.maxTurns <= 0) {
+      if (await hasNewerHistory(dir)) return; // saved by a newer version: not ours to delete
       await fsp.rm(historyDir(dir), { recursive: true, force: true });
       return;
     }

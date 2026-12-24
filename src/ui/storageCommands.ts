@@ -1,5 +1,6 @@
 import * as fs from 'node:fs';
 import * as vscode from 'vscode';
+import { MSG_NEWER_DATA } from '../shared/record';
 import { storageDirFor, storageRoot } from '../shared/paths';
 import { isEnabled, parseSettings } from '../install/settings';
 import { knownProjects, removeHooksEverywhere } from '../install/removeAll';
@@ -192,6 +193,8 @@ function refusalText(e: StorageEntry, reason: string): string {
       return `${nameOf(e)}: has pending changes, kept.`;
     case 'history':
       return `${nameOf(e)}: has history from a new prompt, kept. Run Clean Up Storage again.`;
+    case 'newer':
+      return `${nameOf(e)}: ${MSG_NEWER_DATA}`;
     case 'open':
       return `${nameOf(e)}: open in a window, kept.`;
     default:

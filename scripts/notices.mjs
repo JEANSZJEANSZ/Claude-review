@@ -5,6 +5,7 @@ import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as esbuild from 'esbuild';
+import { GRAMMARS, leaveOutGpl, THEMES } from './lib/leaveOut.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const LICENCE_FILE = /^(licen[cs]e|notice|copying)(\.|-|$)/i;
@@ -32,6 +33,7 @@ export async function bundledPackages(root = ROOT) {
     format: 'cjs',
     target: 'node18',
     external: ['vscode'],
+    plugins: [leaveOutGpl],
     logLevel: 'silent',
   });
   const folders = new Set();
@@ -71,7 +73,10 @@ the license of its project. Some of these licenses are not MIT. The project and 
 texts:
 
 - [Grammar notices](licenses/tm-grammars-NOTICE.txt)
-- [Theme notices](licenses/tm-themes-NOTICE.txt)`);
+- [Theme notices](licenses/tm-themes-NOTICE.txt)
+
+These files list everything in the two packages. The parts under the GPL are not in Claude Review: the grammars
+${GRAMMARS.join(', ')} and the theme ${THEMES.join(', ')}.`);
   }
   if (names.has('@shikijs/engine-oniguruma')) {
     sections.push(`## vscode-oniguruma and Oniguruma

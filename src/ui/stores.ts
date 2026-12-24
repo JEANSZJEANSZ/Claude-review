@@ -1,12 +1,14 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
+import { MSG_NEWER_DATA } from '../shared/record';
 import { pidAlive, projectId, readRootMarker, storageDirFor, toRelPath } from '../shared/paths';
 import type { PendingFile } from '../shared/types';
 import type { CurrentFileIO } from '../store/io';
 import { recordUserSave } from '../hook/userSaves';
 import { ReviewStore } from '../store/store';
 import { BASELINE_SCHEME } from './baselineProvider';
+import { noLinks } from './noLinks';
 import { watchStorage } from './watchPlan';
 
 const DEBOUNCE_MS = 150;
@@ -33,6 +35,8 @@ export class StoreSet implements vscode.Disposable {
   /** Keyed by folder URI string. */
   readonly stores = new Map<string, ReviewStore>();
   private readonly entries = new Map<string, Entry>();
+  /** Folders (URI string) whose data from a newer version was already reported in this window. */
+  private readonly toldNewer = new Set<string>();
   private readonly emitter = new vscode.EventEmitter<void>();
   readonly onDidChange = this.emitter.event;
   private readonly subs: vscode.Disposable[] = [];
@@ -181,7 +185,15 @@ export class StoreSet implements vscode.Disposable {
     const storageDir = storageDirFor(folder.uri.fsPath, process.env);
     const store = new ReviewStore({ projectDir: folder.uri.fsPath, storageDir, io: this.io, log: (m) => this.out.appendLine(m) });
     const entry: Entry = { folder, store, disposables: [], timer: undefined };
-    entry.disposables.push(store.onDidChange(() => this.emitter.fire()));
+    entry.disposables.push(
+      store.onDidChange(() => {
+        if (store.newerData && !this.toldNewer.has(key)) {
+          this.toldNewer.add(key);
+          void vscode.window.showWarningMessage(noLinks(`Claude Review (${folder.name}): ${MSG_NEWER_DATA}`));
+        }
+        this.emitter.fire();
+      }),
+    );
     const watch = watchStorage(storageDir, process.platform, () => this.schedule(entry), () => this.resetFolder(folder), (m) => this.out.appendLine(m));
     entry.disposables.push({ dispose: () => watch.close() });
     this.entries.set(key, entry);
