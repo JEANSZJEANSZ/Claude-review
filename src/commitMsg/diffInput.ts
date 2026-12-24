@@ -3,7 +3,7 @@
 import { execFile } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { whichOnPath } from './which';
+import { findProgram } from './which';
 
 export interface DiffInput {
   source: 'staged' | 'working';
@@ -210,7 +210,7 @@ const SAFE_CONFIG = ['-c', 'core.quotepath=off', '-c', 'core.fsmonitor=', '-c', 
 
 function execGit(repoRoot: string, args: string[]): Promise<string> {
   return new Promise((resolve, reject) => {
-    const git = whichOnPath(process.platform === 'win32' ? 'git.exe' : 'git');
+    const git = findProgram('git');
     if (!git) return reject(new Error('Git was not found. Install Git, then restart the editor.'));
     // A partial clone fetches missing content by itself, with the programs its config names: no protocol is allowed.
     const env = { ...process.env, GIT_ALLOW_PROTOCOL: 'none', GIT_NO_LAZY_FETCH: '1' };

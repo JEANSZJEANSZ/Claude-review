@@ -23,8 +23,11 @@ script that runs when the extension is removed.
 | `enabled-projects.json` | Array of project folders that Enable turned on. A file that cannot be read is renamed to `enabled-projects.json.bad`. | extension, at Enable |
 | `created-settings.json` | `{ "<settings file path>": { "dir": bool } }`: settings files that Enable created; `dir`: it also created `.claude/`. | extension, at Enable and Disable; uninstall |
 | `fs-probe.json` | `"v2:<device>": bool`: whether file creation times are reliable there. `denied`: `{ "<folder>": time }`, folders where the test was not possible. | hook, at the first shell call on a device |
+| `links/<project id>` | Linux and macOS: the name of the folder that holds the data of this project, when an older version saved it under the path of a symbolic link. | hook, extension |
 | `commit-msg/`, `inline-edit/` | Empty folders in which the Claude Code CLI is started, outside every project. | extension |
 | `<project id>.deleting-<hex>/`, `.deleted-<hex>/` | A project folder that is being deleted. Removed, or put back, by the daily cleanup. | extension |
+
+On Linux and macOS only you can open this folder and the project folders in it (mode `0700`).
 
 `*.tmp` files are a write in progress. A leftover one can be deleted. Check Setup writes and removes
 `.check-<pid>.tmp`.
@@ -32,7 +35,8 @@ script that runs when the extension is removed.
 ## Which folder is mine
 
 The project id is the first 16 characters of the SHA-1 of the project folder's full path, with forward slashes and no
-slash at the end; on Windows in lower case. The easiest way to find a folder: open `project.json` in each, or run
+slash at the end; on Windows in lower case. On Linux and macOS symbolic links in the path are resolved first (0.8.0 and
+older did not do this; such a folder stays in use, see `links/`). The easiest way to find a folder: open `project.json` in each, or run
 **Claude Review: Clean Up Storage**, which lists them by project.
 
 ## Files of one project

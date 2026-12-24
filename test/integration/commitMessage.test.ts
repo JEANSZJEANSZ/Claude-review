@@ -298,7 +298,7 @@ suite('generate commit message', () => {
     const name = 'claude-review-probe-bin';
     const origPath = process.env.PATH;
     try {
-      fs.writeFileSync(path.join(folder, name), '');
+      fs.writeFileSync(path.join(folder, name), '', { mode: 0o755 });
       process.env.PATH = ['', `"${folder}"`, '', ''].join(path.delimiter);
       assert.strictEqual(whichOnPath(name), path.join(folder, name));
       assert.strictEqual(whichOnPath('claude-review-no-such-binary'), undefined);

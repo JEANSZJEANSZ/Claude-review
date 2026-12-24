@@ -2,7 +2,9 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { findClaude } from '../commitMsg/claudeCli';
-import { whichOnPath } from '../commitMsg/command';
+import { whichOnPath } from '../commitMsg/which';
+import { MSG_NEWER_DATA } from '../shared/record';
+import { noLinks } from '../ui/noLinks';
 import { protectStorage, storageDirFor, storageRoot } from '../shared/paths';
 import { MSG_RUNNING, deleteStorage } from '../store/storageAdmin';
 import { claudeVersion, readCliVersion, turnEndSupported } from './claudeVersion';
@@ -240,7 +242,7 @@ export function registerInstaller(ctx: vscode.ExtensionContext, out: vscode.Outp
     const reportFailures = (): void => {
       if (failures.length === 0) return;
       for (const f of failures) out.appendLine(`error: ${f}`);
-      void vscode.window.showErrorMessage(`Claude Review: not enabled in ${failures.join('; ')}. Nothing was written there.`);
+      void vscode.window.showErrorMessage(noLinks(`Claude Review: not enabled in ${failures.join('; ')}. Nothing was written there.`));
     };
     if (plans.length === 0) return reportFailures();
 
@@ -285,7 +287,7 @@ export function registerInstaller(ctx: vscode.ExtensionContext, out: vscode.Outp
       }
     }
     hooks.settingsWritten?.();
-    if (done.length > 0) void vscode.window.showInformationMessage(`Claude Review enabled in ${names(done)}.`);
+    if (done.length > 0) void vscode.window.showInformationMessage(noLinks(`Claude Review enabled in ${names(done)}.`));
     reportFailures();
   };
 
@@ -348,8 +350,8 @@ export function registerInstaller(ctx: vscode.ExtensionContext, out: vscode.Outp
             if (res.ok) deleted.push(folder);
             else {
               out.appendLine(`Undo data kept for ${folder.uri.fsPath}: ${res.reason}`);
-              const why = res.reason === 'running' || res.reason === 'locked' ? MSG_RUNNING : res.reason === 'pending' ? 'It has changes to review.' : res.reason === 'history' ? 'It has history from a new prompt.' : `it could not be deleted (${res.reason}).`;
-              void vscode.window.showWarningMessage(`Claude Review: hooks removed in ${folder.name}, but its Undo data was kept. ${why}`);
+              const why = res.reason === 'running' || res.reason === 'locked' ? MSG_RUNNING : res.reason === 'pending' ? 'It has changes to review.' : res.reason === 'history' ? 'It has history from a new prompt.' : res.reason === 'newer' ? MSG_NEWER_DATA : `it could not be deleted (${res.reason}).`;
+              void vscode.window.showWarningMessage(noLinks(`Claude Review: hooks removed in ${folder.name}, but its Undo data was kept. ${why}`));
             }
           }
         } catch (e) {
@@ -366,9 +368,9 @@ export function registerInstaller(ctx: vscode.ExtensionContext, out: vscode.Outp
       }
       if (refused.length > 0) {
         for (const r of refused) out.appendLine(`not disabled: ${r}`);
-        void vscode.window.showWarningMessage(`Claude Review: not disabled in ${refused.join('; ')}. Try again when Claude has finished.`);
+        void vscode.window.showWarningMessage(noLinks(`Claude Review: not disabled in ${refused.join('; ')}. Try again when Claude has finished.`));
       }
-      if (done.length > 0) void vscode.window.showInformationMessage(`Claude Review disabled in ${names(done)}.`);
+      if (done.length > 0) void vscode.window.showInformationMessage(noLinks(`Claude Review disabled in ${names(done)}.`));
       else if (failures.length === 0 && refused.length === 0) {
         void vscode.window.showInformationMessage(
           last === 'nofile'
@@ -378,7 +380,7 @@ export function registerInstaller(ctx: vscode.ExtensionContext, out: vscode.Outp
       }
       if (failures.length > 0) {
         for (const f of failures) out.appendLine(`error: ${f}`);
-        void vscode.window.showErrorMessage(`Claude Review: not disabled in ${failures.join('; ')}.`);
+        void vscode.window.showErrorMessage(noLinks(`Claude Review: not disabled in ${failures.join('; ')}.`));
       }
     } catch (e) {
       reportError(e, out);
@@ -401,7 +403,7 @@ export function registerInstaller(ctx: vscode.ExtensionContext, out: vscode.Outp
       if (missing.length === 0) return;
       const dont = `Don't Ask for ${names(missing)}`;
       const choice = await vscode.window.showInformationMessage(
-        `Claude Review is on in ${names(on)} but not in ${names(missing)}. Enable there too?`,
+        noLinks(`Claude Review is on in ${names(on)} but not in ${names(missing)}. Enable there too?`),
         'Enable',
         'Not Now',
         dont,
@@ -463,7 +465,7 @@ function reportError(e: unknown, out: vscode.OutputChannel): void {
   const msg = e instanceof Error ? e.message : String(e);
   out.appendLine(`error: ${msg}`);
   void vscode.window.showErrorMessage(
-    e instanceof SettingsParseError ? `Claude Review: ${msg}. Nothing was written.` : `Claude Review: ${msg}`,
+    noLinks(e instanceof SettingsParseError ? `Claude Review: ${msg}. Nothing was written.` : `Claude Review: ${msg}`),
   );
 }
 

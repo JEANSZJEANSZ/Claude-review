@@ -29,7 +29,8 @@ on the server. In a container it is in the container.
 - **The first 500 characters of each prompt**, for the History.
 - **Paths and times**: your project folders, file names, session ids, and a log (`hook.log`).
 
-The copies are not encrypted. Anyone who can read your user folder can read them.
+The copies are not encrypted. On Linux and macOS only your account (and an administrator) can open the folder. On Windows
+the rights of your user folder apply.
 
 Outside this folder:
 

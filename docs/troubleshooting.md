@@ -49,7 +49,7 @@ You see `Claude is still working — wait until it finishes.`, or `Claude editin
 This is normal while Claude works. If Claude has finished or was stopped:
 
 - **You pressed Esc, or Claude showed an API error.** Claude Code 2.1.335 or later reports this, and the review
-  unlocks at once. Older versions do not. The review unlocks when the next turn in this folder ends normally, or
+  unlocks at once. The version of the Claude Code extension counts; without the extension, that of the command-line tool. Older versions do not. The review unlocks when the next turn in this folder ends normally, or
   when you unlock it.
 - **Claude crashed or was closed.** After 30 minutes without activity the status bar shows
   `Claude Review: locked (stale)`. Click it and choose **Unlock**. You can also run

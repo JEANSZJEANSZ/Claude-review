@@ -7,7 +7,12 @@
 - These settings now count for all your projects, and a project's own settings cannot change them: `trackBash`,
   `showBinaryFiles`, `snapshotBudgetSeconds`, `storage.pruneDays`, `commitMessage.model`, `inlineEdit.model` and
   `update.*`. If you set one of them in a project, set it in your user settings.
-- Undo no longer writes through a link that leads outside the project.
+- Security: a program in the project folder named like `git.exe` is no longer started, and Enable and Undo no longer
+  write through a link that leads outside the project.
+- Linux and macOS: a project opened through a symbolic link now shows its changes, and only you can open the folder with
+  the saved copies.
+- With only the Claude Code command-line tool installed, Esc and API errors now end the turn right away.
+- Check Setup shows the account and the storage folder.
 - An update is only installed when the download can be checked against its sha256.
 - Data saved by versions back to 0.4.1 is tested and keeps working. If you go back to an older version, data saved by a
   newer one is not changed or deleted, and you are asked to update.

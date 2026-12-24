@@ -4,6 +4,7 @@ import { type ChildProcess, spawn } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { findProgram } from '../commitMsg/which';
 import { baselinePath, statePath, storageDirFor, storageRoot } from '../shared/paths';
 import { hookCommand, type HookEvent, hooksUpToDate, isEnabled, parseSettings } from './settings';
 import { normPath, settingsFilePath } from './settingsFile';
@@ -43,30 +44,6 @@ const MIN_NODE = 18;
 
 /** Where a program is, or undefined. */
 export type Find = (name: string) => string | undefined;
-
-/**
- * The full path of a program on the PATH. A name alone would let Windows take a file of that name from the current
- * folder; relative PATH entries and the current folder are skipped for the same reason.
- */
-export function findProgram(name: string, env: NodeJS.ProcessEnv = process.env): string | undefined {
-  const win = process.platform === 'win32';
-  const here = normPath(process.cwd());
-  for (const entry of (env.PATH ?? '').split(path.delimiter)) {
-    const dir = entry.replace(/^"|"$/g, ''); // Windows PATH entries may be quoted
-    if (!path.isAbsolute(dir) || normPath(path.resolve(dir)) === here) continue;
-    for (const file of win ? [`${name}.exe`, `${name}.com`] : [name]) {
-      const full = path.join(dir, file);
-      try {
-        if (!fs.statSync(full).isFile()) continue;
-        if (!win) fs.accessSync(full, fs.constants.X_OK);
-        return full;
-      } catch {
-        // not here
-      }
-    }
-  }
-  return undefined;
-}
 
 export function taskkillPath(env: NodeJS.ProcessEnv = process.env): string {
   return path.win32.join(env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe');

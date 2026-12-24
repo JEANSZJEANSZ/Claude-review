@@ -1,6 +1,6 @@
 // A downloaded project must not get its own programs run by the git calls made for a commit message.
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, appendFileSync, utimesSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, appendFileSync, utimesSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
@@ -90,6 +90,7 @@ describe('where git is looked up', () => {
   test('a relative PATH entry is not used', () => {
     const name = 'demo-tool';
     put(name, '');
+    chmodSync(path.join(repo, name), 0o755);
     const before = process.env.PATH;
     const cwd = process.cwd();
     try {

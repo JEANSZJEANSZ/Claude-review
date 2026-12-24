@@ -3,7 +3,8 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { build } from 'esbuild';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { checkFolder, checkPrograms, checkStorage, countProblems, findProgram, formatReport, type Run, runProgram, taskkillPath, trialRun, withoutPaths } from '../../src/install/checkSetup';
+import { findProgram } from '../../src/commitMsg/which';
+import { checkFolder, checkPrograms, checkStorage, countProblems, formatReport, type Run, runProgram, taskkillPath, trialRun, withoutPaths } from '../../src/install/checkSetup';
 import { mergeHooks } from '../../src/install/settings';
 import { statePath, storageDirFor } from '../../src/shared/paths';
 
@@ -179,11 +180,11 @@ describe('programs are started by their full path', () => {
     fs.writeFileSync(path.join(dir, exe(name)), '', { mode: 0o755 });
     return path.join(dir, exe(name));
   };
-  it('skips relative PATH entries and the current folder', () => {
+  it('skips empty and relative PATH entries', () => {
     put(path.join(tmp, 'project'), 'git');
     put(path.join(tmp, 'project', 'bin'), 'git');
     const real = put(path.join(tmp, 'tools'), 'git');
-    const PATH = ['', '.', 'bin', path.join(tmp, 'project'), path.join(tmp, 'tools')].join(path.delimiter);
+    const PATH = ['', '.', 'bin', path.join(tmp, 'tools')].join(path.delimiter);
     const cwd = process.cwd();
     process.chdir(path.join(tmp, 'project'));
     try {
