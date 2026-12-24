@@ -12,7 +12,7 @@ import { readState } from '../hook/state';
 import { lockWanted, withSnapshotLock } from '../hook/shadow';
 import { liveRoot, readRootMarker, storageRoot } from '../shared/paths';
 import { retryTransient } from '../shared/retry';
-import { historySize, listTurns, type HistorySize } from './history';
+import { historySize, holdsNewerData, listTurns, type HistorySize } from './history';
 
 export const STORAGE_ID_RE = /^[0-9a-f]{16}$/;
 export const MSG_RUNNING = 'Claude is running in this folder; try again when it stops.';
@@ -145,7 +145,7 @@ export async function listStorage(root: string = storageRoot(), opts: { sizes?: 
   return out;
 }
 
-export type DeleteResult = { ok: true } | { ok: false; reason: 'running' | 'locked' | 'pending' | 'history' | 'open' | 'not-a-storage-dir' | 'failed' };
+export type DeleteResult = { ok: true } | { ok: false; reason: 'running' | 'locked' | 'pending' | 'history' | 'newer' | 'open' | 'not-a-storage-dir' | 'failed' };
 export interface DeleteOptions {
   allowPending?: boolean;
   allowOpen?: boolean;
@@ -316,6 +316,8 @@ export async function deleteStorage(dir: string, opts: DeleteOptions = {}): Prom
       }
       const st = await readState(abs);
       if (st.running && !(opts.allowStaleRunning !== undefined && crashedBefore(abs, st.updatedAt, opts.allowStaleRunning))) return { ok: false, reason: 'running' };
+      // No permission covers this: what a newer version saved was never shown to the user who agreed.
+      if (await holdsNewerData(abs)) return { ok: false, reason: 'newer' };
       if (!opts.allowPending) {
         const copies = copiesIn(abs);
         if (copies === undefined) return { ok: false, reason: 'failed' };

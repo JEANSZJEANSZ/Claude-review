@@ -3,7 +3,7 @@ import { promises as fsp } from 'node:fs';
 import path from 'node:path';
 import { bareTurnRecord, contentTime, copyPath, historyDir, isTurnId, parseTurnRecord, summaryPath, turnDir, turnPath } from '../shared/history';
 import { fileId } from '../shared/paths';
-import { isBaselineRecord } from '../shared/record';
+import { isBaselineRecord, isNewerRecord } from '../shared/record';
 import { retryTransient } from '../shared/retry';
 import type { BaselineRecord, FileStatus, TurnRecord } from '../shared/types';
 
@@ -56,9 +56,34 @@ async function idsIn(dir: string): Promise<string[]> {
   return names.filter((n) => n.endsWith('.json')).map((n) => n.slice(0, -'.json'.length));
 }
 
+/** False for a file that is missing or cannot be read or parsed: nothing says that a newer version made it. */
+async function isNewerFile(file: string): Promise<boolean> {
+  try {
+    return isNewerRecord(JSON.parse((await readText(file)) ?? 'null'));
+  } catch {
+    return false;
+  }
+}
+
+/** Whether a newer version saved a prompt or restore of this folder. */
+export async function hasNewerHistory(storageDir: string): Promise<boolean> {
+  const names = await fsp.readdir(historyDir(storageDir)).catch(() => [] as string[]);
+  for (const turnId of names.filter(isTurnId)) if (await isNewerFile(turnPath(storageDir, turnId))) return true;
+  return false;
+}
+
+/** Whether a newer version saved anything here, pending or history. Such a folder must not be deleted. */
+export async function holdsNewerData(storageDir: string): Promise<boolean> {
+  const dir = path.join(storageDir, 'baselines');
+  const names = await fsp.readdir(dir).catch(() => [] as string[]);
+  for (const name of names) if (name.endsWith('.json') && (await isNewerFile(path.join(dir, name)))) return true;
+  return hasNewerHistory(storageDir);
+}
+
 /**
  * Every stored prompt and restore, oldest first. A turn whose turn.json is missing or damaged is still listed, with
  * `incomplete`: its copies are good. A restore without one is left out: it was stopped while it saved, and changed nothing.
+ * An entry of a newer version is left out too: it is not damaged, and whoever deletes old entries must not reach it.
  * Throws when the history folder is there but cannot be listed: that never means "no history".
  */
 export async function listTurns(storageDir: string): Promise<StoredTurn[]> {
@@ -68,6 +93,7 @@ export async function listTurns(storageDir: string): Promise<StoredTurn[]> {
     const dir = turnDir(storageDir, turnId);
     const text = await readText(turnPath(storageDir, turnId)).catch(() => '');
     const parsed = text === undefined ? undefined : parseTurnRecord(text, turnId);
+    if (!parsed && text && (await isNewerFile(turnPath(storageDir, turnId)))) continue;
     const record = parsed ?? bareTurnRecord(turnId);
     if (record.kind === 'restore' && text === undefined) continue;
     const copies = await idsIn(path.join(dir, 'files'));

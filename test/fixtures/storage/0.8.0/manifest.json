@@ -1,0 +1,63 @@
+{
+  "version": "0.8.0",
+  "commit": "8d0495b",
+  "history": 2,
+  "pending": [
+    "data.txt",
+    "docs/my café.md",
+    "logo.bin",
+    "made by shell.txt",
+    "new.txt",
+    "old.txt",
+    "src/app.ts",
+    "src/first.txt",
+    "windows.txt"
+  ],
+  "files": {
+    "src/first.txt": {
+      "start": "Zmlyc3QK",
+      "before": "Zmlyc3QsIGNoYW5nZWQK",
+      "now": "Zmlyc3QsIGNoYW5nZWQK"
+    },
+    "src/app.ts": {
+      "start": "ZXhwb3J0IGNvbnN0IGEgPSAxOwpleHBvcnQgY29uc3QgYiA9IDI7Cg==",
+      "before": "ZXhwb3J0IGNvbnN0IGEgPSAxOwpleHBvcnQgY29uc3QgYiA9IDI7Cg==",
+      "now": "ZXhwb3J0IGNvbnN0IGEgPSAxMDsKZXhwb3J0IGNvbnN0IGIgPSAyOwpleHBvcnQgY29uc3QgYyA9IDM7Cg=="
+    },
+    "docs/my café.md": {
+      "start": "IyBjYWbDqQoKdW4gdGjDqQo=",
+      "before": "IyBjYWbDqQoKdW4gdGjDqQo=",
+      "now": "IyBjYWbDqQoKZGV1eCB0aMOpcwo="
+    },
+    "windows.txt": {
+      "start": "77u/b25lDQp0d28NCnRocmVlDQo=",
+      "before": "77u/b25lDQp0d28NCnRocmVlDQo=",
+      "now": "77u/b25lDQoyDQp0aHJlZQ0KZm91cg0K"
+    },
+    "logo.bin": {
+      "start": "iVAAAQL/ABA=",
+      "before": "iVAAAQL/ABA=",
+      "now": "iVAAAwT+AA=="
+    },
+    "old.txt": {
+      "start": "dG8gYmUgZGVsZXRlZAo=",
+      "before": "dG8gYmUgZGVsZXRlZAo=",
+      "now": null
+    },
+    "data.txt": {
+      "start": "MQoyCjMK",
+      "before": "MQoyCjMK",
+      "now": "MQoyCjMKNAo="
+    },
+    "new.txt": {
+      "start": null,
+      "before": null,
+      "now": "YnJhbmQgbmV3Cg=="
+    },
+    "made by shell.txt": {
+      "start": null,
+      "before": null,
+      "now": "ZnJvbSB0aGUgc2hlbGwK"
+    }
+  }
+}

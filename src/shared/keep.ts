@@ -3,6 +3,7 @@ import path from 'node:path';
 import type { BaselineRecord } from './types';
 import { deleteChanges } from './changes';
 import { fileId } from './paths';
+import { isNewerRecord } from './record';
 import { retryTransient } from './retry';
 
 /**
@@ -72,6 +73,11 @@ export async function keepPendingBaselines(storageDir: string, opts: AutoKeepOpt
     } catch (e) {
       if ((e as NodeJS.ErrnoException)?.code === 'ENOENT') continue; // gone meanwhile
       res.skipped++; // unreadable or mid-write: not a pending file the review shows
+      continue;
+    }
+    if (isNewerRecord(rec)) {
+      res.skipped++;
+      log(`auto-keep: ${names[i]} was saved by a newer version of Claude Review; left as it is`);
       continue;
     }
     if (!rec || rec.version !== 1 || typeof rec.relPath !== 'string' || !rec.relPath || names[i] !== `${fileId(rec.relPath)}.json`) {
