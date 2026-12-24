@@ -1,6 +1,28 @@
 # Changelog
 
-## 0.9.0
+## 1.0.0
+
+The first stable version. It holds everything that was planned as 0.8.0 and 0.9.0, which were not published.
+
+### Edit with Claude
+
+- New: **Edit with Claude**. Select code, press `Alt+I` (Mac: `Ctrl+Alt+J`) or use the right-click menu, and type what to
+  change in the box that opens above the code. Without a selection, the current line is used. The file is saved and the
+  change waits in the review like every other one. Undo brings back the file as it was. The next prompt does not keep the
+  change for you.
+- If you type in the file, or Claude Code starts working, while the answer is on its way, nothing is changed. **Copy Answer**
+  gives you the text.
+- New: **Fix with Claude** in the light-bulb menu of an error or warning. It works like Edit with Claude.
+- New commands **Next Changed File** and **Previous Changed File**, also as arrows above the diff.
+- Choose the model in the box: click the gear in its title or press `Alt+M` (Mac: `Ctrl+Alt+M`). The choice, Haiku, Sonnet
+  (default) or Opus, is remembered in the new setting `claudeReview.inlineEdit.model`. Edits use your Claude Code login and
+  its limits.
+- Fixed: Disable could leave an empty `.claude/settings.local.json` behind, and **Don't Ask** could be forgotten, when VS
+  Code was slow to save the extension's state.
+- Changes recorded by a version before 0.6.0 are no longer kept by the next prompt. They stay in the review until you keep
+  or undo them.
+
+### Security, Linux and macOS
 
 - Security: a downloaded project can no longer choose where updates come from, run its own programs when a commit message
   is written, or delete other projects' History through its settings.
@@ -23,23 +45,7 @@
 - The package now includes the licenses of the code from other projects that it contains.
 - New guides: [troubleshooting](https://github.com/JEANSZJEANSZ/claude-review/blob/main/docs/troubleshooting.md) and
   [privacy](https://github.com/JEANSZJEANSZ/claude-review/blob/main/docs/privacy.md).
-
-## 0.8.0
-
-- New: **Edit with Claude**. Select code, press `Alt+I` (Mac: `Ctrl+Alt+J`) or use the right-click menu, and type what to
-  change in the box that opens above the code. Without a selection, the current line is used. The file is saved and the change waits in the review like every other one. Undo
-  brings back the file as it was. The next prompt does not keep the change for you.
-- If you type in the file, or Claude Code starts working, while the answer is on its way, nothing is changed. **Copy Answer**
-  gives you the text.
-- New: **Fix with Claude** in the light-bulb menu of an error or warning. It works like Edit with Claude.
-- New commands **Next Changed File** and **Previous Changed File**, also as arrows above the diff.
-- Choose the model in the box: click the gear in its title or press `Alt+M` (Mac: `Ctrl+Alt+M`). The choice, Haiku, Sonnet
-  (default) or Opus, is remembered in the new setting `claudeReview.inlineEdit.model`. Edits use your Claude Code login and
-  its limits.
-- Fixed: Disable could leave an empty `.claude/settings.local.json` behind, and **Don't Ask** could be forgotten, when VS
-  Code was slow to save the extension's state.
-- Changes recorded by a version before 0.6.0 are no longer kept by the next prompt. They stay in the review until you keep
-  or undo them.
+- Fixed: Accept and Reject in the hover did not work for a file with a bracket in its name.
 
 ## 0.7.1
 

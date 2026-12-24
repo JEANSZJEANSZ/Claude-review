@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import type { Hunk } from '../shared/types';
 import { EMPTY_FRAGMENT } from './baselineProvider';
+import { linkArg } from './noLinks';
 import type { PendingRef, StoreSet } from './stores';
 
 /** Number of real lines in a document (a trailing newline does not start another line). */
@@ -77,7 +78,7 @@ export class HunkHoverProvider implements vscode.HoverProvider {
     const h = ref.file.hunks.find((x) => pos.line >= x.curStart && pos.line < x.curStart + x.curLines.length);
     if (!h) return undefined;
     const link = (label: string, command: string) =>
-      `[${label}](command:${command}?${encodeURIComponent(JSON.stringify(hunkArgs(ref, h)))})`;
+      `[${label}](command:${command}?${linkArg(hunkArgs(ref, h))})`;
     const md = new vscode.MarkdownString(
       `${link('$(check) Accept', HOVER_COMMANDS[0])} &nbsp; ${link('$(close) Reject', HOVER_COMMANDS[1])}`,
     );
