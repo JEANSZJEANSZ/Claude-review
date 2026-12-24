@@ -70,8 +70,8 @@ suite('Remove Hooks From All Folders', () => {
         // not empty, or already gone
       }
     } else fs.writeFileSync(wsFile, wsOriginal, 'utf8');
-    for (const d of made.splice(0)) fs.rmSync(d, { recursive: true, force: true });
-    fs.rmSync(freshRoot, { recursive: true, force: true });
+    // Windows can hold on to a deleted folder for a moment: try again.
+    for (const d of [...made.splice(0), freshRoot]) fs.rmSync(d, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
   });
 
   /**
