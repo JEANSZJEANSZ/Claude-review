@@ -69,11 +69,13 @@ jobs:
       # VS Code needs a screen. The Linux machines have none, so xvfb provides a virtual one.
       - name: Integration tests (Linux)
         if: ${{ !cancelled() && steps.install.outcome == 'success' && runner.os == 'Linux' }}
+        timeout-minutes: 20 # a run that hangs then counts as a failure, and the last step shows where
         shell: bash # with pipefail: tee does not hide a failure
         run: xvfb-run -a npm run test:int 2>&1 | tee integration.log
 
       - name: Integration tests
         if: ${{ !cancelled() && steps.install.outcome == 'success' && runner.os != 'Linux' }}
+        timeout-minutes: 20
         shell: bash
         run: npm run test:int 2>&1 | tee integration.log
 

@@ -15,5 +15,10 @@ for (const line of lines) {
 const groups = Array.from({ length: Math.min(9, blocks.length) }, () => []);
 blocks.forEach((b, i) => groups[i % groups.length].push(b.slice(0, 14).join('\n').slice(0, 900)));
 const print = (text) => console.log(`::error title=Integration test::${text.replaceAll('%', '%25').replaceAll('\r', '%0D').replaceAll('\n', '%0A')}`);
-if (blocks.length === 0 && lines.length > 0) print(`No failed test found in the output. Last lines:\n${lines.slice(-25).join('\n').slice(-3000)}`);
+if (blocks.length === 0 && lines.length > 0) {
+  // The run was stopped before mocha wrote its summary: it names each failed test once, while it runs.
+  const failed = lines.filter((l) => /^\s+\d+\) \S/.test(l)).map((l) => l.trim());
+  if (failed.length > 0) print(`Failed before the run was stopped:\n${failed.join('\n').slice(0, 3000)}`);
+  print(`No summary of failed tests in the output. Last lines:\n${lines.slice(-25).join('\n').slice(-3000)}`);
+}
 for (const g of groups) print(g.join('\n\n'));
