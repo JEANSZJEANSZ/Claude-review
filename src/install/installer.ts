@@ -242,7 +242,8 @@ export function registerInstaller(ctx: vscode.ExtensionContext, out: vscode.Outp
   /** Remove our hooks from one folder; says what it found. */
   const disableOne = async (folder: vscode.WorkspaceFolder): Promise<'disabled' | 'nofile' | 'off'> => {
     const file = settingsFile(folder);
-    const outcome = await removeHooksFromFile(file, { created: created()[norm(file)] });
+    // The registry file first: VS Code can hand back an older globalState for a moment after it was saved.
+    const outcome = await removeHooksFromFile(file, { created: readCreated()[norm(file)] ?? created()[norm(file)] });
     await setCreated(file, undefined);
     return outcome === 'nofile' || outcome === 'off' ? outcome : 'disabled';
   };
@@ -335,6 +336,8 @@ export function registerInstaller(ctx: vscode.ExtensionContext, out: vscode.Outp
   };
 
   let offering = false;
+  /** Folders that got "Don't Ask" in this window: globalState can lose it for a moment (see disableOne). */
+  const declined = new Set<string>();
   /** Enabled in some folders but not others: offer the rest (unless the user said not to for that folder). */
   const offerMissing = async (): Promise<void> => {
     if (offering) return;
@@ -343,7 +346,7 @@ export function registerInstaller(ctx: vscode.ExtensionContext, out: vscode.Outp
       const folders = vscode.workspace.workspaceFolders ?? [];
       const on = folders.filter(folderEnabled);
       if (on.length === 0) return;
-      const skip = new Set(ctx.globalState.get<string[]>(NO_OFFER_KEY, []));
+      const skip = new Set([...ctx.globalState.get<string[]>(NO_OFFER_KEY, []), ...declined]);
       const missing = folders.filter((f) => !folderEnabled(f) && !skip.has(norm(f.uri.fsPath)));
       if (missing.length === 0) return;
       const dont = `Don't Ask for ${names(missing)}`;
@@ -355,7 +358,8 @@ export function registerInstaller(ctx: vscode.ExtensionContext, out: vscode.Outp
       );
       if (choice === 'Enable') await enableFolders(missing);
       else if (choice === dont) {
-        await ctx.globalState.update(NO_OFFER_KEY, [...new Set([...skip, ...missing.map((f) => norm(f.uri.fsPath))])]);
+        for (const f of missing) declined.add(norm(f.uri.fsPath));
+        await ctx.globalState.update(NO_OFFER_KEY, [...new Set([...skip, ...declined])]);
       }
     } catch (e) {
       out.appendLine(`offer failed: ${errText(e)}`);
