@@ -11,6 +11,12 @@
     "vscode": "^1.90.0"
   },
   "main": "./dist/extension.js",
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false,
+      "description": "Claude Review runs Git, Node.js and the Claude Code CLI and changes files, so it works only in trusted folders."
+    }
+  },
   "activationEvents": [
     "onStartupFinished"
   ],
@@ -507,11 +513,13 @@
       "properties": {
         "claudeReview.trackBash": {
           "type": "boolean",
+          "scope": "application",
           "default": true,
           "description": "Also track files changed by Claude's Bash and PowerShell tools (sed, rm, Remove-Item, mv, codegen) and by file-writing MCP tools, using a snapshot of the project taken just before each call. Only changes made while the call runs count; a background call, or one with no reported end, stays open until the turn ends and counts every change since it started. Files you save in the editor during a call are skipped."
         },
         "claudeReview.snapshotBudgetSeconds": {
           "type": "number",
+          "scope": "application",
           "default": 20,
           "minimum": 5,
           "maximum": 50,
@@ -519,6 +527,7 @@
         },
         "claudeReview.storage.pruneDays": {
           "type": "number",
+          "scope": "application",
           "default": 30,
           "minimum": 0,
           "description": "Delete a project's stored Undo data and History under ~/.claude-review once the project has not been used for this many days. 0 turns auto-prune off, including the cleanup of leftover .deleting-* and .deleted-* folders. A folder with pending changes, a running Claude turn, or an open window is never pruned. A turn that crashed no longer counts as running once the project has not been used for this many days. Checked at most once a day, when the extension starts."
@@ -547,6 +556,7 @@
         },
         "claudeReview.showBinaryFiles": {
           "type": "boolean",
+          "scope": "application",
           "default": true,
           "description": "List binary files (images, databases, archives) in the Claude Review tab and tree, in a collapsed Binary files group. When off, they are hidden from every view but still captured, and Keep All / Undo All still act on them."
         },
@@ -586,6 +596,7 @@
         },
         "claudeReview.commitMessage.model": {
           "type": "string",
+          "scope": "application",
           "enum": [
             "haiku",
             "sonnet",
