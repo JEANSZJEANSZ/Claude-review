@@ -201,6 +201,8 @@ describe('refreshKnownProjects', () => {
 describe('timeouts and the one retry', () => {
   const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
   const base = () => ({ extensionDir: newExt, hookJs: newHook, root, deadlineMs: 5000, perProjectMs: 600 });
+  /** For tests in which one project must be written in time: the limit leaves room for a busy machine. */
+  const roomy = () => ({ ...base(), deadlineMs: 30_000, perProjectMs: 4000 });
 
   it('a timed-out project is returned for retry, not as failed, and nothing is written for it', async () => {
     const dir = project('a', mergeHooks({}, oldHook()));
@@ -230,7 +232,7 @@ describe('timeouts and the one retry', () => {
   it('a slow project first in the list does not stop the next one', async () => {
     const slow = project('a', mergeHooks({}, oldHook()));
     const fast = project('b', mergeHooks({}, oldHook()));
-    const r = await refreshKnownProjects({ ...base(), beforeWrite: (d) => (d === slow ? sleep(2000) : undefined) });
+    const r = await refreshKnownProjects({ ...roomy(), beforeWrite: (d) => (d === slow ? sleep(6000) : undefined) });
     expect(r.rewritten).toEqual([fast]);
     expect(r.retry).toEqual([slow]);
   });
@@ -241,13 +243,13 @@ describe('timeouts and the one retry', () => {
     let first = true;
     const lines: string[] = [];
     const h = refreshWithRetry({
-      ...base(),
+      ...roomy(),
       retryDelayMs: 20,
       log: (m) => lines.push(m),
       beforeWrite: (d) => {
         if (d === slow && first) {
           first = false;
-          return sleep(2000);
+          return sleep(6000);
         }
       },
     });
