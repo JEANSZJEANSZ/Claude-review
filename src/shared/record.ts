@@ -7,7 +7,7 @@ export function isBaselineRecord(v: unknown): v is BaselineRecord {
   return (
     !!r &&
     typeof r === 'object' &&
-    r.version === 1 &&
+    r.version === VERSION &&
     typeof r.relPath === 'string' &&
     r.relPath.length > 0 &&
     typeof r.existed === 'boolean' &&
@@ -15,6 +15,21 @@ export function isBaselineRecord(v: unknown): v is BaselineRecord {
     (r.encoding === 'utf8' || r.encoding === 'base64') &&
     typeof r.content === 'string'
   );
+}
+
+/** The `version` of every stored file that this code writes. */
+const VERSION = 1;
+
+export const MSG_NEWER_DATA =
+  'A newer version of Claude Review saved some of the data of this folder. It is left as it is: update Claude Review to see it.';
+
+/**
+ * Stored by a newer version. Such a file is not damaged, only unknown here: it is never changed, deleted or taken for
+ * another state of the file.
+ */
+export function isNewerRecord(v: unknown): boolean {
+  const version = (v as { version?: unknown } | null | undefined)?.version;
+  return typeof version === 'number' && version > VERSION;
 }
 
 export function sha256(data: string | Buffer): string {

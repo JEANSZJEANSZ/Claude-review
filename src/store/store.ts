@@ -10,8 +10,9 @@ import { retryTransient } from '../shared/retry';
 import { readChanges } from '../shared/changes';
 import { deleteBaselineFile, INLINE_EDIT_SESSION } from '../shared/keep';
 import { baselinePath, fileId, toRelPath } from '../shared/paths';
-import { isBaselineRecord } from '../shared/record';
+import { isBaselineRecord, isNewerRecord, MSG_NEWER_DATA } from '../shared/record';
 import type { BaselineRecord, FileKind, FileStatus, Hunk, PendingFile, ReviewState } from '../shared/types';
+import { hasNewerHistory } from './history';
 import { nodeFileIO, type CurrentFileIO } from './io';
 import { applyRestore, planRestore, type RestorePlan, type RestoreResult } from './restore';
 
@@ -38,11 +39,13 @@ export class ReviewLockedError extends Error {
 
 /** Thrown when an operation targets a file with no readable baseline (none, or hook mid-write). */
 export class BaselineUnavailableError extends Error {
-  constructor(relPath: string, reason: 'missing' | 'not-ready') {
+  constructor(relPath: string, reason: 'missing' | 'not-ready' | 'newer') {
     super(
       reason === 'missing'
         ? `No pending review for ${relPath}`
-        : `Baseline for ${relPath} is not readable yet; try again`,
+        : reason === 'newer'
+          ? `${relPath}: ${MSG_NEWER_DATA}`
+          : `Baseline for ${relPath} is not readable yet; try again`,
     );
     this.name = 'BaselineUnavailableError';
     Object.setPrototypeOf(this, BaselineUnavailableError.prototype);
@@ -189,6 +192,9 @@ export class ReviewStore {
   private readonly io: CurrentFileIO;
   private readonly log: (message: string) => void;
   private readonly loggedInvalid = new Set<string>();
+  private _newerData = false;
+  /** Looked for again only after a turn has started or ended: every prompt of the history is read for it. */
+  private newerHistory: { at: string; found: boolean } | undefined;
   /** Files the running op read with forWrite; released when it ends (Keep and failed ops never write them). */
   private readonly opReads = new Set<string>();
   private _files: readonly PendingFile[] = [];
@@ -217,6 +223,14 @@ export class ReviewStore {
 
   get running(): boolean {
     return this._running;
+  }
+
+  /**
+   * A newer version of Claude Review saved data of this folder. That data is not listed and not touched; the user has to
+   * be told (MSG_NEWER_DATA).
+   */
+  get newerData(): boolean {
+    return this._newerData;
   }
 
   /** A Keep, Undo or Restore waits or runs, up to and including the refresh after it. */
@@ -309,7 +323,8 @@ export class ReviewStore {
   }
 
   /** What going back to before a prompt (or a restore) would do. Changes nothing. */
-  previewRestore(turnId: string): Promise<RestorePlan> {
+  async previewRestore(turnId: string): Promise<RestorePlan> {
+    await this.refuseNewerHistory();
     return planRestore({ projectDir: this.projectDir, storageDir: this.storageDir, turnId, io: this.io });
   }
 
@@ -317,6 +332,7 @@ export class ReviewStore {
   async restore(plan: RestorePlan, o: { skipEdited: boolean; at?: number }): Promise<RestoreResult> {
     let result: RestoreResult | undefined;
     await this.mutate(async () => {
+      await this.refuseNewerHistory();
       result = await applyRestore(plan, { projectDir: this.projectDir, storageDir: this.storageDir, ...o, io: this.io, log: this.log });
     });
     return result!;
@@ -338,7 +354,7 @@ export class ReviewStore {
       if (result === 'created') return;
       const rec = await this.readRecordFile(baselinePath(this.storageDir, relPath));
       if (rec === undefined) throw new BaselineUnavailableError(relPath, 'missing');
-      if (rec === 'invalid') throw new BaselineUnavailableError(relPath, 'not-ready');
+      if (typeof rec === 'string') throw new BaselineUnavailableError(relPath, rec === 'newer' ? 'newer' : 'not-ready');
       if (rec.sessionId !== sessionId) await this.writeBaseline(relPath, { ...rec, sessionId });
     });
     return result;
@@ -350,7 +366,7 @@ export class ReviewStore {
       const abs = this.absPathFor(relPath);
       if (abs === undefined) return;
       const rec = await this.readRecordFile(baselinePath(this.storageDir, relPath));
-      if (rec === undefined || rec === 'invalid' || rec.sessionId !== sessionId) return;
+      if (rec === undefined || typeof rec === 'string' || rec.sessionId !== sessionId) return;
       const decoded = decodeBaseline(rec);
       const base = typeof decoded === 'string' ? Buffer.from(decoded, 'utf8') : decoded;
       const equals = (b: Buffer | undefined) => (rec.existed ? b !== undefined && base.equals(b) : b === undefined);
@@ -454,13 +470,18 @@ export class ReviewStore {
     return hunk;
   }
 
+  /** Restore works out each file from every later prompt. One that cannot be read here could be overwritten. */
+  private async refuseNewerHistory(): Promise<void> {
+    if (await hasNewerHistory(this.storageDir)) throw new Error(MSG_NEWER_DATA);
+  }
+
   private absPathFor(relPath: string): string | undefined {
     const abs = path.join(this.projectDir, relPath);
     return toRelPath(this.projectDir, abs) === relPath ? abs : undefined;
   }
 
-  /** Parse one baseline file; undefined when missing, 'invalid' when unparsable / wrong shape. */
-  private async readRecordFile(file: string): Promise<BaselineRecord | 'invalid' | undefined> {
+  /** Parse one baseline file; undefined when missing, 'invalid' when unparsable / wrong shape, 'newer' when a newer version made it. */
+  private async readRecordFile(file: string): Promise<BaselineRecord | 'invalid' | 'newer' | undefined> {
     let text: string;
     try {
       text = await retryTransient(() => fsp.readFile(file, 'utf8'));
@@ -470,6 +491,7 @@ export class ReviewStore {
     }
     try {
       const parsed: unknown = JSON.parse(text);
+      if (isNewerRecord(parsed)) return 'newer';
       if (!isBaselineRecord(parsed)) return 'invalid';
       if (path.basename(file) !== `${fileId(parsed.relPath)}.json`) return 'invalid';
       if (this.absPathFor(parsed.relPath) === undefined) return 'invalid';
@@ -483,7 +505,7 @@ export class ReviewStore {
   private async loadLive(relPath: string): Promise<{ rec: BaselineRecord; a: Analysis; abs: string }> {
     const rec = await this.readRecordFile(baselinePath(this.storageDir, relPath));
     if (rec === undefined) throw new BaselineUnavailableError(relPath, 'missing');
-    if (rec === 'invalid') throw new BaselineUnavailableError(relPath, 'not-ready');
+    if (typeof rec === 'string') throw new BaselineUnavailableError(relPath, rec === 'newer' ? 'newer' : 'not-ready');
     const abs = this.absPathFor(rec.relPath)!;
     this.opReads.add(abs);
     const a = analyze(rec, await this.io.read(abs, { forWrite: true }));
@@ -515,11 +537,16 @@ export class ReviewStore {
 
     const files: PendingFile[] = [];
     const baseTexts = new Map<string, string>();
+    let newer = false;
     for (const name of names) {
       if (!name.endsWith('.json')) continue;
       const file = path.join(dir, name);
       const rec = await this.readRecordFile(file);
       if (rec === undefined) continue; // gone
+      if (rec === 'newer') {
+        newer = true;
+        continue;
+      }
       if (rec === 'invalid') {
         // Corrupt or hook mid-write: skip, keep the file; log once per name.
         if (!this.loggedInvalid.has(name)) {
@@ -547,6 +574,8 @@ export class ReviewStore {
       files.push({ relPath: rec.relPath, absPath: abs, status: a.status, isBinary: a.isBinary, kind: a.kind, hunks: a.hunks });
       if (!a.isBinary && a.baseText !== undefined) baseTexts.set(rec.relPath, a.baseText);
     }
+    if (this.newerHistory?.at !== state.updatedAt) this.newerHistory = { at: state.updatedAt, found: await hasNewerHistory(this.storageDir) };
+    this._newerData = newer || this.newerHistory.found;
     files.sort((x, y) => (x.relPath < y.relPath ? -1 : x.relPath > y.relPath ? 1 : 0));
 
     this._files = files;
