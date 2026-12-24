@@ -12,6 +12,8 @@
 - Choose the model in the box: click the gear in its title or press `Alt+M` (Mac: `Ctrl+Alt+M`). The choice, Haiku, Sonnet
   (default) or Opus, is remembered in the new setting `claudeReview.inlineEdit.model`. Edits use your Claude Code login and
   its limits.
+- Fixed: Disable could leave an empty `.claude/settings.local.json` behind, and **Don't Ask** could be forgotten, when VS
+  Code was slow to save the extension's state.
 - Changes recorded by a version before 0.6.0 are no longer kept by the next prompt. They stay in the review until you keep
   or undo them.
 

@@ -140,6 +140,16 @@ suite('multi-root', () => {
       assert.strictEqual(pickItems.length, 1, 'only enabled folders listed');
     });
 
+    // VS Code hands back what an extension saved in globalState; a late answer replaces newer values with older ones.
+    test('Disable takes away the files Enable made, also when VS Code hands back an older saved state', async () => {
+      const api = await testApi();
+      await vscode.commands.executeCommand('claudeReview.enable');
+      assert.ok(files().every(hooked), 'both enabled');
+      await api.storage.memento.update('claudeReview.createdSettingsFiles', {});
+      await vscode.commands.executeCommand('claudeReview.disable');
+      assert.deepStrictEqual(files().map((f) => fs.existsSync(f)), [false, false]);
+    });
+
     test('a malformed folder is named; the other is still written', async () => {
       await retryTransient(async () => fs.mkdirSync(path.dirname(files()[1]), { recursive: true }), 20, 100);
       await retryTransient(async () => fs.writeFileSync(files()[1], '{ // x'));
@@ -275,6 +285,9 @@ suite('multi-root', () => {
       offerAnswer = "Don't Ask for beta";
       await readd();
       await waitFor(() => infos.some((m) => m.startsWith('Claude Review is on in')));
+      const { memento } = (await testApi()).storage;
+      await waitFor(() => memento.get('claudeReview.noOfferFolders', []).length > 0); // the answer is saved
+      await memento.update('claudeReview.noOfferFolders', []); // VS Code hands back an older saved state
       infos = [];
       await readd();
       await new Promise((r) => setTimeout(r, 500));
