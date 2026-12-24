@@ -206,6 +206,12 @@
       {
         "command": "claudeReview.inlineEditClose",
         "title": "Close"
+      },
+      {
+        "command": "claudeReview.inlineEditModel",
+        "title": "Claude Review: Choose Model for Edit with Claude",
+        "shortTitle": "Choose Model",
+        "icon": "$(settings-gear)"
       }
     ],
     "viewsContainers": {
@@ -420,6 +426,13 @@
           "group": "navigation@9"
         }
       ],
+      "comments/commentThread/title": [
+        {
+          "command": "claudeReview.inlineEditModel",
+          "when": "commentController == claudeReview.edit",
+          "group": "navigation@1"
+        }
+      ],
       "comments/commentThread/context": [
         {
           "command": "claudeReview.inlineEditSend",
@@ -481,6 +494,12 @@
         "command": "claudeReview.inlineEditClose",
         "key": "escape",
         "when": "commentEditorFocused && claudeReview.editBoxOpen && !suggestWidgetVisible"
+      },
+      {
+        "command": "claudeReview.inlineEditModel",
+        "key": "alt+m",
+        "mac": "ctrl+alt+m",
+        "when": "commentEditorFocused && claudeReview.editBoxOpen"
       }
     ],
     "configuration": {
@@ -591,6 +610,7 @@
             "opus"
           ],
           "default": "sonnet",
+          "scope": "application",
           "description": "The model that Edit with Claude and Fix with Claude use. Each edit uses your Claude Code login and its limits."
         }
       }

@@ -68,7 +68,7 @@ The file shortcuts work in the diff editor. The arrows above the diff go to the 
 | `claudeReview.history.maxMB` | `200` | Largest size of the History per folder. |
 | `claudeReview.history.aiSummary` | `false` | One sentence about each prompt, written by Claude. |
 | `claudeReview.storage.pruneDays` | `30` | Delete the stored data of folders not used for this many days. `0` turns it off. |
-| `claudeReview.inlineEdit.model` | `sonnet` | Model for Edit with Claude and Fix with Claude: `haiku`, `sonnet` or `opus`. |
+| `claudeReview.inlineEdit.model` | `sonnet` | Model for Edit with Claude and Fix with Claude: `haiku`, `sonnet` or `opus`. You can also choose it in the box (`Alt+M`). |
 | `claudeReview.commitMessage.model` | `haiku` | Model for commit messages: `haiku`, `sonnet` or `opus`. |
 | `claudeReview.update.mode` | `notify` | `notify`, `auto` (install without asking) or `off`. |
 

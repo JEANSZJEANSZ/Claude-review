@@ -15,6 +15,7 @@ import { MSG_LOCKED } from '../ui/commands';
 import type { StoreSet } from '../ui/stores';
 import { askInEditor, closeAskBox, registerAskBox } from './askBox';
 import { editSelection, type InlineEditRequest, type InlineEditResult } from './inlineEdit';
+import { editModel } from './model';
 
 const MAX_LINES = 400;
 const MAX_CHARS = 40_000;
@@ -204,10 +205,8 @@ async function edit(set: StoreSet, out: vscode.OutputChannel, target?: EditTarge
     after: lf(doc.getText(new vscode.Range(range.end, doc.lineAt(lastLine).range.end))).slice(0, CONTEXT_CHARS),
   };
 
-  const cfg = vscode.workspace.getConfiguration('claudeReview.inlineEdit');
-  const wanted = cfg.get<string>('model', 'sonnet');
-  const model = ['haiku', 'sonnet', 'opus'].includes(wanted) ? wanted : 'sonnet';
-  if (model !== wanted) out.appendLine(`edit: unknown model "${wanted}"; using sonnet.`);
+  const { model, unknown } = editModel();
+  if (unknown !== undefined) out.appendLine(`edit: unknown model "${unknown}"; using ${model}.`);
   // An empty folder outside every workspace: project hooks and CLAUDE.md never load.
   const cwd = path.join(storageRoot(), 'inline-edit');
   await fsp.mkdir(cwd, { recursive: true });

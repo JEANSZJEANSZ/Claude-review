@@ -238,6 +238,10 @@ Select code and press `Alt+I` (Mac: `Ctrl+Alt+J`), or choose **Edit with Claude*
 opens above the code: type what to change, then press Enter to send or Esc to close. With `comments.visible` off in VS
 Code, the question appears at the top of the window instead. Without a selection, the current line is used. A selection can have at most 400 lines or 40,000 characters.
 
+The title of the box shows the model. To choose another one, click the gear at the right of the title or press `Alt+M` (Mac: `Ctrl+Alt+M`)
+in the box; what you typed stays. Without the box, use **Claude Review: Choose Model for Edit with Claude** in the Command
+Palette. The choice is saved in your user settings and also counts for Fix with Claude. A workspace cannot change it.
+
 **Fix with Claude** in the light-bulb menu of an error or warning does the same without a question. It selects the lines of
 the problem and 10 lines around them, and sends the text of the error. Only those lines can change, so an import that is
 missing at the top of a long file is a case for a chat. Claude Code has an entry of its own there, **Fix

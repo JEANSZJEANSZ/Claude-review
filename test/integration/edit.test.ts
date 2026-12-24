@@ -213,6 +213,40 @@ suite('inline edit', () => {
     assert.strictEqual(text('edit-again.txt'), 'zero\none\n');
   });
 
+  test('the model chosen in the question box is used at once, is remembered, and leaves the box open', async () => {
+    fs.writeFileSync(abs('edit-model.txt'), 'zero\none\n');
+    await select('edit-model.txt', 1);
+    const models: string[] = [];
+    (await testApi()).inlineEdit.setEditor(async (_req: unknown, opts: { model: string }) => {
+      models.push(opts.model);
+      return { replacement: 'ONE', explanation: 'done' };
+    });
+    const setting = () => vscode.workspace.getConfiguration('claudeReview.inlineEdit');
+    const quickPick = w.showQuickPick;
+    let offered: { id: string; description: string }[] = [];
+    try {
+      let ended = false;
+      const run = vscode.commands.executeCommand(COMMAND).then(() => (ended = true));
+      const inBox = () => vscode.window.activeTextEditor?.document.uri.scheme === 'comment';
+      await waitFor(inBox);
+      w.showQuickPick = async () => undefined; // closed without a choice
+      await vscode.commands.executeCommand('claudeReview.inlineEditModel');
+      assert.strictEqual(setting().get('model'), 'sonnet');
+      w.showQuickPick = async (items: typeof offered) => (offered = items).find((i) => i.id === 'opus');
+      await vscode.commands.executeCommand('claudeReview.inlineEditModel');
+      assert.deepStrictEqual(offered.map((i) => [i.id, i.description.includes('selected')]), [['haiku', false], ['sonnet', true], ['opus', false]]);
+      assert.strictEqual(setting().inspect('model')?.globalValue, 'opus');
+      assert.strictEqual(ended, false, `the question is still open: ${shown.join()}`);
+      await waitFor(inBox);
+      await vscode.commands.executeCommand('claudeReview.inlineEditSend', { text: 'make it loud' });
+      await run;
+      assert.deepStrictEqual([models, text('edit-model.txt'), shown], [['opus'], 'zero\nONE\n', []]);
+    } finally {
+      w.showQuickPick = quickPick;
+      await setting().update('model', undefined, vscode.ConfigurationTarget.Global);
+    }
+  });
+
   test('an empty instruction does nothing', async () => {
     fs.writeFileSync(abs('edit-empty.txt'), 'one\n');
     await select('edit-empty.txt', 0);

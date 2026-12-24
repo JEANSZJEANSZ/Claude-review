@@ -9,7 +9,9 @@
   gives you the text.
 - New: **Fix with Claude** in the light-bulb menu of an error or warning. It works like Edit with Claude.
 - New commands **Next Changed File** and **Previous Changed File**, also as arrows above the diff.
-- New setting: `claudeReview.inlineEdit.model` (`sonnet`). Edits use your Claude Code login and its limits.
+- Choose the model in the box: click the gear in its title or press `Alt+M` (Mac: `Ctrl+Alt+M`). The choice, Haiku, Sonnet
+  (default) or Opus, is remembered in the new setting `claudeReview.inlineEdit.model`. Edits use your Claude Code login and
+  its limits.
 - Changes recorded by a version before 0.6.0 are no longer kept by the next prompt. They stay in the review until you keep
   or undo them.
 

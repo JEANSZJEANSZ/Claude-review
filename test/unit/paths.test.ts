@@ -38,7 +38,9 @@ describe('paths', () => {
   });
 
   test('storageRoot defaults to ~/.claude-review', () => {
-    expect(storageRoot({})).toMatch(/[\\/]\.claude-review$/);
+    // On Linux /home/<user>/.claude-review, on macOS /Users/<user>/.claude-review.
+    expect(storageRoot({})).toBe(path.join(os.homedir(), '.claude-review'));
+    expect(path.dirname(path.dirname(storageDirFor('/some/project', {})))).toBe(os.homedir());
   });
 
   test('projectId is 16 hex chars', () => {

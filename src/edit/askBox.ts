@@ -1,6 +1,7 @@
 // The question box of "Edit with Claude", in the code next to the selection. VS Code has no input box for that, so this is
 // a comment thread without comments: it opens with the cursor in its text field, and it closes when the user answers.
 import * as vscode from 'vscode';
+import { chooseEditModel, editModelLabel } from './model';
 
 const OPEN_KEY = 'claudeReview.editBoxOpen';
 /** How long the box may take to come up. */
@@ -9,6 +10,8 @@ const QUESTION = 'What should Claude change? (Enter to send, Esc to close)';
 
 let controller: vscode.CommentController | undefined;
 let finish: ((instruction: string | undefined) => void) | undefined;
+/** Puts the cursor back in the open box. */
+let refocus: (() => Promise<unknown>) | undefined;
 
 /** The line that the box opens under: the one above the selection, so that the selected code stays in view below it. */
 function anchor(range: vscode.Range): vscode.Range {
@@ -78,19 +81,26 @@ export async function askInEditor(uri: vscode.Uri, range: vscode.Range): Promise
   const place = anchor(range);
   editor.revealRange(new vscode.Range(place.start, range.start), vscode.TextEditorRevealType.InCenterIfOutsideViewport);
   const thread = controller.createCommentThread(uri, place, []);
-  thread.label = 'Edit with Claude';
+  const showModel = (): void => void (thread.label = `Edit with Claude (model: ${editModelLabel()})`);
+  showModel();
   thread.canReply = true;
   thread.collapsibleState = vscode.CommentThreadCollapsibleState.Expanded;
   const closed = vscode.workspace.onDidCloseTextDocument((d) => {
     if (d.uri.toString() === uri.toString()) closeAskBox();
   });
+  const modelChanged = vscode.workspace.onDidChangeConfiguration((e) => {
+    if (e.affectsConfiguration('claudeReview.inlineEdit.model')) showModel();
+  });
   void vscode.commands.executeCommand('setContext', OPEN_KEY, true);
   try {
     const answer = new Promise<string | undefined>((resolve) => (finish = resolve));
-    if (await focusBox(editor, place)) return await answer;
+    refocus = () => focusBox(editor, place);
+    if (await refocus()) return await answer;
   } finally {
     finish = undefined;
+    refocus = undefined;
     closed.dispose();
+    modelChanged.dispose();
     thread.dispose();
     void vscode.commands.executeCommand('setContext', OPEN_KEY, false);
     await focusCode();
@@ -108,5 +118,10 @@ export function registerAskBox(ctx: vscode.ExtensionContext): void {
       if (reply?.text?.trim()) end(reply.text);
     }),
     vscode.commands.registerCommand('claudeReview.inlineEditClose', () => void closeAskBox()),
+    // In the title of the box, not next to Send: VS Code empties and folds the box after every button there.
+    vscode.commands.registerCommand('claudeReview.inlineEditModel', async () => {
+      await chooseEditModel();
+      await refocus?.(); // the list took the focus from the box
+    }),
   );
 }
