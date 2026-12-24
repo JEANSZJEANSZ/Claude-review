@@ -8,6 +8,7 @@ import crypto from 'node:crypto';
 import { constants, existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { promises as fsp } from 'node:fs';
 import path from 'node:path';
+import { findProgram } from '../commitMsg/which';
 import { readState } from '../hook/state';
 import { lockWanted, withSnapshotLock } from '../hook/shadow';
 import { liveRoot, readRootMarker, storageRoot } from '../shared/paths';
@@ -482,7 +483,7 @@ export interface CompactFailure {
 }
 export type CompactResult =
   | { ok: true; repos: number; failed: CompactFailure[]; skipped: number; stopped?: 'running' | 'busy-state' | 'locked' }
-  | { ok: false; reason: 'running' | 'locked' | 'busy-state' | 'not-a-storage-dir' };
+  | { ok: false; reason: 'running' | 'locked' | 'busy-state' | 'not-a-storage-dir' | 'no-git' };
 
 const COMPACT_REPO_TIMEOUT_MS = 60_000;
 /** How often a running git gc is checked for its timeout and for a hook that waits for the lock. */
@@ -662,7 +663,8 @@ export async function compactStorage(
   if (!(await isStorageDir(dir, root))) return { ok: false, reason: 'not-a-storage-dir' };
   const abs = path.resolve(dir);
   if (!existsSync(abs)) return { ok: true, repos: 0, failed: [], skipped: 0 }; // withSnapshotLock would create it
-  const git = opts.git ?? 'git';
+  const git = opts.git ?? findProgram('git');
+  if (!git) return { ok: false, reason: 'no-git' };
   const deadline = opts.deadline ?? Infinity;
   /** Under the lock: why gc must not run now (a turn is running, or state.json references shadow trees). */
   const blocked = async (): Promise<'running' | 'busy-state' | undefined> => {

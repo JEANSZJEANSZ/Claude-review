@@ -5,7 +5,7 @@ import crypto from 'node:crypto';
 import { promises as fsp } from 'node:fs';
 import path from 'node:path';
 import { contentTime, copyPath, historyDir, isTurnId, parseTurnRecord, turnDir, turnIdOf, turnPath } from '../shared/history';
-import { baselinePath, fileId, storageDirFor, toRelPath } from '../shared/paths';
+import { baselinePath, fileId, realDir, storageDirFor, toRelPath } from '../shared/paths';
 import { isBaselineRecord, recordHash, sha256 } from '../shared/record';
 import { retryTransient } from '../shared/retry';
 import type { BaselineRecord, TurnEntry, TurnRecord } from '../shared/types';
@@ -134,7 +134,7 @@ async function ensureRecord(dir: string, projectDir: string, turn: Turn, incompl
   const file = turnPath(dir, turn.turnId);
   if (await fsp.access(file).then(() => true, () => false)) return 'exists';
   return inFolder(path.dirname(file), async () => {
-    await createExclusive(path.join(dir, 'project.json'), JSON.stringify({ projectDir }));
+    await createExclusive(path.join(dir, 'project.json'), JSON.stringify({ projectDir: realDir(projectDir) }));
     return createExclusive(file, JSON.stringify(record));
   });
 }

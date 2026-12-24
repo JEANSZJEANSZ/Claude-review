@@ -75,7 +75,8 @@ The file shortcuts work in the diff editor. The arrows above the diff go to the 
 | `claudeReview.update.mode` | `notify` | `notify`, `auto` (install without asking) or `off`. |
 
 The rest are in VS Code's settings under **Claude Review**. Settings that decide what is tracked, shown, deleted or
-installed count for all your projects: a project's own settings cannot change them.
+installed count for all your projects: a project's own settings cannot change them. Only the two History limits can be set
+per project.
 
 ## Privacy
 

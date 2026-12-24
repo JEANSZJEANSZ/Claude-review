@@ -55,7 +55,7 @@ body:
       label: Check Setup report
       description: >-
         Run "Claude Review: Check Setup" and copy the report from the Output panel (Claude Review). It has folder names
-        but no paths. Remove names you do not want to share.
+        and your account name, but no paths. Remove names you do not want to share.
       render: text
     validations:
       required: true

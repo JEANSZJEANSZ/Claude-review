@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { newerThanLive } from '../../scripts/lib/releaseChecks.mjs';
 import { runRelease } from '../../scripts/lib/releaseFlow.mjs';
 
 const SHA = 'c'.repeat(40);
@@ -11,7 +12,7 @@ let root = '';
 let logs: string[];
 let calls: { line: string; env?: Record<string, string> }[];
 let requests: string[];
-let answers: { commit: number; tests: string; tag: number };
+let answers: { commit: number; tests: string; tag: number; live: string | undefined };
 /** Command lines that fail, by a part of their text. */
 let failing: string[];
 let gh: boolean;
@@ -29,7 +30,7 @@ beforeEach(() => {
   calls = [];
   requests = [];
   failing = [];
-  answers = { commit: 200, tests: 'success', tag: 404 };
+  answers = { commit: 200, tests: 'success', tag: 404, live: '1.2.2' };
   gh = true;
   dirtyAfterBuild = '';
   remoteMain = `${SHA}\trefs/heads/main\n`;
@@ -55,6 +56,7 @@ function run(cmd: string, args: string[], options: { env?: Record<string, string
 async function fetch(url: string) {
   requests.push(url);
   const reply = (status: number, body: unknown = {}) => ({ status, json: async () => body });
+  if (url.endsWith('.pages.dev/metadata.json')) return reply(answers.live ? 200 : 503, { version: answers.live });
   if (url.includes('/check-runs')) {
     const check_runs = ['ubuntu', 'windows', 'macos'].map((os) => ({ name: `Test (${os}-latest)`, status: 'completed', conclusion: answers.tests }));
     return reply(200, { check_runs });
@@ -95,6 +97,21 @@ describe('release', () => {
     expect(calls.some((c) => /vsce|wrangler|release create/.test(c.line))).toBe(false);
     expect(output()).toMatch(/Nothing was published/);
   });
+
+  it.each([
+    ['has this version already', '1.2.3', /already has 1\.2\.3/],
+    ['has a higher version', '1.3.0', /already has 1\.3\.0/],
+    ['cannot be read', undefined, /Could not read the version/],
+  ])('publishes nothing when the update site %s, also without a tag', async (_case, live, message) => {
+    answers.live = live;
+    expect(await release()).toBe(1);
+    expect(output()).toMatch(message);
+    expect(published()).toEqual([]);
+  });
+
+  it.each([
+    ['1.10.0', '1.9.9', true], ['1.2.3', '1.2.3-beta.1', true], ['1.2.3-beta.2', '1.2.3-beta.1', false], ['1.2.3', undefined, false],
+  ])('%s after %s: %s', (version, live, ok) => expect(newerThanLive(version, live).ok).toBe(ok));
 
   it.each([
     ['is another commit', `${'d'.repeat(40)}\trefs/heads/main\n`, /another commit/],

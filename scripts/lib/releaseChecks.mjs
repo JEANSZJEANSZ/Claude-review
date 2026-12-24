@@ -95,6 +95,17 @@ export function preReleaseChecks({ branch, dirty, head, remoteMain, commit, test
 }
 
 /** Body of the CHANGELOG.md section "## <version>", trimmed; '' when there is none. */
+/** `live`: the version on the update site. A user is only offered a higher one, and one version must stay one package. */
+export function newerThanLive(version, live) {
+  const parts = (v) => /^(\d+)\.(\d+)\.(\d+)(-.+)?$/.exec(String(v));
+  const [a, b] = [parts(version), parts(live)];
+  if (!a || !b) return { ok: false, message: 'The update site or package.json has a version that cannot be read.' };
+  const i = [1, 2, 3].find((n) => a[n] !== b[n]);
+  // The same numbers: only a final release after its pre-release counts as newer.
+  const ok = i === undefined ? !a[4] && !!b[4] : Number(a[i]) > Number(b[i]);
+  return { ok, message: ok ? '' : `The update site already has ${live}. Set a higher version in package.json.` };
+}
+
 export function changelogFor(text, version) {
   const lines = text.replace(/\r\n/g, '\n').split('\n');
   const start = lines.findIndex((l) => l.trim() === `## ${version}`);

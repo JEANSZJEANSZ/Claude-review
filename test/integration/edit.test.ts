@@ -95,7 +95,12 @@ suite('inline edit', () => {
     w.showInformationMessage = real.info;
     w.showWarningMessage = real.warn;
     w.showErrorMessage = real.error;
-    (await testApi()).inlineEdit.setEditor();
+    const { inlineEdit } = await testApi();
+    inlineEdit.setEditor();
+    // A question or an answer that a failed test left open would block the edits of all later tests.
+    inlineEdit.cancel();
+    await vscode.commands.executeCommand('claudeReview.inlineEditClose');
+    await vscode.commands.executeCommand('workbench.action.closeQuickOpen');
     await vscode.commands.executeCommand('workbench.action.closeAllEditors');
     await writeState(storage(), false);
     for (const name of fs.readdirSync(wsDir())) {
@@ -273,7 +278,8 @@ suite('inline edit', () => {
     assert.strictEqual(hasCopy('edit-typing.txt'), false);
     assert.deepStrictEqual(shown, ['The file changed while Claude was working, so nothing was applied.']);
     assert.deepStrictEqual(buttons, ['Copy Answer']);
-    await waitFor(async () => (await vscode.env.clipboard.readText()) === 'ANSWER');
+    // Newer macOS versions ask the user before a program may read the clipboard, and nobody answers on a CI machine.
+    if (process.platform !== 'darwin' || !process.env.CI) await waitFor(async () => (await vscode.env.clipboard.readText()) === 'ANSWER');
   });
 
   test('a file changed on disk while Claude answers is not overwritten', async () => {

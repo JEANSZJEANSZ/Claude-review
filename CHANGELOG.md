@@ -10,7 +10,8 @@
 - Security: a program in the project folder named like `git.exe` is no longer started, and Enable and Undo no longer
   write through a link that leads outside the project.
 - Linux and macOS: a project opened through a symbolic link now shows its changes, and only you can open the folder with
-  the saved copies.
+  the saved copies. Changes and History that an older version saved for a project opened through a link are not shown any
+  more: review them before you update. They stay on the disk, and **Clean Up Storage** can delete them.
 - With only the Claude Code command-line tool installed, Esc and API errors now end the turn right away.
 - Check Setup shows the account and the storage folder.
 - An update is only installed when the download can be checked against its sha256.

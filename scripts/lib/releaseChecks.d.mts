@@ -10,4 +10,5 @@ export function preReleaseChecks(facts: {
   commit: { state: string };
   tests: { state: string; detail: string };
 }): { name: string; ok: boolean; message: string }[];
+export function newerThanLive(version: string, live: unknown): { ok: boolean; message: string };
 export function changelogFor(text: string, version: string): string;

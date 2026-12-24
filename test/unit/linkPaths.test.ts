@@ -136,65 +136,56 @@ describe('a project opened through a link', () => {
   });
 });
 
-describe('a storage folder under the old spelling', () => {
-  it('with a pending change keeps being used, from both spellings', () => {
-    const sd = oldFolder(link);
-    expect(storageDirFor(real, env)).toBe(sd); // this side has never heard of the link
-    expect(storageDirFor(link, env)).toBe(sd);
-  });
-  it('stays in use after the last change is kept', async () => {
-    const sd = oldFolder(link);
-    expect(storageDirFor(real, env)).toBe(sd);
-    fs.rmSync(path.join(sd, 'baselines'), { recursive: true });
-    expect(storageDirFor(real, env)).toBe(sd);
-    expect(storageDirFor(link, env)).toBe(sd);
-    expect(await projectOf(sd)).toBe(link);
-  });
-  it('with history only keeps being used', () => {
-    const sd = oldFolder(link, []);
-    fs.mkdirSync(path.join(sd, 'history', 'x'), { recursive: true });
-    expect(storageDirFor(real, env)).toBe(sd);
-  });
-  it('without changes or history is left behind', () => {
-    oldFolder(link, []);
-    expect(storageDirFor(real, env)).toBe(path.join(root(), oldId(real)));
-    expect(storageDirFor(link, env)).toBe(path.join(root(), oldId(real)));
-  });
-  it('both folders hold data: changes to review win over history, and the choice stays', () => {
-    const legacy = oldFolder(link);
-    const own = oldFolder(real, []);
-    fs.mkdirSync(path.join(own, 'history', 'x'), { recursive: true });
-    expect(storageDirFor(real, env)).toBe(legacy);
-    fs.writeFileSync(baselinePath(own, 'b.txt'), '{}');
-    expect(storageDirFor(link, env)).toBe(legacy);
-    expect(fs.existsSync(baselinePath(own, 'b.txt'))).toBe(true); // nothing is moved or deleted
-  });
-  it('both have changes to review: the newer one', () => {
-    const legacy = oldFolder(link);
-    const own = oldFolder(real);
-    fs.utimesSync(path.join(legacy, 'baselines'), new Date(1000), new Date(1000));
-    expect(storageDirFor(link, env)).toBe(own);
-    expect(storageDirFor(real, env)).toBe(own);
-  });
-  it('that was deleted afterwards is forgotten', () => {
-    const sd = oldFolder(link);
-    expect(storageDirFor(real, env)).toBe(sd);
-    fs.rmSync(sd, { recursive: true });
-    expect(storageDirFor(real, env)).toBe(path.join(root(), oldId(real)));
-  });
-  it('a new folder whose link now points elsewhere is not handed to the new target', () => {
-    const next = path.join(tmp, 'demo-backend');
+/** The folder `dir` turns into a link to `target`, as with `mv app app-old; ln -s app-new app`. */
+function becomesLink(dir: string, target: string): void {
+  if (fs.lstatSync(dir).isSymbolicLink()) fs.unlinkSync(dir);
+  else fs.renameSync(dir, `${dir}-old`);
+  fs.symlinkSync(target, dir, 'junction');
+}
+
+describe('one project never gets the saved copies of another', () => {
+  let next: string;
+  beforeEach(() => {
+    next = path.join(tmp, 'demo-backend');
     fs.mkdirSync(next);
-    const sd = oldFolder(real); // named by the real folder, but it records the link's spelling
-    fs.writeFileSync(path.join(sd, 'project.json'), JSON.stringify({ projectDir: link }));
-    fs.rmSync(link, { recursive: true, force: true });
-    fs.symlinkSync(next, link, 'junction');
-    expect(storageDirFor(next, env)).toBe(path.join(root(), oldId(next)));
   });
-  it('is never looked for on Windows', () => {
+  const own = (dir: string) => path.join(root(), oldId(dir));
+
+  it('a project folder that was replaced by a link', () => {
+    oldFolder(real);
+    becomesLink(real, next);
+    expect(storageDirFor(next, env)).toBe(own(next));
+    expect(storageDirFor(real, env)).toBe(own(next));
+  });
+  it('a link that points to another project now, with data of 0.8.0 under its name', () => {
     oldFolder(link);
-    pathEnv.platform = 'win32';
-    expect(storageDirFor(real, env)).toBe(path.join(root(), oldId(real)));
-    expect(fs.existsSync(path.join(root(), 'links'))).toBe(false);
+    expect(storageDirFor(real, env)).toBe(own(real));
+    expect(storageDirFor(link, env)).toBe(own(real));
+    becomesLink(link, next);
+    expect(storageDirFor(link, env)).toBe(own(next));
+    expect(storageDirFor(next, env)).toBe(own(next));
+    expect(storageDirFor(real, env)).toBe(own(real));
+  });
+  it('the data under the name of a link stays on the disk', () => {
+    const sd = oldFolder(link);
+    storageDirFor(link, env);
+    expect(fs.existsSync(baselinePath(sd, 'a.txt'))).toBe(true);
+  });
+  it('project.json names the real folder, so a link that moves on does not mislead later', async () => {
+    fs.writeFileSync(path.join(real, 'src', 'a.txt'), 'before');
+    await captureBaseline(link, path.join(link, 'src', 'a.txt'), env);
+    expect(await projectOf(storageDirFor(real, env))).toBe(real);
+  });
+  it('no other project is looked at to find a folder', () => {
+    oldFolder(link);
+    const asked: string[] = [];
+    const realpath = pathEnv.realpath;
+    pathEnv.realpath = (p) => (asked.push(p), realpath(p));
+    try {
+      storageDirFor(next, env);
+    } finally {
+      pathEnv.realpath = realpath;
+    }
+    expect(asked).toEqual([next]);
   });
 });

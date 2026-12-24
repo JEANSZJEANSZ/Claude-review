@@ -115,6 +115,9 @@ Install Claude Review, Claude Code, Node.js and git inside the container, then r
 
 ## Enable does not work
 
+- `... is a link that leads outside this project, so Claude Review does not write there.` `.claude`, or the settings file
+  in it, is a symbolic link to another place. Enable would change the file there, which other projects may use too.
+  Replace the link with a real folder or file, then run Enable again.
 - `settings.local.json is not valid JSON: ...` Fix `.claude/settings.local.json`. Comments and trailing commas are
   not allowed. Then run Enable again.
 - `Close any editor showing .claude/settings.local.json and run Enable again` Close that tab, then run Enable again.
@@ -134,7 +137,7 @@ Do one of the two. The setting is used by commit messages, Edit with Claude, Fix
 ## Still stuck
 
 [Open an issue](https://github.com/JEANSZJEANSZ/claude-review/issues/new/choose) and paste the Check Setup report.
-The report has folder names but no paths. Read it before you post it, and remove names you do not want to share.
+The report has folder names and the name of your account on this machine, but no paths. Read it before you post it, and remove names you do not want to share.
 
 `hook.log` in the storage folder has more detail, but it contains full paths of your project. Remove them before you
 post any of it.

@@ -1,7 +1,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runHook } from '../../src/hook/hook';
 import { spawnWarmWrapper } from '../../src/hook/shadow';
 import { baselinePath, storageDirFor } from '../../src/shared/paths';
@@ -33,6 +33,32 @@ async function shellChange(): Promise<void> {
   fs.writeFileSync(path.join(project, 'a.txt'), 'after');
   await run('PostToolUse', shell);
 }
+
+describe('git', () => {
+  it('is started by its full path, also without the variable, which Node 18 and 20 ignore', async () => {
+    const started: string[] = [];
+    const storage = path.join(tmp, 'storage', 'demo');
+    fs.mkdirSync(storage, { recursive: true });
+    vi.resetModules();
+    vi.doMock('node:child_process', async (original) => {
+      const real = await original<typeof import('node:child_process')>();
+      return {
+        ...real,
+        execFile: (file: string, ...rest: unknown[]) => (started.push(file), (real.execFile as (...a: unknown[]) => unknown)(file, ...rest)),
+        spawn: (file: string, ...rest: unknown[]) => (started.push(file), (real.spawn as (...a: unknown[]) => unknown)(file, ...rest)),
+      };
+    });
+    try {
+      const { snapshot } = await import('../../src/hook/shadow');
+      expect(await snapshot(project, storage, {})).toBeDefined();
+    } finally {
+      vi.doUnmock('node:child_process');
+      vi.resetModules();
+    }
+    expect(started.length).toBeGreaterThan(0);
+    expect(started.filter((f) => !path.isAbsolute(f))).toEqual([]);
+  });
+});
 
 describe('programs the hook starts', () => {
   it.runIf(process.platform === 'win32')('a git.exe inside the project is not started', async () => {

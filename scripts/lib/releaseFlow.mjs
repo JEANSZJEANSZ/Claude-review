@@ -2,7 +2,7 @@
 import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { changelogFor, commitState, parseArgs, parseRemote, preReleaseChecks, STORES, testState } from './releaseChecks.mjs';
+import { changelogFor, commitState, newerThanLive, parseArgs, parseRemote, preReleaseChecks, STORES, testState } from './releaseChecks.mjs';
 
 /**
  * `run(command, args, { env, inherit })` returns `{ status, stdout }` and starts the command without a shell.
@@ -66,6 +66,15 @@ export async function runRelease({ root, argv, env, run, fetch, log }) {
     tagStatus = (await api(`git/ref/tags/${tag}`)).status;
   }
 
+  // The tag can be missing for a published version: it is made by hand when gh is not there.
+  let live = { ok: false, message: `Could not read the version on https://${project}.pages.dev, try again later.` };
+  try {
+    const response = await fetch(`https://${project}.pages.dev/metadata.json`, { cache: 'no-store', signal: AbortSignal.timeout(15000) });
+    if (response.status === 200) live = newerThanLive(pkg.version, (await response.json()).version);
+  } catch {
+    // stays "could not read"
+  }
+
   const checks = preReleaseChecks({ branch, dirty, head: sha, remoteMain, commit, tests });
   const add = (name, ok, message) => checks.push({ name, ok, message: ok ? '' : message });
   add('origin is on GitHub', !!remote, 'The git remote "origin" is not a GitHub address.');
@@ -74,6 +83,7 @@ export async function runRelease({ root, argv, env, run, fetch, log }) {
     tagStatus === 404,
     tagStatus === 200 ? `GitHub already has the tag ${tag}. Set a new version in package.json.` : 'Could not ask GitHub about the tag, try again later.',
   );
+  add('newer than the version on the update site', live.ok, live.message);
   add('publisher is set', pkg.publisher !== 'local', 'package.json still has "publisher": "local". Set the real publisher first.');
   add('CHANGELOG.md has this version', !!notes, `CHANGELOG.md has no "## ${pkg.version}" section. Write it before releasing.`);
   for (const store of stores) {

@@ -44,119 +44,17 @@ export function sameDir(a: string, b: string): boolean {
   return normalizeProjectDir(realDir(a)) === normalizeProjectDir(realDir(b));
 }
 
-const spelledId = (dir: string): string => sha1Hex(normalizeProjectDir(dir)).slice(0, 16);
-
+/**
+ * Named by the real folder. Up to 0.8.0 it was named by the path as given, also when that went through a link. Such a
+ * folder is not searched for: whether its path was a link at that time cannot be known, and a wrong guess would hand one
+ * project the saved copies of another.
+ */
 export function projectId(projectDir: string): string {
-  return spelledId(realDir(projectDir));
+  return sha1Hex(normalizeProjectDir(realDir(projectDir))).slice(0, 16);
 }
 
 export function storageDirFor(projectDir: string, env: NodeJS.ProcessEnv = process.env): string {
-  const root = storageRoot(env);
-  const id = projectId(projectDir);
-  return path.join(root, pathEnv.platform === 'win32' ? id : storageName(root, id));
-}
-
-const ID_RE = /^[0-9a-f]{16}$/;
-/** `<root>/links/<id>` names the older storage folder that serves the project with this id. */
-const LINKS_DIR = 'links';
-const oldFolders = new Map<string, Map<string, string[]>>();
-
-function projectDirIn(storageDir: string): string | undefined {
-  for (const name of ['project.json', 'root.json']) {
-    try {
-      const p: unknown = JSON.parse(readFileSync(path.join(storageDir, name), 'utf8'))?.projectDir;
-      if (typeof p === 'string' && p) return p;
-    } catch {
-      // missing or damaged
-    }
-  }
-  return undefined;
-}
-
-/**
- * The storage folders that an older version named after a link, by the id of the real project. Such a folder is named
- * after the very path it records. A folder with a real name is never one, even when the path in it is a link: that link
- * can point to another project by now. Read once per process: only older versions make such folders.
- */
-function oldFoldersIn(root: string): Map<string, string[]> {
-  let found = oldFolders.get(root);
-  if (found) return found;
-  found = new Map();
-  let names: string[] = [];
-  try {
-    names = readdirSync(root).filter((n) => ID_RE.test(n)).sort();
-  } catch {
-    return found; // no storage yet: look again next time
-  }
-  for (const name of names) {
-    const dir = projectDirIn(path.join(root, name));
-    if (!dir || spelledId(dir) !== name) continue;
-    const id = projectId(dir);
-    if (id !== name) found.set(id, [...(found.get(id) ?? []), name]);
-  }
-  oldFolders.set(root, found);
-  return found;
-}
-
-function readLink(root: string, id: string): string | undefined {
-  try {
-    const name = readFileSync(path.join(root, LINKS_DIR, id), 'utf8').trim();
-    return ID_RE.test(name) && existsSync(path.join(root, name)) ? name : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-/** Whether a storage folder holds changes to review or history, and when they were last written. */
-function dataIn(storageDir: string): { pending: boolean; at: number } | undefined {
-  let pending = false;
-  let at = -1;
-  for (const sub of ['baselines', 'history']) {
-    try {
-      const dir = path.join(storageDir, sub);
-      if (!readdirSync(dir).some((n) => sub === 'history' || n.endsWith('.json'))) continue;
-      pending ||= sub === 'baselines';
-      at = Math.max(at, statSync(dir).mtimeMs);
-    } catch {
-      // not there
-    }
-  }
-  return at < 0 ? undefined : { pending, at };
-}
-
-/**
- * Which folder holds the data of the project with id `id`. It depends only on what is on disk, never on the spelling the
- * caller used, so the hook and the extension come to the same answer. The first answer that picks between folders is
- * written down, because later changes (the last Keep, a newer copy) must not move it. Nothing is moved or deleted.
- */
-function storageName(root: string, id: string): string {
-  const linked = readLink(root, id);
-  if (linked) return linked;
-  const old = (oldFoldersIn(root).get(id) ?? []).filter((n) => dataIn(path.join(root, n)));
-  if (old.length === 0) return id;
-  const ranked = [id, ...old]
-    .flatMap((name) => {
-      const data = dataIn(path.join(root, name));
-      return data ? [{ name, ...data }] : [];
-    })
-    // Changes to review first, then the newest; the order of the list settles a tie.
-    .sort((a, b) => Number(b.pending) - Number(a.pending) || b.at - a.at);
-  const best = ranked[0]?.name ?? id;
-  const file = path.join(root, LINKS_DIR, id);
-  try {
-    mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-    try {
-      writeFileSync(file, best, { flag: 'wx' });
-    } catch {
-      const first = readLink(root, id); // another process was first: its answer counts
-      if (first) return first;
-      unlinkSync(file); // it names a folder that is gone
-      writeFileSync(file, best, { flag: 'wx' });
-    }
-  } catch {
-    // cannot be written down: the same answer is worked out again next time
-  }
-  return best;
+  return path.join(storageRoot(env), projectId(projectDir));
 }
 
 /** What protectStorage needs from the file system. */

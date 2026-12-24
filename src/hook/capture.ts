@@ -103,7 +103,7 @@ export async function writeBaseline(
   const save = async (): Promise<'created' | 'exists'> => {
     await fsp.mkdir(path.dirname(target), { recursive: true });
     try {
-      await fsp.writeFile(path.join(storageDir, 'project.json'), JSON.stringify({ projectDir }), { flag: 'wx' });
+      await fsp.writeFile(path.join(storageDir, 'project.json'), JSON.stringify({ projectDir: realDir(projectDir) }), { flag: 'wx' });
     } catch (e) {
       if (errCode(e) !== 'EEXIST') throw e;
     }

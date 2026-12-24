@@ -189,6 +189,8 @@ function refusalText(e: StorageEntry, reason: string): string {
       return `${nameOf(e)}: ${MSG_RUNNING}`;
     case 'busy-state':
       return `${nameOf(e)}: Claude was interrupted here and its state still points at saved trees (or cannot be read); not compacted. Send a new prompt or run Unlock, then try again.`;
+    case 'no-git':
+      return `${nameOf(e)}: git was not found on the PATH; not compacted.`;
     case 'pending':
       return `${nameOf(e)}: has pending changes, kept.`;
     case 'history':

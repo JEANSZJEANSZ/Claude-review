@@ -7,6 +7,7 @@ import { execFile, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import { promises as fsp } from 'node:fs';
 import path from 'node:path';
+import { findProgram } from '../commitMsg/which';
 import { baselinePath, toRelPath } from '../shared/paths';
 import type { BaselineRecord, CallWindow, NoticeKind } from '../shared/types';
 import { isProbeFile, writeBaseline as writeBaselineRecord } from './capture';
@@ -111,6 +112,14 @@ class BudgetError extends Error {}
 /** A detached warm-up git is still indexing this target: it must not be touched until the warm-up ends. */
 class WarmingError extends Error {}
 
+/**
+ * Git by its full path. By name, Windows would take a `git.exe` from the project, where Claude Code runs the hook; the
+ * variable against that (see runHook) has no effect in Node 18 and 20.
+ */
+function gitProgram(opts: ShadowOptions): string | undefined {
+  return opts.gitPath ?? findProgram('git');
+}
+
 function cleanEnv(): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   for (const [k, v] of Object.entries(process.env)) if (!k.toUpperCase().startsWith('GIT_')) env[k] = v;
@@ -158,10 +167,12 @@ function git(t: Target, args: string[], opts: ShadowOptions, input?: Buffer): Pr
   // Every call is checked against the caller's deadline and limited to what is left of it.
   const remaining = opts.deadline === undefined ? Infinity : opts.deadline - Date.now();
   if (remaining <= 0) return Promise.reject(new BudgetError(`time budget exhausted before git ${args[0]}`));
+  const program = gitProgram(opts);
+  if (!program) return Promise.reject(new GitMissingError('git not found'));
   const timeout = Math.max(1, Math.floor(Math.min(GIT_TIMEOUT_MS, remaining)));
   return new Promise((resolve, reject) => {
     const child = execFile(
-      opts.gitPath ?? 'git',
+      program,
       gitArgs(t, args),
       { encoding: 'buffer', windowsHide: true, maxBuffer: 1024 * 1024 * 1024, env: cleanEnv(), timeout },
       (err, stdout, stderr) => {
@@ -361,6 +372,8 @@ async function startWarmUp(t: Target, opts: ShadowOptions, count: number | undef
     if (count === undefined || count > (opts.maxFiles ?? MAX_FILES)) return false;
     if (!(await fsp.access(path.join(t.gitDir, 'HEAD')).then(() => true, () => false))) return false; // repo never initialised
     if (await warmAlive(t.gitDir)) return false;
+    const cmd = gitProgram(opts);
+    if (!cmd) return false;
     const startedAt = Date.now();
     try {
       await fsp.writeFile(warmFile(t.gitDir), JSON.stringify({ startedAt }), { flag: 'wx' });
@@ -368,7 +381,6 @@ async function startWarmUp(t: Target, opts: ShadowOptions, count: number | undef
       if ((e as NodeJS.ErrnoException).code === 'EEXIST') return false; // another hook got there first
       throw e;
     }
-    const cmd = opts.gitPath ?? 'git';
     const args = gitArgs(t, ['add', '-A', '--ignore-errors']);
     let pid: number | undefined;
     try {
@@ -985,9 +997,10 @@ async function readBlobs(
   opts: ShadowOptions,
 ): Promise<Map<string, Buffer>> {
   const result = new Map<string, Buffer>();
-  if (shas.length === 0) return result;
+  const program = gitProgram(opts);
+  if (shas.length === 0 || !program) return result;
   return new Promise((resolve) => {
-    const child = spawn(opts.gitPath ?? 'git', gitArgs(t, ['cat-file', '--batch']), {
+    const child = spawn(program, gitArgs(t, ['cat-file', '--batch']), {
       windowsHide: true,
       env: cleanEnv(),
     });
