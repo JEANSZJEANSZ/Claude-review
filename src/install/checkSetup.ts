@@ -41,11 +41,42 @@ const TIMEOUT_MS = 30_000;
 /** The hook is built for this version (esbuild.mjs). */
 const MIN_NODE = 18;
 
+/** Where a program is, or undefined. */
+export type Find = (name: string) => string | undefined;
+
+/**
+ * The full path of a program on the PATH. A name alone would let Windows take a file of that name from the current
+ * folder; relative PATH entries and the current folder are skipped for the same reason.
+ */
+export function findProgram(name: string, env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const win = process.platform === 'win32';
+  const here = normPath(process.cwd());
+  for (const entry of (env.PATH ?? '').split(path.delimiter)) {
+    const dir = entry.replace(/^"|"$/g, ''); // Windows PATH entries may be quoted
+    if (!path.isAbsolute(dir) || normPath(path.resolve(dir)) === here) continue;
+    for (const file of win ? [`${name}.exe`, `${name}.com`] : [name]) {
+      const full = path.join(dir, file);
+      try {
+        if (!fs.statSync(full).isFile()) continue;
+        if (!win) fs.accessSync(full, fs.constants.X_OK);
+        return full;
+      } catch {
+        // not here
+      }
+    }
+  }
+  return undefined;
+}
+
+export function taskkillPath(env: NodeJS.ProcessEnv = process.env): string {
+  return path.win32.join(env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe');
+}
+
 /** Ends a program and what it started: a shell that is stopped alone leaves its `node` running. */
 function killTree(child: ChildProcess): void {
   try {
     if (child.pid === undefined) return;
-    if (process.platform === 'win32') spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }).on('error', () => child.kill());
+    if (process.platform === 'win32') spawn(taskkillPath(), ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }).on('error', () => child.kill());
     else process.kill(-child.pid, 'SIGKILL'); // its own process group, see `detached`
   } catch {
     child.kill();
@@ -106,9 +137,13 @@ function reasonOf(text: string): string {
 }
 
 /** `node --version` and `git --version`. `remote`: VS Code runs this on another machine (Remote - SSH, a container). */
-export async function checkPrograms(run: Run, remote = false): Promise<{ node: Check; git: Check }> {
+export async function checkPrograms(run: Run, remote = false, find: Find = findProgram): Promise<{ node: Check; git: Check }> {
   const restart = remote ? 'run "Remote-SSH: Kill VS Code Server on Host" and connect again' : 'close VS Code completely and open it again';
-  const [node, git] = await Promise.all([run('node', ['--version']), run('git', ['--version'])]);
+  const version = async (name: string): Promise<RunOutcome> => {
+    const file = find(name);
+    return file ? run(file, ['--version']) : { code: undefined, stdout: '', stderr: '' };
+  };
+  const [node, git] = await Promise.all([version('node'), version('git')]);
   return {
     node:
       node.code === 0 && Number(/^v(\d+)/.exec(node.stdout.trim())?.[1] ?? MIN_NODE) < MIN_NODE
@@ -228,17 +263,33 @@ export async function trialRun(hookJs: string, run: Run, withGit: boolean): Prom
   }
 }
 
-/** Whether the storage folder can be written. */
-export function checkStorage(root: string = storageRoot()): Check {
-  const probe = path.join(root, `.check-${process.pid}.tmp`);
+/** The storage folder for the report: below the home folder only, because users paste the report into public issues. */
+function shownFolder(dir: string, home: string): string {
+  const rel = path.relative(home, dir);
+  if (rel.startsWith('..') || path.isAbsolute(rel)) return 'outside your home folder (set by CLAUDE_REVIEW_HOME)';
+  return ['<home>', ...rel.split(path.sep)].filter(Boolean).join('/');
+}
+
+function accountName(): string {
   try {
-    fs.mkdirSync(root, { recursive: true });
+    return os.userInfo().username;
+  } catch {
+    return 'unknown'; // a user without a password entry, as in some containers
+  }
+}
+
+/** Whether the storage folder can be written, where it is and which account writes it. */
+export function checkStorage(root: string = storageRoot(), home: string = os.homedir(), user: string = accountName()): Check {
+  const probe = path.join(root, `.check-${process.pid}.tmp`);
+  const where = `Claude Review runs as the user "${user}". Its storage folder is ${shownFolder(root, home)}`;
+  try {
+    fs.mkdirSync(root, { recursive: true, mode: 0o700 });
     fs.writeFileSync(probe, '');
-    return { status: 'ok', text: 'The storage folder can be written.' };
+    return { status: 'ok', text: `${where} and can be written.` };
   } catch (e) {
     return {
       status: 'problem',
-      text: `The storage folder cannot be written (${(e as NodeJS.ErrnoException).code ?? 'unknown error'}).`,
+      text: `${where}. It cannot be written (${(e as NodeJS.ErrnoException).code ?? 'unknown error'}).`,
       fix: 'Give your user write access to the .claude-review folder in your home folder.',
     };
   } finally {
@@ -297,7 +348,7 @@ export function checkFolder(dir: string, extensionDir: string, now: number = Dat
     checks.push({ status: 'problem', text: 'All Claude Code hooks are switched off ("disableAllHooks" in a Claude Code settings file).', fix: 'Remove "disableAllHooks" from that file.' });
   }
   if (openedThroughLink(dir)) {
-    checks.push({ status: 'info', text: 'This folder is opened through a symbolic link.', fix: 'If no changes show up, open the real folder in VS Code instead. Claude may use the real path, and then the two do not match.' });
+    checks.push({ status: 'info', text: 'This folder is opened through a symbolic link.', fix: 'Nothing to do: Claude Review uses the real folder for both.' });
   }
   // A folder that another user made there (for example with sudo) stops the hooks only for this project.
   const storage = storageDirFor(dir, env);

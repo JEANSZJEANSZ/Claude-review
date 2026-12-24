@@ -1,9 +1,11 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import { storageDirFor } from '../shared/paths';
+import { findClaude } from '../commitMsg/claudeCli';
+import { whichOnPath } from '../commitMsg/command';
+import { protectStorage, storageDirFor, storageRoot } from '../shared/paths';
 import { MSG_RUNNING, deleteStorage } from '../store/storageAdmin';
-import { turnEndSupported } from './claudeVersion';
+import { claudeVersion, readCliVersion, turnEndSupported } from './claudeVersion';
 import { refreshWithRetry } from './refreshKnown';
 import { allCommands, writeErrorHint, hooksUpToDate, isEnabled, mergeHooks, parseSettings, SettingsParseError } from './settings';
 import {
@@ -11,6 +13,7 @@ import {
   type CreatedEntry,
   createdRegistryReadable,
   importCreated,
+  linkLeavingProject,
   readCreated,
   updateCreated,
   readText,
@@ -39,8 +42,46 @@ class PreviewProvider implements vscode.TextDocumentContentProvider {
   }
 }
 
-/** Whether the installed Claude Code extension knows the hook events that end a turn without Stop. */
-const turnEnd = (): boolean => turnEndSupported(vscode.extensions.getExtension('anthropic.claude-code')?.packageJSON?.version);
+let cliVersion: Promise<string | undefined> | undefined;
+
+/** Asked once per window, and only without the Claude Code extension. */
+function cliClaudeVersion(): Promise<string | undefined> {
+  return (cliVersion ??= (async () => {
+    const bin = findClaude({
+      // `claudePath` has machine scope, so a workspace's settings cannot set it.
+      setting: vscode.workspace.getConfiguration('claudeReview.commitMessage').get<string>('claudePath', '') ?? '',
+      extensionPaths: [],
+      platform: process.platform,
+      exists: (p) => fs.existsSync(p),
+      which: whichOnPath,
+      readFile: (p) => {
+        try {
+          return fs.readFileSync(p, 'utf8');
+        } catch {
+          return undefined;
+        }
+      },
+    });
+    return bin ? readCliVersion(bin) : undefined;
+  })());
+}
+
+/** Whether the installed Claude Code knows the hook events that end a turn without Stop. */
+const turnEnd = async (): Promise<boolean> =>
+  turnEndSupported(await claudeVersion(vscode.extensions.getExtension('anthropic.claude-code')?.packageJSON?.version, cliClaudeVersion));
+
+/** Storage that an older version made can be opened by other users of the machine. */
+function protectKnownStorage(out: vscode.OutputChannel): void {
+  const root = storageRoot();
+  let names: string[] = [];
+  try {
+    names = fs.readdirSync(root).filter((n) => /^[0-9a-f]{16}$/.test(n));
+  } catch {
+    // no storage yet
+  }
+  // This runs first in a window, so a missing root is made here, closed from the start.
+  for (const m of protectStorage(root, names.map((n) => path.join(root, n)), { create: true })) out.appendLine(m);
+}
 
 const settingsFile = (folder: vscode.WorkspaceFolder): string => settingsFilePath(folder.uri.fsPath);
 
@@ -115,6 +156,11 @@ interface Plan {
   newText: string;
 }
 
+function refuseOutsideLink(folder: vscode.WorkspaceFolder): void {
+  const name = linkLeavingProject(folder.uri.fsPath);
+  if (name) throw new Error(`${name} is a link that leads outside this project, so Claude Review does not write there. Replace the link with a real one, then run Enable again`);
+}
+
 /** Hooks the Disable flow calls so the storage layer can ask first and clean up after (see `ui/storageCommands.ts`). */
 export interface InstallerHooks {
   /** `confirmed`: the folders of `deleteFor` where the user agreed to delete pending changes. */
@@ -129,6 +175,7 @@ export interface InstallerHooks {
 export function registerInstaller(ctx: vscode.ExtensionContext, out: vscode.OutputChannel, hooks: InstallerHooks = {}): void {
   const hookJs = path.join(ctx.extensionPath, 'dist', 'hook.js');
   const provider = new PreviewProvider();
+  protectKnownStorage(out);
   let seq = 0;
   ctx.subscriptions.push(vscode.workspace.registerTextDocumentContentProvider(SCHEME, provider));
   const created = (): Created => ({ ...ctx.globalState.get<Created>(CREATED_KEY, {}) });
@@ -178,11 +225,13 @@ export function registerInstaller(ctx: vscode.ExtensionContext, out: vscode.Outp
   const enableFolders = async (folders: vscode.WorkspaceFolder[]): Promise<void> => {
     const failures: string[] = [];
     const plans: Plan[] = [];
+    const withTurnEnd = await turnEnd();
     for (const folder of folders) {
       try {
+        refuseOutsideLink(folder);
         const file = settingsFile(folder);
         const oldText = readText(file);
-        const newText = serialize(mergeHooks(parseSettings(oldText ?? ''), hookJs, { turnEnd: turnEnd() }));
+        const newText = serialize(mergeHooks(parseSettings(oldText ?? ''), hookJs, { turnEnd: withTurnEnd }));
         plans.push({ folder, file, oldText, newText });
       } catch (e) {
         failures.push(`${folder.name}: ${errText(e)}`);
@@ -216,6 +265,7 @@ export function registerInstaller(ctx: vscode.ExtensionContext, out: vscode.Outp
     const done: vscode.WorkspaceFolder[] = [];
     for (const { folder, file, oldText, newText } of plans) {
       try {
+        refuseOutsideLink(folder); // it can have changed while the preview was open
         if (readText(file) !== oldText) {
           failures.push(`${folder.name}: settings.local.json changed while previewing; run Enable again`);
           continue;
@@ -383,11 +433,14 @@ export function registerInstaller(ctx: vscode.ExtensionContext, out: vscode.Outp
   // Known projects that are not open here: after an update their hook entries point into the deleted old extension
   // folder. Runs a little after activation, within a time budget, and never delays or breaks activation.
   let refreshOthers: ReturnType<typeof refreshWithRetry> | undefined;
-  const startOthers = setTimeout(() => {
+  let disposed = false;
+  const startOthers = setTimeout(async () => {
+    const withTurnEnd = await turnEnd().catch(() => false);
+    if (disposed) return;
     refreshOthers = refreshWithRetry({
       extensionDir: ctx.extensionPath,
       hookJs,
-      turnEnd: turnEnd(),
+      turnEnd: withTurnEnd,
       // Read at call time: a project opened since the first run is the open-folder refresh's job.
       skip: (dir) => (vscode.workspace.workspaceFolders ?? []).some((f) => norm(f.uri.fsPath) === norm(dir)),
       deadlineMs: 60000,
@@ -399,6 +452,7 @@ export function registerInstaller(ctx: vscode.ExtensionContext, out: vscode.Outp
   }, 3000);
   ctx.subscriptions.push({
     dispose: () => {
+      disposed = true;
       clearTimeout(startOthers);
       refreshOthers?.dispose();
     },
@@ -422,6 +476,7 @@ async function refreshStalePaths(
 ): Promise<void> {
   try {
     const want = norm(extensionPath);
+    const withTurnEnd = await turnEnd();
     for (const folder of only ?? vscode.workspace.workspaceFolders ?? []) {
       try {
         const file = settingsFile(folder);
@@ -429,8 +484,8 @@ async function refreshStalePaths(
         if (text === undefined) continue;
         const settings = parseSettings(text);
         if (!isEnabled(settings)) continue;
-        if (hooksUpToDate(settings, want, norm, { turnEnd: turnEnd() })) continue;
-        await writeSettings(file, mergeHooks(settings, hookJs, { turnEnd: turnEnd() }));
+        if (hooksUpToDate(settings, want, norm, { turnEnd: withTurnEnd })) continue;
+        await writeSettings(file, mergeHooks(settings, hookJs, { turnEnd: withTurnEnd }));
         out.appendLine(`refreshed stale hook path/matcher/command/events in ${file}`);
       } catch (e) {
         out.appendLine(`refresh failed for ${folder.uri.fsPath}: ${e instanceof Error ? e.message : String(e)}`);

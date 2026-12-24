@@ -7,7 +7,7 @@
 import * as nodeFs from 'node:fs';
 import { promises as fsp } from 'node:fs';
 import path from 'node:path';
-import { baselinePath, liveRoot, normalizeProjectDir, readRootMarker, storageDirFor, storageRoot } from '../shared/paths';
+import { baselinePath, liveRoot, protectStorage, readRootMarker, sameDir, storageDirFor, storageRoot } from '../shared/paths';
 import { birthtimeReliable } from './birthtime';
 import { captureBaseline, isProbeFile, routeFor } from './capture';
 import { copyBeforeEdit, endTurnHistory, foldersWithTurn, historyLimits, historySink, markIncomplete, projectOf, trimHistory, turnOf, type HistorySink, type Turn } from './historyWriter';
@@ -144,10 +144,9 @@ function startOf(st: ReviewState, sessionId: string | undefined): number | undef
 
 /** Other open folders (from root.json) that are tracked and not busy with a session of their own. Unlocked peek; rechecked under each folder's lock. */
 async function siblingTargets(projectDir: string, sessionDir: string, env: NodeJS.ProcessEnv): Promise<{ proj: string; dir: string }[]> {
-  const self = normalizeProjectDir(projectDir);
   const out: { proj: string; dir: string }[] = [];
   for (const sib of (liveRoot(sessionDir)?.siblings ?? [])) {
-    if (normalizeProjectDir(sib) === self) continue;
+    if (sameDir(sib, projectDir)) continue;
     const dir = storageDirFor(sib, env);
     try {
       if (!liveRoot(dir) || !(await trackBash(dir))) continue;
@@ -860,6 +859,9 @@ const EVENTS = new Set(['UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'PostTo
 
 /** `launchedAt`: when Claude Code started this hook, epoch ms (the process start in the bundled hook). */
 export async function runHook(argv: string[], stdinText: string, env: NodeJS.ProcessEnv, launchedAt: number = Date.now()): Promise<void> {
+  // Windows looks for a program in the current folder first, which is the project: a `git.exe` in it would run.
+  // Set for this process before it starts anything; what it starts inherits it.
+  process.env.NoDefaultCurrentDirectoryInExePath = '1';
   let storageDir: string | undefined;
   const idx = argv.indexOf('--claude-review');
   const event = (idx >= 0 ? argv[idx + 1] : undefined) ?? '(none)';
@@ -892,7 +894,9 @@ export async function runHook(argv: string[], stdinText: string, env: NodeJS.Pro
     const flush = () => Promise.all(pending);
     const sd: string = storageDir;
     const ctx: Ctx = { env, shadowLog, deadline: runDeadline, sessionId, sd, turns: new Map(), missed: new Map() };
-    if (event === 'UserPromptSubmit' || event === 'PreToolUse') await touchLastUsed(sd);
+    const starts = event === 'UserPromptSubmit' || event === 'PreToolUse'; // the events that may create the folder
+    for (const m of protectStorage(storageRoot(env), [sd], { create: starts })) shadowLog(m);
+    if (starts) await touchLastUsed(sd);
 
     if (event === 'UserPromptSubmit') {
       shadowLog(`projectDir=${projectDir}`);
@@ -1101,7 +1105,7 @@ export async function runHook(argv: string[], stdinText: string, env: NodeJS.Pro
     const file = str(input.file_path) ?? str(input.notebook_path);
     if (!file) return await log(storageDir, event, `${tool}: no file path`);
     const route = routeFor(projectDir, file, env);
-    if (route && normalizeProjectDir(route.root) !== normalizeProjectDir(projectDir)) {
+    if (route && !sameDir(route.root, projectDir)) {
       // Edit lands in another open folder: lock that folder's review for the turn and remember to unlock it at Stop.
       const ownerDir = storageDirFor(route.root, env);
       const o0 = await readState(ownerDir);

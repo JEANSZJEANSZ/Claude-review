@@ -103,6 +103,7 @@ const GIT_CONFIG = [
   '-c', 'gc.autoDetach=false', // a gc in the background would outlive our time limit
   '-c', 'user.name=claude-review',
   '-c', 'user.email=noreply@local',
+  '-c', 'core.fsmonitor=', // only speeds git up, and names a program to run
 ];
 
 class GitMissingError extends Error {}

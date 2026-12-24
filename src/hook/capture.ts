@@ -1,6 +1,6 @@
 import { promises as fsp } from 'node:fs';
 import path from 'node:path';
-import { baselinePath, ownerRoot, storageDirFor, toRelPath } from '../shared/paths';
+import { baselinePath, normalizeProjectDir, ownerRoot, pathEnv, readRootMarker, realDir, storageDirFor, toRelPath } from '../shared/paths';
 import { isTextBuffer } from '../core/text';
 import type { BaselineRecord } from '../shared/types';
 
@@ -24,10 +24,22 @@ export interface Route {
   relPath: string;
 }
 
+/**
+ * True when `dir` is a link inside the project that the window of the marked folder did not open by this name. Such a
+ * link must not hand the project's files to the folder it points to.
+ */
+function borrowed(projectDir: string, dir: string, env: NodeJS.ProcessEnv): boolean {
+  const rel = toRelPath(projectDir, dir);
+  if (pathEnv.platform === 'win32' || rel === undefined || realDir(dir) === path.join(realDir(projectDir), rel)) return false;
+  const opened = readRootMarker(storageDirFor(dir, env)).projectDir;
+  return !opened || normalizeProjectDir(opened) !== normalizeProjectDir(dir);
+}
+
 /** Owning root for a file: nearest marked root, else the session folder when it contains the file. */
 export function routeFor(projectDir: string, filePath: string, env: NodeJS.ProcessEnv = process.env): Route | undefined {
   const abs = path.resolve(projectDir, filePath);
-  const owner = ownerRoot(abs, env);
+  let owner = ownerRoot(abs, env);
+  if (owner !== undefined && borrowed(projectDir, owner, env)) owner = undefined;
   // A marked root above projectDir never steals a file projectDir contains.
   if (owner !== undefined && (toRelPath(projectDir, abs) === undefined || toRelPath(projectDir, owner) !== undefined)) {
     const relPath = toRelPath(owner, abs);

@@ -3,7 +3,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { build } from 'esbuild';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { checkFolder, checkPrograms, checkStorage, countProblems, formatReport, type Run, runProgram, trialRun, withoutPaths } from '../../src/install/checkSetup';
+import { checkFolder, checkPrograms, checkStorage, countProblems, findProgram, formatReport, type Run, runProgram, taskkillPath, trialRun, withoutPaths } from '../../src/install/checkSetup';
 import { mergeHooks } from '../../src/install/settings';
 import { statePath, storageDirFor } from '../../src/shared/paths';
 
@@ -155,5 +155,55 @@ describe('formatReport', () => {
     const sections = [{ title: 'This machine', checks: [{ status: 'ok' as const, text: 'Fine.' }, { status: 'problem' as const, text: 'Broken.', fix: 'Repair it.' }] }];
     expect(countProblems(sections)).toBe(1);
     expect(formatReport(sections)).toEqual(['This machine', '  [OK]      Fine.', '  [PROBLEM] Broken.', '            What to do: Repair it.', '', 'Result: 1 problem found.']);
+  });
+});
+
+describe('the storage folder in the report', () => {
+  it('is named with the account, the home folder as <home>', () => {
+    const c = checkStorage(path.join(tmp, '.claude-review'), tmp, 'demo');
+    expect(c.text).toContain('<home>/.claude-review');
+    expect(c.text).toContain('"demo"');
+    expect(c.text).not.toContain(tmp);
+  });
+  it('shows no path outside the home folder', () => {
+    const c = checkStorage(path.join(tmp, 'storage'), path.join(tmp, 'home'), 'demo');
+    expect(c.text).not.toContain(tmp);
+    expect(c.text).toContain('outside your home folder');
+  });
+});
+
+describe('programs are started by their full path', () => {
+  const exe = (name: string) => (process.platform === 'win32' ? `${name}.exe` : name);
+  const put = (dir: string, name: string) => {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, exe(name)), '', { mode: 0o755 });
+    return path.join(dir, exe(name));
+  };
+  it('skips relative PATH entries and the current folder', () => {
+    put(path.join(tmp, 'project'), 'git');
+    put(path.join(tmp, 'project', 'bin'), 'git');
+    const real = put(path.join(tmp, 'tools'), 'git');
+    const PATH = ['', '.', 'bin', path.join(tmp, 'project'), path.join(tmp, 'tools')].join(path.delimiter);
+    const cwd = process.cwd();
+    process.chdir(path.join(tmp, 'project'));
+    try {
+      expect(findProgram('git', { PATH })).toBe(real);
+      expect(findProgram('node', { PATH })).toBeUndefined();
+    } finally {
+      process.chdir(cwd);
+    }
+  });
+  it('checkPrograms runs what was found, and nothing when nothing was', async () => {
+    const ran: string[] = [];
+    const run: Run = async (command) => (ran.push(command), { code: 0, stdout: 'v22.0.0', stderr: '' });
+    await checkPrograms(run, false, (name) => path.join(tmp, name));
+    expect(ran).toEqual([path.join(tmp, 'node'), path.join(tmp, 'git')]);
+    ran.length = 0;
+    const { node, git } = await checkPrograms(run, false, () => undefined);
+    expect([ran, node.status, git.status]).toEqual([[], 'problem', 'problem']);
+  });
+  it('taskkill is the one of Windows', () => {
+    expect(taskkillPath({ SystemRoot: 'D:\\Win' })).toBe('D:\\Win\\System32\\taskkill.exe');
+    expect(taskkillPath({})).toBe('C:\\Windows\\System32\\taskkill.exe');
   });
 });
