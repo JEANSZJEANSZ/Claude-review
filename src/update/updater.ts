@@ -1,12 +1,12 @@
 // Checks metadata.json on the release site for a newer Claude Review and offers to install it.
 // The download is checked against the sha256 in metadata.json before anything is installed. Only https is used.
-import * as crypto from 'node:crypto';
+// A copy from an extension store (`claudeReviewStore` in its package.json) does none of this: the store updates it.
 import * as fs from 'node:fs';
 import * as https from 'node:https';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import { pickRelease, type Release } from './release';
+import { checkDownload, checkSha256, pickRelease, type Release } from './release';
 
 const MAX_JSON = 1024 * 1024;
 const MAX_VSIX = 100 * 1024 * 1024;
@@ -67,6 +67,10 @@ export class Updater implements vscode.Disposable {
     private readonly out: vscode.OutputChannel,
   ) {}
 
+  private fromStore(): boolean {
+    return this.ctx.extension.packageJSON.claudeReviewStore === true;
+  }
+
   private settings(): { mode: Mode; url: string; minutes: number } {
     const c = vscode.workspace.getConfiguration('claudeReview.update');
     const mode = c.get<string>('mode', 'notify');
@@ -79,6 +83,7 @@ export class Updater implements vscode.Disposable {
 
   /** Background checks: 5 s after start, every interval, and on returning to the window after 5 minutes. */
   start(): void {
+    if (this.fromStore()) return;
     this.first = setTimeout(() => void this.check(), FIRST_CHECK_MS);
     this.timer = setInterval(() => void this.check(), this.settings().minutes * 60 * 1000);
     this.disposables.push(
@@ -90,6 +95,11 @@ export class Updater implements vscode.Disposable {
 
   /** `manual`: from the command, so it says something even when there is nothing to do or the check fails. */
   async check(manual = false): Promise<void> {
+    if (this.fromStore()) {
+      // The extension's page in the Extensions view is where the editor shows and installs updates from its store.
+      if (manual) await vscode.commands.executeCommand('extension.open', this.ctx.extension.id);
+      return;
+    }
     if (this.busy) return;
     this.lastCheck = Date.now();
     const { mode, url } = this.settings();
@@ -103,7 +113,7 @@ export class Updater implements vscode.Disposable {
       const meta: unknown = JSON.parse((await get(url, 10000, MAX_JSON)).toString('utf8'));
       const current = String(this.ctx.extension.packageJSON.version);
       const release = pickRelease(meta, current, vscode.version, url);
-      this.out.appendLine(`update check: have ${current}, site has ${(meta as { version?: unknown } | null)?.version ?? '?'}${release ? ' (newer)' : ''}`);
+      this.out.appendLine(`update check: have ${current}, site has ${JSON.stringify((meta as { version?: unknown } | null)?.version ?? '?').slice(0, 40)}${release ? ' (newer)' : ''}`);
       if (!release) {
         if (manual) void vscode.window.showInformationMessage(`Claude Review ${current} is up to date.`);
         return;
@@ -154,13 +164,12 @@ export class Updater implements vscode.Disposable {
   }
 
   private async download(release: Release): Promise<string> {
+    checkSha256(release.sha256);
     const data = await get(release.url, 60000, MAX_VSIX);
-    if (release.sha256) {
-      const actual = crypto.createHash('sha256').update(data).digest('hex');
-      if (actual !== release.sha256) throw new Error('the download does not match the sha256 in metadata.json; nothing was installed');
-    }
+    checkDownload(data, release.sha256);
     const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-review-update-'));
-    const file = path.join(folder, `claude-review-${release.version}.vsix`);
+    // A fixed name: nothing from the update site decides where the file is written.
+    const file = path.join(folder, 'claude-review-update.vsix');
     fs.writeFileSync(file, data);
     return file;
   }
