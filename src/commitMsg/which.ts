@@ -32,3 +32,17 @@ export const whichOnPath = (name: string): string | undefined => onPath([name], 
 /** The program `name` (without an extension) on the PATH. */
 export const findProgram = (name: string, env: NodeJS.ProcessEnv = process.env): string | undefined =>
   onPath(isWin ? [`${name}.exe`, `${name}.com`] : [name], env);
+
+/**
+ * Git for Windows puts a small starter on the PATH (`cmd\git.exe`) that runs the real git as a second process. Stopping
+ * the starter can leave the real one running for a while, with its lock on the index. This is the real one, if it is there.
+ */
+export function realGit(file: string, platform: NodeJS.Platform = process.platform): string {
+  if (platform !== 'win32' || !/[\\/](cmd|bin)[\\/]git\.exe$/i.test(file)) return file;
+  const root = path.dirname(path.dirname(file));
+  for (const system of ['mingw64', 'clangarm64', 'mingw32']) {
+    const inner = path.join(root, system, 'bin', 'git.exe');
+    if (fs.existsSync(inner)) return inner;
+  }
+  return file;
+}

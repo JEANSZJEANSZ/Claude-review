@@ -7,7 +7,7 @@ import { execFile, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import { promises as fsp } from 'node:fs';
 import path from 'node:path';
-import { findProgram } from '../commitMsg/which';
+import { findProgram, realGit } from '../commitMsg/which';
 import { baselinePath, toRelPath } from '../shared/paths';
 import type { BaselineRecord, CallWindow, NoticeKind } from '../shared/types';
 import { isProbeFile, writeBaseline as writeBaselineRecord } from './capture';
@@ -117,7 +117,9 @@ class WarmingError extends Error {}
  * variable against that (see runHook) has no effect in Node 18 and 20.
  */
 function gitProgram(opts: ShadowOptions): string | undefined {
-  return opts.gitPath ?? findProgram('git');
+  if (opts.gitPath) return opts.gitPath;
+  const found = findProgram('git');
+  return found && realGit(found);
 }
 
 function cleanEnv(): NodeJS.ProcessEnv {

@@ -8,7 +8,8 @@ let inside = false;
 for (const line of lines) {
   if (/^\s*\d+ failing\s*$/.test(line)) inside = true;
   else if (inside && /^\s*\d+\) /.test(line)) blocks.push([line.trim()]);
-  else if (inside && /^\S/.test(line)) inside = false;
+  // A diff in an assertion starts at the edge too; the lines of VS Code and the test runner after the summary do not belong to it.
+  else if (inside && /^(\d+ tests? failed|\[main |Exit code|Extension host)/.test(line)) inside = false;
   else if (inside && blocks.length > 0 && line.trim() !== '') blocks.at(-1).push(line.trim());
 }
 // GitHub keeps 10 error annotations per step.

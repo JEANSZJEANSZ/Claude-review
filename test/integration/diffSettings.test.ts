@@ -25,9 +25,26 @@ const globalOf = (key: string) => cfg().inspect(key)?.globalValue;
 
 /** The settings model can lag the file write by a moment: poll until it shows the expected global value. */
 async function expectGlobal(key: string, expected: unknown, msg?: string): Promise<void> {
-  const end = Date.now() + 5000;
+  const end = Date.now() + (process.env.CI ? 30_000 : 5000);
   while (globalOf(key) !== expected && Date.now() < end) await new Promise((r) => setTimeout(r, 25));
-  assert.strictEqual(globalOf(key), expected, msg);
+  assert.strictEqual(globalOf(key), expected, `${key} is ${String(globalOf(key))}, expected ${String(expected)}${msg ? `: ${msg}` : ''}`);
+}
+
+/**
+ * Sets both values and makes sure that they stay. The extension's own instance may still be putting the settings back
+ * after an earlier suite closed its review tabs; if it does so in between, set them again.
+ */
+async function startWith(side: boolean, lens: boolean): Promise<void> {
+  const ok = () => globalOf(SIDE) === side && globalOf(LENS) === lens;
+  const end = Date.now() + (process.env.CI ? 30_000 : 10_000);
+  do {
+    await cfg().update(SIDE, side, G);
+    await cfg().update(LENS, lens, G);
+    for (let i = 0; i < 20 && !ok(); i++) await new Promise((r) => setTimeout(r, 25));
+    if (ok()) await new Promise((r) => setTimeout(r, 200));
+  } while (!ok() && Date.now() < end);
+  await expectGlobal(SIDE, side);
+  await expectGlobal(LENS, lens);
 }
 
 suite('diffEditor settings across windows', () => {
@@ -45,13 +62,11 @@ suite('diffEditor settings across windows', () => {
 
   setup(async () => {
     t = await api();
+    await vscode.commands.executeCommand('workbench.action.closeAllEditors');
     clock = Date.now();
     prior = [globalOf(SIDE), globalOf(LENS)];
     shared = memento();
-    await cfg().update(SIDE, true, G);
-    await cfg().update(LENS, false, G);
-    await expectGlobal(SIDE, true);
-    await expectGlobal(LENS, false);
+    await startWith(true, false);
   });
 
   teardown(async () => {
