@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.9.0
+
+- Security: a downloaded project can no longer choose where updates come from, run its own programs when a commit message
+  is written, or delete other projects' History through its settings.
+- These settings now count for all your projects, and a project's own settings cannot change them: `trackBash`,
+  `showBinaryFiles`, `snapshotBudgetSeconds`, `storage.pruneDays`, `commitMessage.model`, `inlineEdit.model` and
+  `update.*`. If you set one of them in a project, set it in your user settings.
+- Undo no longer writes through a link that leads outside the project.
+- An update is only installed when the download can be checked against its sha256.
+- Data saved by versions back to 0.4.1 is tested and keeps working. If you go back to an older version, data saved by a
+  newer one is not changed or deleted, and you are asked to update.
+- Fixed: the Review tab shortcuts on a Mac, and files with unusual names in the Review tab.
+- Ada, Gnuplot, Nginx and Racket files are shown without colors, because the license of their grammars does not allow
+  them in this package.
+- New guides: [troubleshooting](https://github.com/JEANSZJEANSZ/claude-review/blob/main/docs/troubleshooting.md) and
+  [privacy](https://github.com/JEANSZJEANSZ/claude-review/blob/main/docs/privacy.md).
+
 ## 0.8.0
 
 - New: **Edit with Claude**. Select code, press `Alt+I` (Mac: `Ctrl+Alt+J`) or use the right-click menu, and type what to

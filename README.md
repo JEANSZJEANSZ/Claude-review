@@ -1,12 +1,11 @@
 # Claude Review
 
+Claude Review is an independent project that works with Claude Code. It is not made or endorsed by Anthropic.
+
 **Review, keep or undo every change that Claude Code makes, in VS Code.**
 
 Claude Code writes its edits straight to your files. Claude Review waits until Claude has finished, then shows every
 change in one tab. You keep or undo single changes, whole files, or everything at once. You don't need git for this.
-
-> Claude Review is an independent project made **for** [Claude Code](https://claude.com/product/claude-code) users. It is
-> not made by, affiliated with or endorsed by Anthropic.
 
 ## Features
 
@@ -36,8 +35,11 @@ You need VS Code 1.90 or newer, [Claude Code](https://claude.com/product/claude-
 
 **No changes show up?** Run **Claude Review: Check Setup**. It says what works on this machine and what is missing.
 On a remote server, the extension must be installed on the server too, through VS Code's Remote - SSH.
+More problems: [troubleshooting](https://github.com/JEANSZJEANSZ/claude-review/blob/main/docs/troubleshooting.md).
 
-Claude Review checks for updates and tells you when there is a new version.
+Claude Review checks for updates and tells you when there is a new version. A copy installed from an extension
+store is updated by the store: **Check for Updates** opens its page there, and the `claudeReview.update.*` settings do
+not exist.
 
 ## Use it
 
@@ -72,17 +74,21 @@ The file shortcuts work in the diff editor. The arrows above the diff go to the 
 | `claudeReview.commitMessage.model` | `haiku` | Model for commit messages: `haiku`, `sonnet` or `opus`. |
 | `claudeReview.update.mode` | `notify` | `notify`, `auto` (install without asking) or `off`. |
 
-The rest are in VS Code's settings under **Claude Review**.
+The rest are in VS Code's settings under **Claude Review**. Settings that decide what is tracked, shown, deleted or
+installed count for all your projects: a project's own settings cannot change them.
 
 ## Privacy
 
 - To undo changes, Claude Review keeps copies of changed files, and the first 500 characters of each prompt, in
   `~/.claude-review` on your PC. Copies can include small git-ignored files such as `.env`.
+  [What is stored and sent](https://github.com/JEANSZJEANSZ/claude-review/blob/main/docs/privacy.md).
 - Claude Review itself sends your code to Claude only when you use commit messages, Edit with Claude or Fix with Claude, or
   turn on History summaries. Commit messages and summaries leave out files that look like secrets by their name. An edit
   sends what you selected and up to 60 lines around it, from any file.
 - Checking for updates downloads a small file from `claude-review.pages.dev`.
 - **Claude Review: Clean Up Storage** shows and deletes what is stored.
+- Data saved by older versions keeps working. If you go back to an older version, data saved by the newer one is left as
+  it is, and you are asked to update.
 
 ## Good to know
 
@@ -103,6 +109,7 @@ npm run package    # create claude-review-<version>.vsix
 ```
 
 Found a bug or have an idea? [Open an issue](https://github.com/JEANSZJEANSZ/claude-review/issues).
+See [CONTRIBUTING](https://github.com/JEANSZJEANSZ/claude-review/blob/main/CONTRIBUTING.md). Security problems: [SECURITY](https://github.com/JEANSZJEANSZ/claude-review/blob/main/SECURITY.md).
 
 ## License
 

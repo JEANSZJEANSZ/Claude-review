@@ -59,6 +59,7 @@ To check for updates, the extension reads a small file from `claude-review.pages
 minutes, and when you come back to the window. When you update, it downloads the new package. No data about you or
 your code is added to the request. The server sees your IP address, as every web server does. Set
 `claudeReview.update.mode` to `off` to stop the automatic checks. **Claude Review: Check for Updates** still works.
+A copy installed from an extension store never contacts this site; the store updates it.
 
 ## Delete everything
 
