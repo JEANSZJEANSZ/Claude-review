@@ -1,0 +1,68 @@
+name: Bug report
+description: Something does not work.
+title: "Bug: "
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Issues are public. **Remove private paths, user names, company names, code and secrets** from everything you paste.
+        Security problems do not belong here: see SECURITY.md.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What did you do, what did you expect, and what did you see instead?
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Claude Review version
+      description: Shown in the Extensions view, and at the top of the Check Setup report.
+    validations:
+      required: true
+  - type: dropdown
+    id: system
+    attributes:
+      label: System
+      options:
+        - Windows
+        - Linux
+        - macOS
+    validations:
+      required: true
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where the project is
+      options:
+        - On this computer
+        - Remote - SSH
+        - Container
+        - WSL
+        - Other remote
+    validations:
+      required: true
+  - type: input
+    id: claude
+    attributes:
+      label: Claude Code version and editor
+      placeholder: "Claude Code 2.1.x, VS Code 1.x"
+  - type: textarea
+    id: setup
+    attributes:
+      label: Check Setup report
+      description: >-
+        Run "Claude Review: Check Setup" and copy the report from the Output panel (Claude Review). It has folder names
+        but no paths. Remove names you do not want to share.
+      render: text
+    validations:
+      required: true
+  - type: checkboxes
+    id: private
+    attributes:
+      label: Before you send
+      options:
+        - label: I removed private paths, names and secrets.
+          required: true
