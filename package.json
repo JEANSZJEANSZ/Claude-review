@@ -557,6 +557,7 @@
         },
         "claudeReview.update.mode": {
           "type": "string",
+          "scope": "application",
           "enum": [
             "notify",
             "auto",
@@ -572,11 +573,13 @@
         },
         "claudeReview.update.url": {
           "type": "string",
+          "scope": "application",
           "default": "https://claude-review.pages.dev/metadata.json",
           "description": "Address of the metadata.json that lists the latest release. Must be https."
         },
         "claudeReview.update.intervalMinutes": {
           "type": "number",
+          "scope": "application",
           "default": 30,
           "minimum": 5,
           "description": "Minutes between background update checks."
