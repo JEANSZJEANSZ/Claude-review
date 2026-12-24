@@ -7,6 +7,10 @@
   "publisher": "MarqoChocolate",
   "private": true,
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/JEANSZJEANSZ/Claude-review.git"
+  },
   "engines": {
     "vscode": "^1.90.0"
   },
@@ -29,6 +33,7 @@
     "compile:int": "node -e \"require('fs').rmSync('out',{recursive:true,force:true})\" && tsc -p tsconfig.int.json",
     "test:int": "npm run build && npm run compile:int && vscode-test",
     "package": "vsce package --no-dependencies --allow-missing-repository --skip-license",
+    "package:store": "node scripts/package-store.mjs",
     "release": "node scripts/release.mjs",
     "release:dry": "node scripts/release.mjs --dry-run",
     "eval:commit": "node scripts/eval-commit.mjs",
