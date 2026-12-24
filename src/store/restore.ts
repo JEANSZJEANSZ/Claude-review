@@ -127,7 +127,7 @@ async function contentOf(io: CurrentFileIO, at: Place, read?: Set<string>): Prom
  * Remove a folder that holds nothing but folders, and return what was removed. Throws, with everything in place, when
  * there is a file in it.
  */
-async function removeEmptyFolders(dir: string): Promise<string[]> {
+export async function removeEmptyFolders(dir: string): Promise<string[]> {
   const folders: string[] = [];
   const walk = async (d: string): Promise<void> => {
     for (const e of await fsp.readdir(d, { withFileTypes: true })) {
@@ -151,7 +151,7 @@ async function removeEmptyFolders(dir: string): Promise<string[]> {
 }
 
 /** `folders`: children first. */
-async function putBackFolders(folders: string[]): Promise<void> {
+export async function putBackFolders(folders: string[]): Promise<void> {
   for (const d of [...folders].reverse()) await fsp.mkdir(d, { recursive: true }).catch(() => undefined);
 }
 
@@ -266,6 +266,8 @@ async function compute(o: { projectDir: string; storageDir: string; turnId: stri
     for (const id of new Set([...turn.copies, ...entries.keys()])) {
       const e = entries.get(id);
       if (e && e.after !== undefined && e.before === e.after) continue; // it did not change the file
+      // A restore saved the file itself, right before it changed it: nothing about another prompt makes that copy uncertain.
+      if (chosen.kind === 'restore' && copies.get(id)?.some((c) => c.turn.record === chosen)) continue;
       // It may have changed the file again after that moment, so a later copy does not say how the file was then.
       if ((anotherChat && early.get(turn)!.has(id)) || !copies.get(id)?.some((c) => c.at <= end)) otherChat.add(id);
     }

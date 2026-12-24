@@ -14,7 +14,7 @@ import { isBaselineRecord, isNewerRecord, MSG_NEWER_DATA } from '../shared/recor
 import type { BaselineRecord, FileKind, FileStatus, Hunk, PendingFile, ReviewState } from '../shared/types';
 import { hasNewerHistory } from './history';
 import { nodeFileIO, type CurrentFileIO } from './io';
-import { applyRestore, planRestore, type RestorePlan, type RestoreResult } from './restore';
+import { applyRestore, planRestore, putBackFolders, removeEmptyFolders, type RestorePlan, type RestoreResult } from './restore';
 
 /**
  * How long a copy waits for its edit when nobody reported the end of the turn: Claude may be waiting for a permission.
@@ -431,7 +431,9 @@ export class ReviewStore {
   }
 
   private async forEachFile(verb: string, op: (relPath: string) => Promise<void>, binariesOnly = false): Promise<void> {
-    const snapshot = this._files.filter((f) => !binariesOnly || f.kind === 'binary').map((f) => f.relPath);
+    // New files go first: one can stand in the way of an old file (in a folder that took its place).
+    const files = this._files.filter((f) => !binariesOnly || f.kind === 'binary');
+    const snapshot = [...files.filter((f) => f.status === 'added'), ...files.filter((f) => f.status !== 'added')].map((f) => f.relPath);
     const errors: unknown[] = [];
     const relPaths: string[] = [];
     for (const rel of snapshot) {
@@ -460,7 +462,17 @@ export class ReviewStore {
   private async rejectFileUnlocked(relPath: string): Promise<void> {
     const { rec, abs } = await this.loadLive(relPath);
     if (!rec.existed) await this.io.remove(abs);
-    else await this.io.write(abs, decodeBaseline(rec), rec.mode === undefined ? undefined : { mode: rec.mode });
+    else {
+      // Claude may have put a folder in the place of the file. An empty one makes way; one with files in it is an error.
+      const isFolder = await fsp.lstat(abs).then((st) => st.isDirectory(), () => false);
+      const folders = isFolder ? await removeEmptyFolders(abs) : [];
+      try {
+        await this.io.write(abs, decodeBaseline(rec), rec.mode === undefined ? undefined : { mode: rec.mode });
+      } catch (e) {
+        await putBackFolders(folders);
+        throw e;
+      }
+    }
     await this.deleteBaseline(relPath);
   }
 

@@ -214,6 +214,22 @@ describe('restore', () => {
     expect(summary(p)).toEqual([['a.txt', 'write', false]]);
   });
 
+  test.each([
+    ['the same chat', 'S'],
+    ['another chat', 'T'],
+  ])('a restore can be undone when the end of a prompt was never reported and %s asked something since', async (_, session) => {
+    put('a.txt', 'a1\n');
+    const t1 = await turn(['a.txt', 'new.txt'], () => (put('a.txt', 'a2\n'), put('new.txt', 'n1\n')), { json: { endedAt: undefined, files: undefined } });
+    await turn([], () => undefined, { session });
+    const r = await restore(t1);
+    expect(r.restored.sort()).toEqual(['a.txt', 'new.txt']);
+    expect(existsSync(at('new.txt'))).toBe(false);
+    const p = await plan(r.restoreTurnId!);
+    expect(p.blocked).toEqual([]);
+    expect((await apply(p)).restored.sort()).toEqual(['a.txt', 'new.txt']);
+    expect([text('a.txt'), text('new.txt')]).toEqual(['a2\n', 'n1\n']);
+  });
+
   test('restores of the same moment in two folders get the same id; a second one here gets its own', async () => {
     put('a.txt', '1');
     const t = await turn(['a.txt'], () => put('a.txt', '2'));
@@ -678,6 +694,24 @@ describe('restore', () => {
     const store = new ReviewStore({ projectDir: proj, storageDir: sd, io: nodeFileIO });
     await store.refresh();
     expect(store.files.map((f) => [f.relPath, f.status])).toEqual([['a', 'deleted']]);
+  });
+
+  test('Undo All brings back a file that Claude replaced by a folder; a folder with other files stays', async () => {
+    put('a', 'file');
+    await captureBaseline(proj, at('a'), env);
+    await captureBaseline(proj, at('a/b'), env);
+    rmSync(at('a'));
+    put('a/b', 'made by Claude');
+    put('a/mine.txt', 'mine');
+    const store = new ReviewStore({ projectDir: proj, storageDir: sd, io: nodeFileIO });
+    await store.refresh();
+    expect(store.files).toHaveLength(2);
+    await expect(store.rejectAll()).rejects.toMatchObject({ errors: [expect.objectContaining({ message: expect.stringContaining('A folder with files in it is in the way') })] });
+    expect(text('a/mine.txt')).toBe('mine');
+    rmSync(at('a/mine.txt'));
+    await store.rejectAll();
+    expect(text('a')).toBe('file');
+    expect(store.files).toEqual([]);
   });
 
   test.skipIf(process.platform === 'win32')('Undo of a deleted script keeps the executable bit', async () => {

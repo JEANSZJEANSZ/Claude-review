@@ -5,7 +5,7 @@
 // inherited GIT_* variable is dropped from the child environment).
 import { execFile, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
-import { promises as fsp } from 'node:fs';
+import { lstatSync, promises as fsp, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { findProgram, realGit } from '../commitMsg/which';
 import { baselinePath, toRelPath } from '../shared/paths';
@@ -101,6 +101,8 @@ const GIT_CONFIG = [
   '-c', 'core.safecrlf=false',
   '-c', 'core.quotepath=false',
   '-c', 'core.longpaths=true',
+  '-c', 'core.checkStat=default', // the user's git may be set to compare less, and would miss a replaced file
+  '-c', 'core.trustctime=true',
   '-c', 'gc.autoDetach=false', // a gc in the background would outlive our time limit
   '-c', 'user.name=claude-review',
   '-c', 'user.email=noreply@local',
@@ -487,6 +489,83 @@ async function addAll(t: Target, opts: ShadowOptions): Promise<boolean> {
   }
 }
 
+const NS = 1_000_000_000n;
+/** How much is read per snapshot to tell files of the same size and time apart. */
+const TWIN_MAX_BYTES = 64 * 1024 * 1024;
+/** One entry of `ls-files -z --stage --debug`: mode, content hash, name, creation time (`ctime`, on Windows), modified time, size. */
+const DEBUG_ENTRY = /(\d{6}) ([0-9a-f]{40,64}) \d\t([^\0]+)\0  ctime: \d+:(\d+)\n  mtime: (\d+):(\d+)\n  dev: .*\n  uid: .*\n  size: (\d+)\t.*\n/g;
+
+/** Whether the file holds something else than the blob `sha`. False when it cannot be read: `git add` reports that. */
+function differsFrom(abs: string, sha: string): boolean {
+  try {
+    const buf = readFileSync(abs);
+    return crypto.createHash(sha.length === 40 ? 'sha1' : 'sha256').update(`blob ${buf.length}\0`).update(buf).digest('hex') !== sha;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Files that were replaced and that `git add -A` would not notice. Git for Windows compares the size and the times in
+ * whole seconds, while copying or moving a file over another one keeps the modified time, and the files of one checkout
+ * often share the second. The index does hold the exact times, so a time that differs only within the second shows it.
+ * Files written right after each other can even share the exact time: such "twins" are told apart by their content.
+ * What git finds by itself is not returned. Never throws, except for a missing git or the budget.
+ */
+async function replacedFiles(t: Target, opts: ShadowOptions): Promise<string[]> {
+  if (process.platform !== 'win32' || !(await exists(path.join(t.gitDir, 'index')))) return [];
+  const checkTime = () => {
+    if (Date.now() > (opts.deadline ?? Infinity)) throw new BudgetError('time budget exhausted while looking for replaced files');
+  };
+  try {
+    const text = (await git(t, ['ls-files', '-z', '--stage', '--debug'], opts)).toString('utf8');
+    const entries = [...text.matchAll(DEBUG_ENTRY)].map(([, mode, sha, rel, born, sec, ns, size]) => ({ mode, sha, rel, born, sec, ns, size, key: `${size}:${sec}:${ns}` }));
+    if (entries.length === 0 && text.length > 0) opts.log?.('replaced files: the times in the index could not be read');
+    const contents = new Map<string, string>(); // size and time -> content hash; '' when files with other contents share them
+    for (const e of entries) contents.set(e.key, (contents.get(e.key) ?? e.sha) === e.sha ? e.sha : '');
+    const found: string[] = [];
+    let bytes = 0;
+    let unread = 0;
+    for (const [i, e] of entries.entries()) {
+      // Thousands of files: the calls that wait are several times faster here than the others.
+      if (i % 200 === 0) checkTime();
+      const abs = path.join(t.workTree, e.rel);
+      const st = lstatSync(abs, { bigint: true, throwIfNoEntry: false });
+      if (!st || st.mtimeNs / NS !== BigInt(e.sec) || st.size !== BigInt(e.size)) continue;
+      if (st.mtimeNs % NS !== BigInt(e.ns) || st.birthtimeNs % NS !== BigInt(e.born)) found.push(e.rel);
+      else if (contents.get(e.key) === '' && e.mode.startsWith('100')) {
+        bytes += Number(e.size);
+        if (bytes > TWIN_MAX_BYTES) unread++;
+        else if (differsFrom(abs, e.sha)) found.push(e.rel);
+      }
+    }
+    if (unread > 0) opts.log?.(`replaced files: ${unread} file(s) that share size and time with another one were not compared (too much to read)`);
+    return found;
+  } catch (e) {
+    if (e instanceof GitMissingError || e instanceof BudgetError) throw e;
+    opts.log?.(`looking for replaced files failed (continuing): ${firstLine(e)}`);
+    return [];
+  }
+}
+
+/** Make git read these files again, whatever their times say. False when it could not. */
+async function readAgain(t: Target, files: string[], opts: ShadowOptions): Promise<boolean> {
+  if (files.length === 0) return true;
+  try {
+    await git(t, ['add', '--renormalize', '--ignore-errors', '--pathspec-from-file=-', '--pathspec-file-nul'], opts, literalPaths(files));
+    return true;
+  } catch (e) {
+    if (e instanceof GitMissingError || isTimeout(e)) throw e;
+    opts.log?.(`reading ${files.length} replaced file(s) again failed: ${firstLine(e)}`);
+    return false;
+  }
+}
+
+/** For --pathspec-from-file. :(literal) so a name with glob characters cannot match other files. */
+function literalPaths(files: string[]): Buffer {
+  return Buffer.from(files.map((f) => `:(literal)${f}`).join('\0'));
+}
+
 /** A repo whose `.git` was born this much before a window's start counts as older than the window (clock and FS slack). */
 const BIRTH_SLACK_MS = 2000;
 
@@ -675,7 +754,7 @@ async function unstageBigIgnored(t: Target, opts: ShadowOptions): Promise<void> 
       }
     }
     if (big.length === 0) return;
-    await git(t, ['rm', '--cached', '-q', '--ignore-unmatch', '--pathspec-from-file=-', '--pathspec-file-nul'], opts, Buffer.from(big.map((f) => `:(literal)${f}`).join('\0')));
+    await git(t, ['rm', '--cached', '-q', '--ignore-unmatch', '--pathspec-from-file=-', '--pathspec-file-nul'], opts, literalPaths(big));
     log(`unstaged ${big.length} ignored file(s) now over ${IGNORED_MAX_BYTES} bytes: ${big.slice(0, 5).join(', ')}${big.length > 5 ? ', ...' : ''}`);
   } catch (e) {
     if (e instanceof GitMissingError || e instanceof BudgetError) throw e;
@@ -742,9 +821,9 @@ async function stageIgnored(t: Target, opts: ShadowOptions, mode: IgnoredMode): 
     }
     if (noBirth > 0) log(`ignored files: ${noBirth} not staged (no birth time on this file system, so their age is unknown)`);
     if (keep.length === 0) return;
-    // :(literal) so a name with glob characters cannot match other files. --ignore-errors: one unreadable file must
+    // --ignore-errors: one unreadable file must
     // not stop the rest; git still exits non-zero for it, which is logged below.
-    await git(t, ['add', '-f', '--ignore-errors', '--pathspec-from-file=-', '--pathspec-file-nul'], opts, Buffer.from(keep.map((f) => `:(literal)${f}`).join('\0')));
+    await git(t, ['add', '-f', '--ignore-errors', '--pathspec-from-file=-', '--pathspec-file-nul'], opts, literalPaths(keep));
   } catch (e) {
     if (e instanceof GitMissingError) throw e;
     if (mode.kind === 'snapshot') {
@@ -812,8 +891,11 @@ async function snapshotTarget(t: Target, storageDir: string, excluded: string[],
   await useRawContent(t, storageDir, listing, opts);
   await unstageBigIgnored(t, opts);
   const gaps: Gaps = { left: [], unread: [], capped: false };
+  const replaced = await replacedFiles(t, opts);
+  const readReplaced = await readAgain(t, replaced, opts);
   // What still differs from the index right after an add that failed for some files are those files.
   if (!(await addAll(t, opts))) gaps.unread = nulList(await git(t, ['ls-files', '-z', '-m', '-o', '--exclude-standard'], opts));
+  if (!readReplaced) gaps.unread.push(...replaced);
   await stageIgnored(t, opts, { kind: 'snapshot', gaps });
   const tree = (await git(t, ['write-tree'], opts)).toString('utf8').trim();
   found.set(gapsKey(t.gitDir, tree), gaps);
@@ -1100,6 +1182,7 @@ async function fillTarget(
   // Refresh the shadow index from the work tree so new files are seen, then compare to the snapshot.
   await ensureRepo(t, storageDir, [...excluded, ...fresh], opts);
   await unstageBigIgnored(t, opts);
+  if (!(await readAgain(t, await replacedFiles(t, opts), opts))) status.complete = false;
   await addAll(t, opts);
   await stageIgnored(t, opts, { kind: 'diff', since });
   const out = await git(t, ['diff', '--cached', '--raw', '--no-abbrev', '-z', '--no-renames', tree], opts);

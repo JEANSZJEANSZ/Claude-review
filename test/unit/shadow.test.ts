@@ -93,6 +93,43 @@ describe('shadow snapshot', () => {
     expect(b.content).toBe('foo\r\nline2\r\n');
   });
 
+  // Copying or moving a file over another one keeps its modified time, and files of one checkout share the second.
+  const sameSecond = async (files: Record<string, string>, step = 0.05) => {
+    const second = Math.floor(Date.now() / 1000) - 100;
+    let i = 1;
+    for (const [rel, text] of Object.entries(files)) {
+      write(rel, text);
+      const time = second + step * i++;
+      await fsp.utimes(join(proj, rel), time, time);
+    }
+    await new Promise((r) => setTimeout(r, 1100)); // the index must be of a later second than the files were made in
+  };
+
+  test.skipIf(!hasGit()).each([['second', 0.05], ['exact time', 0]])('a file replaced by one of the same size and %s gets a copy', async (_, step) => {
+    await sameSecond({ 'config.json': 'debug 0', 'config.prod.json': 'debug 1', 'b [1].txt': 'one', 'b.new': 'two', '.gitignore': '.env*', '.env': 'K=1', '.env.new': 'K=2' }, step);
+    const sha = await snapshot(proj, storage);
+    const { mtime } = await fsp.stat(join(proj, 'config.prod.json'));
+    await fsp.copyFile(join(proj, 'config.prod.json'), join(proj, 'config.json'));
+    await fsp.utimes(join(proj, 'config.json'), mtime, mtime); // as Windows does by itself
+    await fsp.rename(join(proj, 'b.new'), join(proj, 'b [1].txt'));
+    await fsp.rename(join(proj, '.env.new'), join(proj, '.env'));
+    await fillBaselinesFromSnapshot(proj, storage, sha!, {}, {}, []);
+    expect(baseline('config.json')?.content).toBe('debug 0');
+    expect(baseline('b [1].txt')?.content).toBe('one');
+    expect(baseline('.env')?.content).toBe('K=1');
+    expect(baseline('config.prod.json')).toBeUndefined();
+  }, 60000);
+
+  gitTest("a file the user replaced between two prompts: the copy is the user's version", async () => {
+    await sameSecond({ 'u.txt': 'user1', 'u2.txt': 'user2' });
+    await snapshot(proj, storage);
+    await fsp.rename(join(proj, 'u2.txt'), join(proj, 'u.txt'));
+    const sha = await snapshot(proj, storage);
+    write('u.txt', 'written by a command');
+    await fillBaselinesFromSnapshot(proj, storage, sha!, {}, {}, []);
+    expect(baseline('u.txt')?.content).toBe('user2');
+  });
+
   gitTest('new file gets existed:false baseline', async () => {
     write('a.ts', 'x');
     const at = Date.now(); // the window start: a new file must be born after it (added-file guard)

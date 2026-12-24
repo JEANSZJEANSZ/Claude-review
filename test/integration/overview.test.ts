@@ -374,7 +374,9 @@ suite('review overview tab', () => {
     const isA = (t: vscode.Tab) => t.input instanceof vscode.TabInputTextDiff && t.input.modified.fsPath === aPath;
     const allTabs = () => vscode.window.tabGroups.all.flatMap((g) => g.tabs);
     api.overview.post({ type: 'open', folderKey: folderKey(), relPath: 'a.txt' });
-    await waitFor(() => allTabs().some(isA));
+    // Fully open: on a busy PC the tab is there before its editor, which would then come to the front again later.
+    await waitFor(() => allTabs().some((t) => isA(t) && t.isActive && t.group.isActive) && vscode.window.activeTextEditor?.document.uri.fsPath === aPath);
+    await new Promise((r) => setTimeout(r, 300));
     await vscode.commands.executeCommand('claudeReview.openOverview'); // back to the page; a.txt's diff stays the group's last text tab
     await waitFor(() => vscode.window.tabGroups.activeTabGroup.activeTab?.label === 'Claude Review');
     api.overview.post({ type: 'accept', folderKey: folderKey(), relPath: 'a.txt' });

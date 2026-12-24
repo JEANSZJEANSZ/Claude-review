@@ -83,6 +83,9 @@ Undo restores it. Turns that never run a shell pay nothing.
 - A file that was there before the call but could not be saved is never shown as added, and Undo never touches it: for
   example an ignored file over 1 MB, a file in an ignored folder, or a file another program had locked. This also holds
   when the command replaces the file or changes `.gitignore`.
+- On Windows, a change is not noticed when the file keeps the same size and exactly the same modified and creation time,
+  for example when a tool sets the old time again. Files in the folder that share all of these with another one are
+  compared by content, up to 64 MB per snapshot.
 - Copies hold the exact bytes of the file. Git attributes (line endings, Git LFS) do not change them, neither the
   project's nor your global ones.
 - Small gitignored files (1 MB or less, for example `.env`) are captured too, at most 2,000 per snapshot (and at

@@ -46,6 +46,11 @@ The first stable version. It holds everything that was planned as 0.8.0 and 0.9.
 - New guides: [troubleshooting](https://github.com/JEANSZJEANSZ/claude-review/blob/main/docs/troubleshooting.md) and
   [privacy](https://github.com/JEANSZJEANSZ/claude-review/blob/main/docs/privacy.md).
 - Fixed: Accept and Reject in the hover did not work for a file with a bracket in its name.
+- Fixed: **Undo restore** did nothing when the end of an earlier prompt was never reported, for example after its terminal
+  was closed.
+- Fixed on Windows: a file that a shell command replaced (`copy`, `mv`) by another one of the same size and the same second
+  was not noticed.
+- Fixed: Undo failed for a file that Claude replaced by a folder.
 
 ## 0.7.1
 
