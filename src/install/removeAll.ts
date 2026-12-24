@@ -1,7 +1,7 @@
 // Remove our hook entries from every known project. Pure Node: the uninstall entry runs without the vscode API.
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { normalizeProjectDir, storageRoot } from '../shared/paths';
+import { normalizeProjectDir, realDir, storageRoot } from '../shared/paths';
 import {
   listProjects,
   normPath,
@@ -29,9 +29,12 @@ function projectDirOf(file: string): string | undefined {
   }
 }
 
-/** Union of <root>/<id>/project.json, <root>/<id>/root.json and enabled-projects.json, de-duplicated. */
+/**
+ * Union of <root>/<id>/project.json, <root>/<id>/root.json and enabled-projects.json, de-duplicated. A project
+ * known by a link and by its real path counts once, in the spelling that Enable used: created-settings.json has that one.
+ */
 export function knownProjects(root: string = storageRoot()): string[] {
-  const found: string[] = [];
+  const found: string[] = [...listProjects(root)];
   let ids: string[] = [];
   try {
     ids = fs.readdirSync(root).filter((n) => ID_RE.test(n));
@@ -44,11 +47,10 @@ export function knownProjects(root: string = storageRoot()): string[] {
       if (p) found.push(p);
     }
   }
-  found.push(...listProjects(root));
   const seen = new Set<string>();
   const out: string[] = [];
   for (const p of found) {
-    const k = normalizeProjectDir(p);
+    const k = normalizeProjectDir(realDir(p));
     if (seen.has(k)) continue;
     seen.add(k);
     out.push(p);

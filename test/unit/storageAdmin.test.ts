@@ -36,7 +36,7 @@ import { snapshotAll, withSnapshotLock } from '../../src/hook/shadow';
 import { registerInstaller } from '../../src/install/installer';
 import { mergeHooks } from '../../src/install/settings';
 import { copyPath, turnIdOf, turnPath } from '../../src/shared/history';
-import { baselinePath, storageDirFor } from '../../src/shared/paths';
+import { baselinePath, realDir, storageDirFor } from '../../src/shared/paths';
 import { retryTransient } from '../../src/shared/retry';
 import {
   STORAGE_ID_RE,
@@ -568,7 +568,7 @@ describe('deleteStorage: a copy written while the storage is deleted', () => {
     expect(readFileSync(join(d, 'snapshot.lock'), 'utf8')).toBe(String(process.pid));
     expect(readFileSync(join(d, 'config.json'), 'utf8')).toBe('{"trackBash":false}'); // what the new folder lacks comes back too
     expect(existsSync(join(d, 'shadow.git', 'HEAD'))).toBe(true);
-    expect(JSON.parse(readFileSync(join(d, 'project.json'), 'utf8')).projectDir).toBe(join(home, 'proj'));
+    expect(JSON.parse(readFileSync(join(d, 'project.json'), 'utf8')).projectDir).toBe(realDir(join(home, 'proj')));
     expect(asides()).toEqual([]);
   });
 

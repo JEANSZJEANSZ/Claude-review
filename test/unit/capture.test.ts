@@ -4,7 +4,7 @@ import path, { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { captureBaseline, encodeContent, writeBaseline } from '../../src/hook/capture';
 import { readState, writeState } from '../../src/hook/state';
-import { baselinePath, storageDirFor } from '../../src/shared/paths';
+import { baselinePath, realDir, storageDirFor } from '../../src/shared/paths';
 import type { BaselineRecord } from '../../src/shared/types';
 
 let proj: string;
@@ -195,7 +195,7 @@ describe('writeBaseline while the storage folder is being deleted', () => {
       spy.mockRestore();
     }
     expect(readBaseline(proj, 'a.txt')).toMatchObject({ content: 'before', sessionId: 's1' });
-    expect(JSON.parse(readFileSync(join(dir, 'project.json'), 'utf8'))).toEqual({ projectDir: proj });
+    expect(JSON.parse(readFileSync(join(dir, 'project.json'), 'utf8'))).toEqual({ projectDir: realDir(proj) });
   });
 
   test('it gives up after three tries', async () => {

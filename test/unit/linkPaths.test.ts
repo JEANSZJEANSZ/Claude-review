@@ -5,6 +5,7 @@ import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { runHook } from '../../src/hook/hook';
 import { captureBaseline, routeFor } from '../../src/hook/capture';
+import { knownProjects } from '../../src/install/removeAll';
 import { projectOf } from '../../src/hook/historyWriter';
 import { baselinePath, normalizeProjectDir, ownerRoot, pathEnv, projectId, sameDir, storageDirFor, toRelPath } from '../../src/shared/paths';
 
@@ -175,6 +176,11 @@ describe('one project never gets the saved copies of another', () => {
     fs.writeFileSync(path.join(real, 'src', 'a.txt'), 'before');
     await captureBaseline(link, path.join(link, 'src', 'a.txt'), env);
     expect(await projectOf(storageDirFor(real, env))).toBe(real);
+  });
+  it('a project known by its link and by its real path counts once, as Enable wrote it', () => {
+    oldFolder(real);
+    fs.writeFileSync(path.join(root(), 'enabled-projects.json'), JSON.stringify([link]));
+    expect(knownProjects(root())).toEqual([link]);
   });
   it('no other project is looked at to find a folder', () => {
     oldFolder(link);
