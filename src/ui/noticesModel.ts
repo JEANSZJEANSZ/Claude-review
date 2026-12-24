@@ -1,5 +1,6 @@
 // Pure part of the missed-shell-change warning (kept free of `vscode` so unit tests can import it).
 import { normalizeProjectDir } from '../shared/paths';
+import { noLinks } from './noLinks';
 import type { Notice } from '../shared/types';
 
 export const MUTED_KEY = 'claudeReview.mutedNoticeFolders';
@@ -25,7 +26,7 @@ export function warningText(folderName: string, fresh: readonly Notice[]): strin
   const last = fresh[fresh.length - 1];
   const msg = last.message.replace(/[.\s]+$/, '');
   const more = fresh.length > 1 ? ` (and ${fresh.length - 1} more)` : '';
-  return `Claude Review may have missed shell changes in ${folderName}: ${msg}${more}.`;
+  return noLinks(`Claude Review may have missed shell changes in ${folderName}: ${msg}${more}.`);
 }
 
 export interface TurnTrack {

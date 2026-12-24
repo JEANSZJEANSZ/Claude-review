@@ -80,11 +80,11 @@ export function loadVsCodeTheme(file: string, light: boolean, depth = 0): ThemeR
 export function languageFor(relPath: string): string {
   const base = path.basename(relPath).toLowerCase();
   const special: Record<string, string> = { dockerfile: 'docker', makefile: 'make', 'cmakelists.txt': 'cmake' };
-  if (special[base]) return special[base];
+  if (Object.hasOwn(special, base)) return special[base]; // a file may be named `constructor`
   const ext = path.extname(base).slice(1);
   if (!ext) return '';
   const extra: Record<string, string> = { mjs: 'js', cjs: 'js', mts: 'ts', cts: 'ts', h: 'c', hpp: 'cpp', cc: 'cpp', htm: 'html', ps1: 'powershell', psm1: 'powershell' };
-  const want = extra[ext] ?? ext;
+  const want = Object.hasOwn(extra, ext) ? extra[ext] : ext;
   const info = bundledLanguagesInfo.find((l) => l.id === want || (l.aliases ?? []).includes(want));
   return info?.id ?? '';
 }

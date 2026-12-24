@@ -6,6 +6,7 @@ import { BaselineUnavailableError, BatchError, ReviewLockedError } from '../stor
 import { rejectAllMessage, rejectBinariesMessage } from './confirmText';
 import { neighbour } from './fileNav';
 import type { HunkView } from './hunkView';
+import { noLinks } from './noLinks';
 import type { PendingRef, StoreSet } from './stores';
 import { parseElement } from './tree';
 
@@ -28,7 +29,7 @@ function report(e: unknown, set: StoreSet, out: vscode.OutputChannel): void {
   } else msg = `Claude Review: ${text(e)}`;
   const stale = e instanceof StaleHunkError || (e instanceof AggregateError && e.errors.some((x) => x instanceof StaleHunkError));
   if (stale) void set.refreshAll();
-  void vscode.window.showErrorMessage(msg);
+  void vscode.window.showErrorMessage(noLinks(msg));
 }
 
 /** Resolve a command argument (tree element, file Uri, relPath, or none = active editor). */

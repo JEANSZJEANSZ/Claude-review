@@ -6,6 +6,7 @@ import { knownProjects, removeHooksEverywhere } from '../install/removeAll';
 import { normPath, readCreated, readText, settingsFilePath } from '../install/settingsFile';
 import { MSG_MISSING_HINT, COMPACT_BUDGET_MS, MSG_RUNNING, approveHistoryDelete, compactStorage, deleteStorage, formatRow, historyText, listStorage, planDisable, pruneDue, pruneStorage, type StorageEntry } from '../store/storageAdmin';
 import { listTurns, type HistorySize } from '../store/history';
+import { noLinks } from './noLinks';
 import type { StoreSet } from './stores';
 
 export const LAST_PRUNE_KEY = 'claudeReview.lastPruneAt';
@@ -35,10 +36,19 @@ async function pruneAndStamp(pruneDays: number, memento: vscode.Memento, out: vs
   }
 }
 
+/**
+ * Days after which unused history is deleted. From the user settings only: a downloaded project's own settings must not
+ * delete the history of other projects.
+ */
+function pruneDaysSetting(): number {
+  const set = vscode.workspace.getConfiguration('claudeReview').inspect<number>('storage.pruneDays');
+  return set?.globalValue ?? set?.defaultValue ?? 30;
+}
+
 /** Run auto-prune now, ignoring the daily schedule but honoring `pruneDays`. Never throws. */
 export async function runPruneNow(memento: vscode.Memento, out: vscode.OutputChannel, now: () => number = Date.now): Promise<void> {
   try {
-    const pruneDays = vscode.workspace.getConfiguration('claudeReview').get<number>('storage.pruneDays', 30);
+    const pruneDays = pruneDaysSetting();
     if (!(pruneDays > 0)) return;
     await pruneAndStamp(pruneDays, memento, out, now);
   } catch (e) {
@@ -49,7 +59,7 @@ export async function runPruneNow(memento: vscode.Memento, out: vscode.OutputCha
 /** Auto-prune at most once a day. Meant to be called as `void runPruneIfDue(...)` on activation; never throws. */
 export async function runPruneIfDue(memento: vscode.Memento, out: vscode.OutputChannel, now: () => number = Date.now): Promise<void> {
   try {
-    const pruneDays = vscode.workspace.getConfiguration('claudeReview').get<number>('storage.pruneDays', 30);
+    const pruneDays = pruneDaysSetting();
     if (!(pruneDays > 0)) return;
     if (!pruneDue(memento.get<number>(LAST_PRUNE_KEY), now())) return;
     await pruneAndStamp(pruneDays, memento, out, now);
@@ -124,11 +134,11 @@ export async function confirmDisableStorage(
   if (refused.length > 0) {
     // "this folder" is only clear when there is one. The other text is the one Disable uses for a turn that starts later.
     void vscode.window.showInformationMessage(
-      folders.length === 1 ? MSG_RUNNING : `Claude Review: not disabled in ${refused.join('; ')}. Try again when Claude has finished.`,
+      folders.length === 1 ? MSG_RUNNING : noLinks(`Claude Review: not disabled in ${refused.join('; ')}. Try again when Claude has finished.`),
     );
   }
   if (unreadable.length > 0) {
-    void vscode.window.showWarningMessage(`Claude Review: not disabled in ${unreadable.join(', ')}. The saved changes there could not be read, so nothing was removed. Try again.`);
+    void vscode.window.showWarningMessage(noLinks(`Claude Review: not disabled in ${unreadable.join(', ')}. The saved changes there could not be read, so nothing was removed. Try again.`));
   }
   return { proceed, deleteFor, confirmed };
 }
@@ -239,7 +249,7 @@ export async function runCleanUp(set: StoreSet, out: vscode.OutputChannel, onDel
       }
     }
     if (skipped > 0) refused.push(`Time budget used up: ${skipped} repo${skipped === 1 ? '' : 's'} not compacted. Run Compact again for the rest.`);
-    if (refused.length > 0) void vscode.window.showWarningMessage(refused.join('\n'));
+    if (refused.length > 0) void vscode.window.showWarningMessage(noLinks(refused.join('\n')));
     void vscode.window.showInformationMessage(`Compacted ${repos} repo${repos === 1 ? '' : 's'}`);
     return;
   }
@@ -272,7 +282,7 @@ export async function runCleanUp(set: StoreSet, out: vscode.OutputChannel, onDel
       }
     }
   }
-  if (refused.length > 0) void vscode.window.showWarningMessage(refused.join('\n'));
+  if (refused.length > 0) void vscode.window.showWarningMessage(noLinks(refused.join('\n')));
   if (count > 0 || refused.length === 0) void vscode.window.showInformationMessage(`Deleted ${count} folder${count === 1 ? '' : 's'} (${(bytes / 1048576).toFixed(1)} MB)`);
 }
 
@@ -333,7 +343,7 @@ export async function runRemoveAllHooks(out: vscode.OutputChannel, budgetMs: num
       return;
     }
     if (folders.length === 0) {
-      void vscode.window.showWarningMessage(`Claude Review: no hooks removed. ${skipped.map((s) => `${s.projectDir} (${s.reason})`).join('; ')}.`);
+      void vscode.window.showWarningMessage(noLinks(`Claude Review: no hooks removed. ${skipped.map((s) => `${s.projectDir} (${s.reason})`).join('; ')}.`));
       return;
     }
     const answer = removeAllConfirm
@@ -382,7 +392,7 @@ export async function runRemoveAllHooks(out: vscode.OutputChannel, budgetMs: num
     else void vscode.window.showInformationMessage(text);
   } catch (e) {
     logError(out, 'remove hooks error', e);
-    void vscode.window.showErrorMessage(`Remove Hooks From All Folders failed: ${e instanceof Error ? e.message : String(e)}`);
+    void vscode.window.showErrorMessage(noLinks(`Remove Hooks From All Folders failed: ${e instanceof Error ? e.message : String(e)}`));
   }
 }
 
@@ -402,7 +412,7 @@ export function registerStorageCommands(
         await runCleanUp(set, out, onDeleted);
       } catch (e) {
         logError(out, 'clean up error', e);
-        void vscode.window.showErrorMessage(`Clean Up Storage failed: ${e instanceof Error ? e.message : String(e)}`);
+        void vscode.window.showErrorMessage(noLinks(`Clean Up Storage failed: ${e instanceof Error ? e.message : String(e)}`));
       }
     }),
     vscode.commands.registerCommand('claudeReview.removeAllHooks', () => runRemoveAllHooks(out)),
