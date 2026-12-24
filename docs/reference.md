@@ -354,7 +354,8 @@ Claude Review keeps its data outside your project, under `~/.claude-review/` (on
 or under the folder named in `CLAUDE_REVIEW_HOME` if that is set. Nothing is written into your repository, and no git
 commits or `.gitignore` changes are made.
 
-What is there:
+What is there (every file and field: [storage format](storage-format.md); what it means for your data:
+[privacy](privacy.md)):
 
 ```
 ~/.claude-review/
@@ -433,6 +434,8 @@ changes you did not agree to delete is put back instead of deleted. Clean Up Sto
   skips folders where Claude is running (it checks again after you confirm), and names them in its summary.
 
 ## Limitations
+
+For a problem, start with [troubleshooting](troubleshooting.md).
 
 - **JSONC settings files are refused.** If `.claude/settings.local.json` contains comments or trailing commas,
   Enable stops with an error and does not modify the file. Fix the file to plain JSON, then run Enable again.
