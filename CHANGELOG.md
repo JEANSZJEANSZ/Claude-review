@@ -20,6 +20,7 @@
 - Fixed: the Review tab shortcuts on a Mac, and files with unusual names in the Review tab.
 - Ada, Gnuplot, Nginx and Racket files are shown without colors, because the license of their grammars does not allow
   them in this package.
+- The package now includes the licenses of the code from other projects that it contains.
 - New guides: [troubleshooting](https://github.com/JEANSZJEANSZ/claude-review/blob/main/docs/troubleshooting.md) and
   [privacy](https://github.com/JEANSZJEANSZ/claude-review/blob/main/docs/privacy.md).
 

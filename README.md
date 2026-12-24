@@ -114,4 +114,5 @@ See [CONTRIBUTING](https://github.com/JEANSZJEANSZ/claude-review/blob/main/CONTR
 
 ## License
 
-[MIT](https://github.com/JEANSZJEANSZ/claude-review/blob/main/LICENSE)
+[MIT](https://github.com/JEANSZJEANSZ/claude-review/blob/main/LICENSE). Licenses of the code from other projects in the package:
+[third-party notices](https://github.com/JEANSZJEANSZ/claude-review/blob/main/THIRD-PARTY-NOTICES.md).
