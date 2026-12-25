@@ -39,7 +39,7 @@ suite('Remove Hooks From All Folders', () => {
     origHome = h;
     const ws = vscode.workspace.workspaceFolders![0].uri.fsPath;
     assert.ok(real(ws).startsWith(real(os.tmpdir())), 'workspace must be under tmpdir');
-    const ext = vscode.extensions.getExtension('MarqoChocolate.claude-review')!;
+    const ext = vscode.extensions.getExtension('JEANSZJEANSZ.claude-review')!;
     await ext.activate();
     hookJs = path.join(ext.extensionPath, 'dist', 'hook.js');
     wsFile = settingsFilePath(ws);

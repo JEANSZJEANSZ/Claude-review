@@ -3,6 +3,7 @@ import * as vscode from 'vscode';
 import { MSG_NEWER_DATA } from '../shared/record';
 import { storageDirFor, storageRoot } from '../shared/paths';
 import { isEnabled, parseSettings } from '../install/settings';
+import { forgetDisabled } from '../install/oldCopy';
 import { knownProjects, removeHooksEverywhere } from '../install/removeAll';
 import { normPath, readCreated, readText, settingsFilePath } from '../install/settingsFile';
 import { MSG_MISSING_HINT, COMPACT_BUDGET_MS, MSG_RUNNING, approveHistoryDelete, compactStorage, deleteStorage, formatRow, historyText, listStorage, planDisable, pruneDue, pruneStorage, type StorageEntry } from '../store/storageAdmin';
@@ -420,6 +421,9 @@ export function registerStorageCommands(
         void vscode.window.showErrorMessage(noLinks(`Clean Up Storage failed: ${e instanceof Error ? e.message : String(e)}`));
       }
     }),
-    vscode.commands.registerCommand('claudeReview.removeAllHooks', () => runRemoveAllHooks(out)),
+    vscode.commands.registerCommand('claudeReview.removeAllHooks', async () => {
+      await runRemoveAllHooks(out);
+      await forgetDisabled(ctx.globalState);
+    }),
   );
 }

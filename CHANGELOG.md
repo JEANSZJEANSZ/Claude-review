@@ -2,6 +2,8 @@
 
 ## 1.0.1
 
+- The extension ID is now `JEANSZJEANSZ.claude-review`, so VS Code installs this version next to the old one. Click **Remove
+  Old Copy** when it asks. Your changes in review, History, settings and enabled projects stay.
 - Fixed: long lines in the Review tab were cut off at the edge. Each file now has a sideways scrollbar, also
   `Shift` + mouse wheel. Line numbers and the Undo and Keep buttons stay in place.
 

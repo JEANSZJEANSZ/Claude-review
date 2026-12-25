@@ -6,6 +6,7 @@ import { registerFixWithClaude } from './edit/codeAction';
 import { __cancelEditForTests, __setEditorForTests, registerInlineEdit } from './edit/command';
 import { registerHistorySummary } from './history/aiSummary';
 import { registerInstaller } from './install/installer';
+import { waitForOldCopy } from './install/oldCopyFlow';
 import { isEnabled, parseSettings } from './install/settings';
 import { storageDirFor } from './shared/paths';
 import { registerCheckSetup } from './ui/checkSetupCommand';
@@ -115,6 +116,7 @@ let activeHunkView: HunkView | undefined;
 export function activate(ctx: vscode.ExtensionContext) {
   const out = vscode.window.createOutputChannel('Claude Review');
   ctx.subscriptions.push(out);
+  if (waitForOldCopy(ctx, out)) return undefined;
   let liveNotices: NoticeWatcher | undefined;
   let updateEnabled: (() => void) | undefined;
   let liveStores: StoreSet | undefined; // built below; Disable reaches it through these hooks

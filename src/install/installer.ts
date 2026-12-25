@@ -8,6 +8,8 @@ import { noLinks } from '../ui/noLinks';
 import { protectStorage, storageDirFor, storageRoot } from '../shared/paths';
 import { MSG_RUNNING, deleteStorage } from '../store/storageAdmin';
 import { claudeVersion, readCliVersion, turnEndSupported } from './claudeVersion';
+import { forgetProjects } from './oldCopy';
+import { restoreAfterOldCopy } from './oldCopyFlow';
 import { refreshWithRetry } from './refreshKnown';
 import { allCommands, writeErrorHint, hooksUpToDate, isEnabled, mergeHooks, parseSettings, SettingsParseError } from './settings';
 import {
@@ -297,6 +299,7 @@ export function registerInstaller(ctx: vscode.ExtensionContext, out: vscode.Outp
     // The registry file first: VS Code can hand back an older globalState for a moment after it was saved.
     const outcome = await removeHooksFromFile(file, { created: readCreated()[norm(file)] ?? created()[norm(file)] });
     await setCreated(file, undefined);
+    await forgetProjects(ctx.globalState, [folder.uri.fsPath]);
     return outcome === 'nofile' || outcome === 'off' ? outcome : 'disabled';
   };
 
@@ -431,6 +434,7 @@ export function registerInstaller(ctx: vscode.ExtensionContext, out: vscode.Outp
   );
 
   void refreshStalePaths(ctx.extensionPath, hookJs, out);
+  restoreAfterOldCopy(ctx, out, turnEnd, () => hooks.settingsWritten?.());
   void offerMissing();
   // Known projects that are not open here: after an update their hook entries point into the deleted old extension
   // folder. Runs a little after activation, within a time budget, and never delays or breaks activation.

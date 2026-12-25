@@ -16,7 +16,7 @@ const DAY = 86_400_000;
 const real = (p: string) => fs.realpathSync(p).toLowerCase();
 
 async function testApi(): Promise<any> {
-  const ext = vscode.extensions.getExtension('MarqoChocolate.claude-review')!;
+  const ext = vscode.extensions.getExtension('JEANSZJEANSZ.claude-review')!;
   return (await ext.activate())._test;
 }
 
@@ -516,7 +516,7 @@ suite('storage Clean Up', () => {
   });
 
   test('the command is declared in package.json', async () => {
-    const ext = vscode.extensions.getExtension('MarqoChocolate.claude-review')!;
+    const ext = vscode.extensions.getExtension('JEANSZJEANSZ.claude-review')!;
     const cmds = ext.packageJSON.contributes.commands as { command: string; title: string }[];
     assert.ok(cmds.some((c) => c.command === 'claudeReview.cleanUpStorage' && c.title === 'Claude Review: Clean Up Storage'));
     assert.ok((await vscode.commands.getCommands(true)).includes('claudeReview.cleanUpStorage'));

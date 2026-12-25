@@ -9,7 +9,7 @@ import { baselinePath, storageDirFor } from '../../src/shared/paths';
 import { retryTransient } from '../../src/shared/retry';
 
 async function testApi(): Promise<any> {
-  const ext = vscode.extensions.getExtension('MarqoChocolate.claude-review')!;
+  const ext = vscode.extensions.getExtension('JEANSZJEANSZ.claude-review')!;
   return (await ext.activate())._test;
 }
 

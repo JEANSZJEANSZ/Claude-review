@@ -28,7 +28,7 @@ change in one tab. You keep or undo single changes, whole files, or everything a
 You need VS Code 1.90 or newer, [Claude Code](https://claude.com/product/claude-code), and
 [Node.js](https://nodejs.org) on your `PATH`.
 
-1. In VS Code, open **Extensions** (`Ctrl+Shift+X`), search for **Claude Review** by MarqoChocolate and click **Install**.
+1. In VS Code, open **Extensions** (`Ctrl+Shift+X`), search for **Claude Review** by JEANSZJEANSZ and click **Install**.
 2. Open your project and run **Claude Review: Enable for this Workspace** from the Command Palette (`Ctrl+Shift+P`).
    It shows what it adds to `.claude/settings.local.json` and asks before it writes.
 

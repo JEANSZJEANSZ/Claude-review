@@ -43,7 +43,7 @@ async function waitFor(p: () => boolean, ms = 5000): Promise<void> {
 
 suite('install', () => {
   test('enable then disable', async () => {
-    const ext = vscode.extensions.getExtension('MarqoChocolate.claude-review')!;
+    const ext = vscode.extensions.getExtension('JEANSZJEANSZ.claude-review')!;
     await ext.activate();
     const folder = vscode.workspace.workspaceFolders![0];
     const file = path.join(folder.uri.fsPath, '.claude', 'settings.local.json');

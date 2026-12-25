@@ -476,7 +476,7 @@ For a problem, start with [troubleshooting](troubleshooting.md).
 2. Optional: run **Claude Review: Disable for this Workspace** in each workspace where you enabled it. This removes
    the hook entries from `.claude/settings.local.json` and asks what to do with the Undo data (see "Storage"). Do this
    while the extension is still installed.
-3. Uninstall the extension from the Extensions view (or `code --uninstall-extension MarqoChocolate.claude-review`).
+3. Uninstall the extension from the Extensions view (or `code --uninstall-extension JEANSZJEANSZ.claude-review`).
    Uninstalling also removes this editor's hook entries from the folders you enabled. This also works when the editor's
    extensions folder is reached through a link (a junction or symlink). It deletes
    `.claude/settings.local.json` only when Enable created it and nothing else is left in it, and the `.claude` folder
