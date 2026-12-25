@@ -226,7 +226,7 @@ export class ReviewStore {
   }
 
   /**
-   * A newer version of Claude Review saved data of this folder. That data is not listed and not touched; the user has to
+   * A newer version of Claude Reviewer saved data of this folder. That data is not listed and not touched; the user has to
    * be told (MSG_NEWER_DATA).
    */
   get newerData(): boolean {

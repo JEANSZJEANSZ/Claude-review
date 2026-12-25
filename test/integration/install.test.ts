@@ -43,7 +43,7 @@ async function waitFor(p: () => boolean, ms = 5000): Promise<void> {
 
 suite('install', () => {
   test('enable then disable', async () => {
-    const ext = vscode.extensions.getExtension('JEANSZJEANSZ.claude-review')!;
+    const ext = vscode.extensions.getExtension('JEANSZJEANSZ.claude-reviewer')!;
     await ext.activate();
     const folder = vscode.workspace.workspaceFolders![0];
     const file = path.join(folder.uri.fsPath, '.claude', 'settings.local.json');
@@ -183,9 +183,9 @@ suite('install', () => {
       await vscode.commands.executeCommand('claudeReview.enable');
       assert.strictEqual(picks, 0, 'a single folder skips the picker');
       assert.ok(infos.includes('Write hook entries to 1 folder?'));
-      assert.ok(infos.some((m) => m.startsWith('Claude Review enabled in ') && m.includes(folder.name)));
+      assert.ok(infos.some((m) => m.startsWith('Claude Reviewer enabled in ') && m.includes(folder.name)));
       await vscode.commands.executeCommand('claudeReview.disable');
-      assert.ok(infos.some((m) => m.startsWith('Claude Review disabled in ')));
+      assert.ok(infos.some((m) => m.startsWith('Claude Reviewer disabled in ')));
     } finally {
       w.showInformationMessage = origInfo;
       w.showQuickPick = origPick;

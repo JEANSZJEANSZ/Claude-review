@@ -1186,7 +1186,7 @@ describe('Disable for this Workspace', () => {
     expect(copies(a)).toBe(1);
     expect(existsSync(storageDirFor(b))).toBe(false); // confirmed
     expect(existsSync(settings(a)) && readFileSync(settings(a), 'utf8').includes('--claude-review')).toBe(false);
-    expect(vs.messages).toContain('Claude Review: hooks removed in proj-a, but its Undo data was kept. It has changes to review.');
+    expect(vs.messages).toContain('Claude Reviewer: hooks removed in proj-a, but its Undo data was kept. It has changes to review.');
   });
 
   test('copies that cannot be listed: the folder is left as it is, and the message says why', async () => {
@@ -1197,8 +1197,8 @@ describe('Disable for this Workspace', () => {
     expect(readFileSync(settings(a), 'utf8')).toContain('--claude-review');
     expect(existsSync(join(storageDirFor(a), 'baselines'))).toBe(true);
     expect(vs.messages).toEqual([
-      'Claude Review: not disabled in proj-a. The saved changes there could not be read, so nothing was removed. Try again.',
-      'Claude Review disabled in proj-b.',
+      'Claude Reviewer: not disabled in proj-a. The saved changes there could not be read, so nothing was removed. Try again.',
+      'Claude Reviewer disabled in proj-b.',
     ]);
     expect(await refusalOf(a)).toBeUndefined(); // Remove Hooks From All Folders touches no data, so it may go on
   });

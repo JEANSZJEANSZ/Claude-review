@@ -664,6 +664,6 @@ export async function applyRestore(plan: RestorePlan, o: Options): Promise<Resto
       for (const abs of read) o.io.release?.(abs);
     }
   });
-  if (!result) throw new Error('Claude Review is busy with this folder. Nothing was changed. Try again in a moment.');
+  if (!result) throw new Error('Claude Reviewer is busy with this folder. Nothing was changed. Try again in a moment.');
   return result;
 }

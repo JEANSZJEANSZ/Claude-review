@@ -96,7 +96,7 @@ describe('checkFolder', () => {
   const ours = () => mergeHooks({}, path.join(tmp, 'ext', 'dist', 'hook.js'));
 
   it('not turned on', () => {
-    expect(setup().check()).toMatchObject([{ status: 'problem', text: 'Claude Review is not turned on for this folder.' }]);
+    expect(setup().check()).toMatchObject([{ status: 'problem', text: 'Claude Reviewer is not turned on for this folder.' }]);
   });
   it('turned on, never used', () => {
     expect(setup(ours()).check()).toMatchObject([{ status: 'ok' }, { status: 'info', text: 'Claude has not used the hooks in this folder yet.' }]);

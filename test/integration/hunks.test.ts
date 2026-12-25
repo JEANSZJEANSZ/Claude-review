@@ -9,7 +9,7 @@ import { retryTransient } from '../../src/shared/retry';
 import { requireFocus } from './focus';
 
 async function testApi(): Promise<any> {
-  const ext = vscode.extensions.getExtension('JEANSZJEANSZ.claude-review')!;
+  const ext = vscode.extensions.getExtension('JEANSZJEANSZ.claude-reviewer')!;
   return (await ext.activate())._test;
 }
 
@@ -309,7 +309,7 @@ suite('hunk review', () => {
       vscode.window.tabGroups.all.flatMap((g) => g.tabs).filter((t) => t.input instanceof vscode.TabInputTextDiff && t.input.original.scheme === 'claude-review');
     const overviewActive = () => {
       const t = vscode.window.tabGroups.activeTabGroup.activeTab;
-      return t?.input instanceof vscode.TabInputWebview && t.label === 'Claude Review';
+      return t?.input instanceof vscode.TabInputWebview && t.label === 'Claude Reviewer';
     };
 
     /** Open the review of `rel`, focus its file editor and put the cursor on `line`. */

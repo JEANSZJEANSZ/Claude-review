@@ -530,10 +530,10 @@ export function renderOverviewParts(
   const title = model.running
     ? 'Claude editing…'
     : model.fileCount === 0
-      ? 'Claude Review'
+      ? 'Claude Reviewer'
       : model.fileCount === model.binaryCount
-        ? `Claude Review — ${plural(model.binaryCount, 'binary file')}`
-        : `Claude Review — ${plural(model.fileCount - model.binaryCount, 'file')}, ${plural(model.changeCount, 'change')}`;
+        ? `Claude Reviewer — ${plural(model.binaryCount, 'binary file')}`
+        : `Claude Reviewer — ${plural(model.fileCount - model.binaryCount, 'file')}, ${plural(model.changeCount, 'change')}`;
   const actions =
     model.fileCount > 0 || model.hiddenBinaryCount > 0
       ? `<button class="ghost" data-action="rejectAll"${dis}>Undo All</button><button class="pill keep" data-action="acceptAll"${dis}>Keep All</button>`
@@ -592,7 +592,7 @@ export function renderOverviewHtml(
   return `<!DOCTYPE html>
 <html lang="en"><head><meta charset="UTF-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${cspSource} 'nonce-${nonce}'; script-src 'nonce-${nonce}';">
-<title>Claude Review</title>
+<title>Claude Reviewer</title>
 <style nonce="${nonce}">${STYLE}</style><style nonce="${nonce}" id="hl">${css}</style></head>
 <body><header class="top" id="top">${top}</header><main id="files">${files}</main><div class="bar" id="bar"${bar ? '' : ' hidden'}>${bar}</div>
 <script nonce="${nonce}">${SCRIPT}</script></body></html>`;

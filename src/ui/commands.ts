@@ -26,7 +26,7 @@ function report(e: unknown, set: StoreSet, out: vscode.OutputChannel): void {
     const rel = e instanceof BatchError ? e.relPaths[0] : undefined;
     const first = e.errors[0];
     msg = `${plural(e.errors.length, 'file')} could not be updated: ${rel ? `${rel}: ` : ''}${text(first)}`;
-  } else msg = `Claude Review: ${text(e)}`;
+  } else msg = `Claude Reviewer: ${text(e)}`;
   const stale = e instanceof StaleHunkError || (e instanceof AggregateError && e.errors.some((x) => x instanceof StaleHunkError));
   if (stale) void set.refreshAll();
   void vscode.window.showErrorMessage(noLinks(msg));

@@ -8,7 +8,7 @@ import { storageDirFor } from '../../src/shared/paths';
 import { retryTransient } from '../../src/shared/retry';
 
 async function testApi(): Promise<any> {
-  const ext = vscode.extensions.getExtension('JEANSZJEANSZ.claude-review')!;
+  const ext = vscode.extensions.getExtension('JEANSZJEANSZ.claude-reviewer')!;
   return (await ext.activate())._test;
 }
 
@@ -42,7 +42,7 @@ async function simulateClaude(opts: { modify?: string; create?: string }): Promi
 }
 
 const overviewTabs = () =>
-  vscode.window.tabGroups.all.flatMap((g) => g.tabs).filter((t) => t.input instanceof vscode.TabInputWebview && t.label === 'Claude Review');
+  vscode.window.tabGroups.all.flatMap((g) => g.tabs).filter((t) => t.input instanceof vscode.TabInputWebview && t.label === 'Claude Reviewer');
 
 const pendingCount = async () => {
   const api = await testApi();
@@ -81,7 +81,7 @@ suite('review overview tab', () => {
   test('opens on Stop when pending', async () => {
     await simulateClaude({ modify: 'a.txt', create: 'new.txt' });
     await waitFor(() => overviewTabs().length === 1);
-    assert.strictEqual(overviewTabs()[0].label, 'Claude Review');
+    assert.strictEqual(overviewTabs()[0].label, 'Claude Reviewer');
     assert.ok((await testApi()).overview.panel.isOpen);
   });
 
@@ -127,7 +127,7 @@ suite('review overview tab', () => {
     await waitFor(() => overviewTabs().length === 1);
     assert.strictEqual(vscode.window.tabGroups.all.length, 1, 'review tab opens in the existing group');
     const groupsBefore = vscode.window.tabGroups.all.length;
-    const overviewGroup = vscode.window.tabGroups.all.find((g) => g.tabs.some((t) => t.label === 'Claude Review'))!;
+    const overviewGroup = vscode.window.tabGroups.all.find((g) => g.tabs.some((t) => t.label === 'Claude Reviewer'))!;
     (await testApi()).overview.post({ type: 'open', folderKey: folderKey(), relPath: 'a.txt' });
     const diffTab = () =>
       vscode.window.tabGroups.all
@@ -378,14 +378,14 @@ suite('review overview tab', () => {
     await waitFor(() => allTabs().some((t) => isA(t) && t.isActive && t.group.isActive) && vscode.window.activeTextEditor?.document.uri.fsPath === aPath);
     await new Promise((r) => setTimeout(r, 300));
     await vscode.commands.executeCommand('claudeReview.openOverview'); // back to the page; a.txt's diff stays the group's last text tab
-    await waitFor(() => vscode.window.tabGroups.activeTabGroup.activeTab?.label === 'Claude Review');
+    await waitFor(() => vscode.window.tabGroups.activeTabGroup.activeTab?.label === 'Claude Reviewer');
     api.overview.post({ type: 'accept', folderKey: folderKey(), relPath: 'a.txt' });
     await waitFor(async () => (await pendingCount()) === 1);
     await waitFor(() => !allTabs().some(isA)); // its review diff is closed
     await new Promise((r) => setTimeout(r, 500));
     const opened = allTabs().filter((t) => t.input instanceof vscode.TabInputText && t.input.uri.fsPath === aPath);
     assert.strictEqual(opened.length, 0, 'a.txt must not be reopened as a plain editor');
-    assert.strictEqual(vscode.window.tabGroups.activeTabGroup.activeTab?.label, 'Claude Review');
+    assert.strictEqual(vscode.window.tabGroups.activeTabGroup.activeTab?.label, 'Claude Reviewer');
   });
 
   test('Keep File on a binary file stays put: binaries are grouped away and are not stops', async () => {

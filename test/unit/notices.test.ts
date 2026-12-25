@@ -70,9 +70,9 @@ describe('which notices to show', () => {
   });
   test('text names the folder and the newest message', () => {
     expect(warningText('proj', [n(1, 'first.'), n(2, 'snapshot timed out (36,935 files)')])).toBe(
-      'Claude Review may have missed shell changes in proj: snapshot timed out (36,935 files) (and 1 more).',
+      'Claude Reviewer may have missed shell changes in proj: snapshot timed out (36,935 files) (and 1 more).',
     );
-    expect(warningText('proj', [n(1, 'git was not found.')])).toBe('Claude Review may have missed shell changes in proj: git was not found.');
+    expect(warningText('proj', [n(1, 'git was not found.')])).toBe('Claude Reviewer may have missed shell changes in proj: git was not found.');
   });
 });
 

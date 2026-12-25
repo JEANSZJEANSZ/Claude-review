@@ -82,7 +82,7 @@ export function registerFixWithClaude(ctx: vscode.ExtensionContext, set: StoreSe
       } catch (e) {
         const message = e instanceof Error ? e.message : String(e);
         out.appendLine(`${command} failed: ${message}`);
-        void vscode.window.showErrorMessage(noLinks(`Claude Review: ${message}`));
+        void vscode.window.showErrorMessage(noLinks(`Claude Reviewer: ${message}`));
       }
     }),
     vscode.languages.registerCodeActionsProvider({ scheme: 'file' }, provider, {

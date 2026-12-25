@@ -18,7 +18,7 @@ body:
   - type: input
     id: version
     attributes:
-      label: Claude Review version
+      label: Claude Reviewer version
       description: Shown in the Extensions view, and at the top of the Check Setup report.
     validations:
       required: true
@@ -54,7 +54,7 @@ body:
     attributes:
       label: Check Setup report
       description: >-
-        Run "Claude Review: Check Setup" and copy the report from the Output panel (Claude Review). It has folder names
+        Run "Claude Reviewer: Check Setup" and copy the report from the Output panel (Claude Reviewer). It has folder names
         and your account name, but no paths. Remove names you do not want to share.
       render: text
     validations:

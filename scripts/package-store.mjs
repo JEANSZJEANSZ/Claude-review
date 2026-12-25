@@ -1,4 +1,4 @@
-// Build claude-review-<version>-store.vsix, the package for the Visual Studio Marketplace and Open VSX.
+// Build claude-reviewer-<version>-store.vsix, the package for the Visual Studio Marketplace and Open VSX.
 //
 //   npm run package:store
 import { spawnSync } from 'node:child_process';

@@ -65,7 +65,7 @@ async function refuseOutsideLink(absPath: string, removing: boolean): Promise<vo
     const real = await fsp.realpath(at).catch(() => undefined);
     const realRoot = await fsp.realpath(root);
     if (real === undefined || (path.relative(realRoot, real) !== '' && toRelPath(realRoot, real) === undefined)) {
-      throw new Error(`${rel} is a link that leads outside this folder, so Claude Review does not change it. Check where ${parts.slice(0, i + 1).join('/')} points.`);
+      throw new Error(`${rel} is a link that leads outside this folder, so Claude Reviewer does not change it. Check where ${parts.slice(0, i + 1).join('/')} points.`);
     }
     at = real;
   }

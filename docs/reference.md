@@ -1,4 +1,4 @@
-# Claude Review: reference
+# Claude Reviewer: reference
 
 All the details behind the [README](../README.md): how changes are captured, what is stored where, and the known limits.
 
@@ -103,7 +103,7 @@ Undo restores it. Turns that never run a shell pay nothing.
 - Turn shell tracking off with the `claudeReview.trackBash` setting. The extension mirrors it to `config.json` in
   the storage folder, which the hook reads.
 - Upgrading: the hook now also listens to `PostToolUse`, `PostToolUseFailure` and MCP tools. Enabled workspaces are refreshed on
-  extension activation; if a workspace still shows no shell changes, run **Claude Review: Enable** again.
+  extension activation; if a workspace still shows no shell changes, run **Claude Reviewer: Enable** again.
 
 ### Known limits
 
@@ -161,8 +161,8 @@ Undo restores it. Turns that never run a shell pay nothing.
 The hook marks `running` while Claude works and clears it when the turn ends. With Claude Code 2.1.335 or later that
 includes Esc, an API error and the end of the session. If Claude crashes or is killed, or an older version is
 interrupted, the flag can stay set and block Accept and Reject. After 30 minutes without activity, the status bar shows
-`Claude Review: locked (stale)`; clicking it asks to confirm and then unlocks. You can also run
-**Claude Review: Unlock Stale Review** from the Command Palette (it is only offered while the review is stale).
+`Claude Reviewer: locked (stale)`; clicking it asks to confirm and then unlocks. You can also run
+**Claude Reviewer: Unlock Stale Review** from the Command Palette (it is only offered while the review is stale).
 Unlock does not change any file, and the crashed turn's changes stay pending at the next prompt. If Claude is active
 again in the meantime, the review stays locked and a message says so. If Claude was still working after all, the review
 locks again at its next edit or shell call.
@@ -172,7 +172,7 @@ locks again at its next edit or shell call.
 Review is off until you enable it for a workspace:
 
 1. Open the workspace folder (single folder or multi-root workspace).
-2. Run **Claude Review: Enable for this Workspace** from the Command Palette.
+2. Run **Claude Reviewer: Enable for this Workspace** from the Command Palette.
 3. Check the preview. The extension shows a diff of `.claude/settings.local.json` (current vs proposed) and asks
    for confirmation before writing. It adds hook entries for `UserPromptSubmit`, `PreToolUse`, `PostToolUse`,
    `PostToolUseFailure` and `Stop`, and with Claude Code 2.1.335 or later also for `Interrupt`, `StopFailure` and
@@ -181,7 +181,7 @@ Review is off until you enable it for a workspace:
 If an open editor blocks the write, Enable says "Close any editor showing .claude/settings.local.json and run Enable
 again". Do that and run Enable again.
 
-Use **Claude Review: Disable for this Workspace** to remove the extension's hook entries. If Enable created
+Use **Claude Reviewer: Disable for this Workspace** to remove the extension's hook entries. If Enable created
 the file and nothing else was added to it since, Disable removes the file again. Disable also deletes the folder's
 stored Undo data, asking first when changes are pending (see "Storage"). Hooks are written
 to `.claude/settings.local.json`, which is normally git-ignored, not to the shared `settings.json`.
@@ -196,9 +196,9 @@ to `.claude/settings.local.json`, which is normally git-ignored, not to the shar
 
 ## History
 
-Below the files, the Claude Review tab has a **History** section for each folder: every prompt that changed files, with
+Below the files, the Claude Reviewer tab has a **History** section for each folder: every prompt that changed files, with
 its time and the number of files. The tree has the same list under **History**. With nothing pending, open the tab with
-**Claude Review: Open Review Tab** in the Command Palette. Only prompts sent after the update to 0.7.0 are there.
+**Claude Reviewer: Open Review Tab** in the Command Palette. Only prompts sent after the update to 0.7.0 are there.
 
 - **Show changes** shows what a prompt changed, file by file. Files that are not text are named but not shown.
 - **Restore** puts the files back as they were before that prompt, so it undoes that prompt and every later one. A
@@ -242,7 +242,7 @@ opens above the code: type what to change, then press Enter to send or Esc to cl
 Code, the question appears at the top of the window instead. Without a selection, the current line is used. A selection can have at most 400 lines or 40,000 characters.
 
 The title of the box shows the model. To choose another one, click the gear at the right of the title or press `Alt+M` (Mac: `Ctrl+Alt+M`)
-in the box; what you typed stays. Without the box, use **Claude Review: Choose Model for Edit with Claude** in the Command
+in the box; what you typed stays. Without the box, use **Claude Reviewer: Choose Model for Edit with Claude** in the Command
 Palette. The choice is saved in your user settings and also counts for Fix with Claude. A workspace cannot change it.
 
 **Fix with Claude** in the light-bulb menu of an error or warning does the same without a question. It selects the lines of
@@ -263,7 +263,7 @@ Nothing is applied when you type in the file, the file changes on disk, or a Cla
 on its way, or when the file has an older text encoding that may not have a character of the answer. **Copy Answer** then gives you the text. If the file cannot be saved afterwards, the change is taken back.
 
 It is refused while Claude Code works in the folder, for files outside the open folders, for files behind a symbolic link,
-and when saving changes the selected code (for example format on save). In a folder where Claude Review is not enabled, a
+and when saving changes the selected code (for example format on save). In a folder where Claude Reviewer is not enabled, a
 running Claude Code is not noticed; the checks of the file still apply.
 
 What is sent to Claude: the selected code, up to 60 lines (20,000 characters) before and after it, the file's path in the folder, its language
@@ -274,7 +274,7 @@ found as described under "Commit messages", including the setting `claudeReview.
 
 ## Commit messages
 
-Claude Review can write a commit message for your changes and fill the commit box. It never commits: you
+Claude Reviewer can write a commit message for your changes and fill the commit box. It never commits: you
 review the text and commit it yourself.
 
 - **Source Control:** the ✨ button in the Source Control title bar writes the message for that repository.
@@ -353,7 +353,7 @@ settings, other diff editors (for example git diffs) also render inline while a 
 
 ## Storage
 
-Claude Review keeps its data outside your project, under `~/.claude-review/` (on Windows, `%USERPROFILE%\.claude-review\`),
+Claude Reviewer keeps its data outside your project, under `~/.claude-review/` (on Windows, `%USERPROFILE%\.claude-review\`),
 or under the folder named in `CLAUDE_REVIEW_HOME` if that is set. Nothing is written into your repository, and no git
 commits or `.gitignore` changes are made.
 
@@ -405,7 +405,7 @@ Three things delete a folder's stored data:
   History, it asks first: **Delete** removes the hooks and the data, **Keep data** removes only the hooks, and **Cancel**
   changes nothing. If there is neither, it deletes the data without asking. Disable does not check whether another VS Code window has
   the folder open.
-- **Claude Review: Clean Up Storage** lists every stored folder with its size, when it was last used, its pending
+- **Claude Reviewer: Clean Up Storage** lists every stored folder with its size, when it was last used, its pending
   count, the size of its History, and `missing` when its workspace folder no longer exists. Pick folders, then **Delete**, or **Compact**.
   Compact runs `git gc` on the snapshot repos to make them smaller and deletes nothing. A folder with pending changes
   or a History, or open in a window, asks once more before it is deleted.
@@ -444,7 +444,7 @@ For a problem, start with [troubleshooting](troubleshooting.md).
   Enable stops with an error and does not modify the file. Fix the file to plain JSON, then run Enable again.
 - **Requires `node` on `PATH`.** The hooks run as `node -e "…" -- "…/dist/hook.js" --claude-review <Event>`. If the
   extension folder is gone (for example, the extension was deleted by hand), the hook does nothing and shows no error.
-  **Claude Review: Check Setup** tests this: it runs the hook commands in a throwaway folder and writes a report, without
+  **Claude Reviewer: Check Setup** tests this: it runs the hook commands in a throwaway folder and writes a report, without
   file paths, to the Output panel. It does not call Claude and does not touch your project.
 - **Creation-time probe file.** The first time a folder needs it on a device, shell tracking creates and deletes a
   short file named `.claude-review-probe-<pid>-<random>` in the workspace folder, to test whether file creation times
@@ -473,15 +473,15 @@ For a problem, start with [troubleshooting](troubleshooting.md).
 ## Uninstall
 
 1. Close any open review tabs, so the two `diffEditor` settings are restored (see Limitations).
-2. Optional: run **Claude Review: Disable for this Workspace** in each workspace where you enabled it. This removes
+2. Optional: run **Claude Reviewer: Disable for this Workspace** in each workspace where you enabled it. This removes
    the hook entries from `.claude/settings.local.json` and asks what to do with the Undo data (see "Storage"). Do this
    while the extension is still installed.
-3. Uninstall the extension from the Extensions view (or `code --uninstall-extension JEANSZJEANSZ.claude-review`).
+3. Uninstall the extension from the Extensions view (or `code --uninstall-extension JEANSZJEANSZ.claude-reviewer`).
    Uninstalling also removes this editor's hook entries from the folders you enabled. This also works when the editor's
    extensions folder is reached through a link (a junction or symlink). It deletes
    `.claude/settings.local.json` only when Enable created it and nothing else is left in it, and the `.claude` folder
    too if Enable created that and it is then empty. It does not delete stored Undo data.
-   **Claude Review: Remove Hooks From All Folders** removes the hook entries of every editor, and keeps the Undo data.
+   **Claude Reviewer: Remove Hooks From All Folders** removes the hook entries of every editor, and keeps the Undo data.
    If an older version folder of the extension is still next to the installed one in the editor's extensions folder
    (as during an update or downgrade), the uninstall step leaves the hook entries alone. Run **Remove Hooks From All
    Folders** first if you want them gone.

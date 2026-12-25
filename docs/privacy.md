@@ -1,6 +1,6 @@
 # Privacy
 
-Claude Review has no account, no server of its own for your code, and no usage statistics. It keeps copies of your
+Claude Reviewer has no account, no server of its own for your code, and no usage statistics. It keeps copies of your
 files on the machine where it runs, and it sends code to Claude only for the features listed below.
 
 ## Where the data is
@@ -41,7 +41,7 @@ Outside this folder:
 
 ## What is sent to Claude, and when
 
-These features use the Claude Code CLI and your own Claude Code login. Without them, Claude Review sends nothing to
+These features use the Claude Code CLI and your own Claude Code login. Without them, Claude Reviewer sends nothing to
 Claude.
 
 | Feature | When | What is sent |
@@ -52,23 +52,23 @@ Claude.
 | History summaries | Only if you turn on `claudeReview.history.aiSummary`: after a prompt ends | The diff of that prompt. Files that look like secrets by their name are left out. |
 
 Secrets inside other files are not detected. What Claude does with the data is covered by your agreement with
-Anthropic. Claude Code itself reads and sends your files on its own; Claude Review does not change that.
+Anthropic. Claude Code itself reads and sends your files on its own; Claude Reviewer does not change that.
 
 ## Other network use
 
 To check for updates, the extension reads a small file from `claude-review.pages.dev`: shortly after start, every 30
 minutes, and when you come back to the window. When you update, it downloads the new package. No data about you or
 your code is added to the request. The server sees your IP address, as every web server does. Set
-`claudeReview.update.mode` to `off` to stop the automatic checks. **Claude Review: Check for Updates** still works.
+`claudeReview.update.mode` to `off` to stop the automatic checks. **Claude Reviewer: Check for Updates** still works.
 A copy installed from an extension store never contacts this site; the store updates it.
 
 ## Delete everything
 
-1. In each project, run **Claude Review: Disable for this Workspace**. It removes the hooks and asks what to do with
-   the stored data. **Claude Review: Remove Hooks From All Folders** removes the hooks everywhere at once, and keeps
+1. In each project, run **Claude Reviewer: Disable for this Workspace**. It removes the hooks and asks what to do with
+   the stored data. **Claude Reviewer: Remove Hooks From All Folders** removes the hooks everywhere at once, and keeps
    the data.
 2. Close the review tabs, then uninstall the extension.
 3. Delete the `.claude-review` folder (see the table above), or the folder in `CLAUDE_REVIEW_HOME`.
 
 Do step 3 last: while the hooks are installed, the next Claude session creates the folder again. To delete the data of
-one project only, use **Claude Review: Clean Up Storage**.
+one project only, use **Claude Reviewer: Clean Up Storage**.

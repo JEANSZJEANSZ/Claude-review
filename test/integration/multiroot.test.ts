@@ -8,7 +8,7 @@ import { storageDirFor } from '../../src/shared/paths';
 import { retryTransient } from '../../src/shared/retry';
 
 async function testApi(): Promise<any> {
-  const ext = vscode.extensions.getExtension('JEANSZJEANSZ.claude-review')!;
+  const ext = vscode.extensions.getExtension('JEANSZJEANSZ.claude-reviewer')!;
   return (await ext.activate())._test;
 }
 
@@ -105,7 +105,7 @@ suite('multi-root', () => {
       w.showInformationMessage = async (m: string, ...rest: any[]) => {
         infos.push(m);
         if (rest[0] && rest[0].modal) return 'Write';
-        return m.startsWith('Claude Review is on in') ? offerAnswer : undefined;
+        return m.startsWith('Claude Reviewer is on in') ? offerAnswer : undefined;
       };
     });
     teardown(async () => {
@@ -125,7 +125,7 @@ suite('multi-root', () => {
       assert.ok(pickItems.every((i) => i.picked), 'folders not yet enabled are pre-checked');
       assert.ok(files().every(hooked), 'both settings files written');
       assert.ok(infos.includes('Write hook entries to 2 folders?'));
-      assert.ok(infos.some((m) => m.startsWith('Claude Review enabled in alpha, beta')));
+      assert.ok(infos.some((m) => m.startsWith('Claude Reviewer enabled in alpha, beta')));
 
       // Enable again: both labelled, none pre-checked.
       await vscode.commands.executeCommand('claudeReview.enable');
@@ -237,8 +237,8 @@ suite('multi-root', () => {
         assert.strictEqual(count(beta), 2, 'beta data kept');
         assert.strictEqual((await readState(sd(beta))).running, true, 'beta still counts as running');
         assert.deepStrictEqual(infos.filter((m) => m.includes('disabled in')), [
-          'Claude Review: not disabled in beta (Claude is running). Try again when Claude has finished.',
-          'Claude Review disabled in alpha.',
+          'Claude Reviewer: not disabled in beta (Claude is running). Try again when Claude has finished.',
+          'Claude Reviewer disabled in alpha.',
         ]);
         assert.deepStrictEqual(errors, []);
       } finally {
@@ -275,7 +275,7 @@ suite('multi-root', () => {
       offerAnswer = 'Enable';
       await readd();
       await waitFor(() => hooked(files()[1]));
-      assert.ok(infos.includes('Claude Review is on in alpha but not in beta. Enable there too?'));
+      assert.ok(infos.includes('Claude Reviewer is on in alpha but not in beta. Enable there too?'));
 
       await vscode.commands.executeCommand('claudeReview.disable');
       await rmDir(path.dirname(files()[1]));
@@ -284,14 +284,14 @@ suite('multi-root', () => {
       infos = [];
       offerAnswer = "Don't Ask for beta";
       await readd();
-      await waitFor(() => infos.some((m) => m.startsWith('Claude Review is on in')));
+      await waitFor(() => infos.some((m) => m.startsWith('Claude Reviewer is on in')));
       const { memento } = (await testApi()).storage;
       await waitFor(() => memento.get('claudeReview.noOfferFolders', []).length > 0); // the answer is saved
       await memento.update('claudeReview.noOfferFolders', []); // VS Code hands back an older saved state
       infos = [];
       await readd();
       await new Promise((r) => setTimeout(r, 500));
-      assert.ok(!infos.some((m) => m.startsWith('Claude Review is on in')), 'no second offer after Don\'t Ask');
+      assert.ok(!infos.some((m) => m.startsWith('Claude Reviewer is on in')), 'no second offer after Don\'t Ask');
     });
   });
 });

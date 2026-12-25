@@ -136,11 +136,11 @@ export async function confirmDisableStorage(
   if (refused.length > 0) {
     // "this folder" is only clear when there is one. The other text is the one Disable uses for a turn that starts later.
     void vscode.window.showInformationMessage(
-      folders.length === 1 ? MSG_RUNNING : noLinks(`Claude Review: not disabled in ${refused.join('; ')}. Try again when Claude has finished.`),
+      folders.length === 1 ? MSG_RUNNING : noLinks(`Claude Reviewer: not disabled in ${refused.join('; ')}. Try again when Claude has finished.`),
     );
   }
   if (unreadable.length > 0) {
-    void vscode.window.showWarningMessage(noLinks(`Claude Review: not disabled in ${unreadable.join(', ')}. The saved changes there could not be read, so nothing was removed. Try again.`));
+    void vscode.window.showWarningMessage(noLinks(`Claude Reviewer: not disabled in ${unreadable.join(', ')}. The saved changes there could not be read, so nothing was removed. Try again.`));
   }
   return { proceed, deleteFor, confirmed };
 }
@@ -171,7 +171,7 @@ async function pickRows(rows: StorageEntry[]): Promise<CleanUpDecision | undefin
   const items: RowItem[] = rows.map((entry) => ({ ...formatRow(entry, now), entry }));
   const picked = await vscode.window.showQuickPick(items, {
     canPickMany: true,
-    title: 'Claude Review: Clean Up Storage',
+    title: 'Claude Reviewer: Clean Up Storage',
     placeHolder: `Pick folders. ${MSG_MISSING_HINT}`,
     matchOnDetail: true,
   });
@@ -223,9 +223,9 @@ async function askExtra(rows: StorageEntry[]): Promise<boolean> {
 export async function runCleanUp(set: StoreSet, out: vscode.OutputChannel, onDeleted: ((f: vscode.WorkspaceFolder) => void) | undefined,
   folders: readonly vscode.WorkspaceFolder[] = vscode.workspace.workspaceFolders ?? [],
 ): Promise<void> {
-  const rows = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'Claude Review: measuring storage folders...' }, () => listStorage());
+  const rows = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'Claude Reviewer: measuring storage folders...' }, () => listStorage());
   if (rows.length === 0) {
-    void vscode.window.showInformationMessage('No Claude Review storage folders found.');
+    void vscode.window.showInformationMessage('No Claude Reviewer storage folders found.');
     return;
   }
   const decision = await pickRows(rows);
@@ -345,17 +345,17 @@ export async function runRemoveAllHooks(out: vscode.OutputChannel, budgetMs: num
       else folders.push(dir);
     }
     if (folders.length === 0 && skipped.length === 0) {
-      void vscode.window.showInformationMessage('No folders with Claude Review hooks were found.');
+      void vscode.window.showInformationMessage('No folders with Claude Reviewer hooks were found.');
       return;
     }
     if (folders.length === 0) {
-      void vscode.window.showWarningMessage(noLinks(`Claude Review: no hooks removed. ${skipped.map((s) => `${s.projectDir} (${s.reason})`).join('; ')}.`));
+      void vscode.window.showWarningMessage(noLinks(`Claude Reviewer: no hooks removed. ${skipped.map((s) => `${s.projectDir} (${s.reason})`).join('; ')}.`));
       return;
     }
     const answer = removeAllConfirm
       ? await removeAllConfirm(folders.length)
       : await vscode.window.showWarningMessage(
-          `Remove Claude Review hooks from all ${folders.length} folders? Stored Undo data stays.`,
+          `Remove Claude Reviewer hooks from all ${folders.length} folders? Stored Undo data stays.`,
           { modal: true },
           'Remove',
           'Cancel',
@@ -384,13 +384,13 @@ export async function runRemoveAllHooks(out: vscode.OutputChannel, budgetMs: num
     });
     const parts = [
       r.cleaned.length === 0
-        ? 'Claude Review: no hooks removed. Stored Undo data was kept.'
-        : `Claude Review: hooks removed from ${r.cleaned.length} folder${r.cleaned.length === 1 ? '' : 's'}. Stored Undo data was kept.`,
+        ? 'Claude Reviewer: no hooks removed. Stored Undo data was kept.'
+        : `Claude Reviewer: hooks removed from ${r.cleaned.length} folder${r.cleaned.length === 1 ? '' : 's'}. Stored Undo data was kept.`,
     ];
     if (skipped.length > 0) parts.push(`${skipped.length} skipped: ${skipped.map((s) => `${s.projectDir} (${s.reason})`).join('; ')}.`);
     if (r.timedOut > 0) parts.push(`${r.timedOut} not reached in time; run the command again.`);
     if (staleRecord.length > 0) {
-      parts.push(`A settings file may be left as {} because Claude Review could not update its record of created files: ${staleRecord.join('; ')}.`);
+      parts.push(`A settings file may be left as {} because Claude Reviewer could not update its record of created files: ${staleRecord.join('; ')}.`);
     }
     for (const line of parts.slice(1)) out.appendLine(line);
     const text = parts.join(' ');

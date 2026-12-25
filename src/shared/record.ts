@@ -21,7 +21,7 @@ export function isBaselineRecord(v: unknown): v is BaselineRecord {
 const VERSION = 1;
 
 export const MSG_NEWER_DATA =
-  'A newer version of Claude Review saved some of the data of this folder. It is left as it is: update Claude Review to see it.';
+  'A newer version of Claude Reviewer saved some of the data of this folder. It is left as it is: update Claude Reviewer to see it.';
 
 /**
  * Stored by a newer version. Such a file is not damaged, only unknown here: it is never changed, deleted or taken for

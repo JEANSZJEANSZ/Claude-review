@@ -1,4 +1,4 @@
-// Checks metadata.json on the release site for a newer Claude Review and offers to install it.
+// Checks metadata.json on the release site for a newer Claude Reviewer and offers to install it.
 // The download is checked against the sha256 in metadata.json before anything is installed. Only https is used.
 // A copy from an extension store (`claudeReviewStore` in its package.json) does none of this: the store updates it.
 import * as fs from 'node:fs';
@@ -115,7 +115,7 @@ export class Updater implements vscode.Disposable {
       const release = pickRelease(meta, current, vscode.version, url);
       this.out.appendLine(`update check: have ${current}, site has ${JSON.stringify((meta as { version?: unknown } | null)?.version ?? '?').slice(0, 40)}${release ? ' (newer)' : ''}`);
       if (!release) {
-        if (manual) void vscode.window.showInformationMessage(`Claude Review ${current} is up to date.`);
+        if (manual) void vscode.window.showInformationMessage(`Claude Reviewer ${current} is up to date.`);
         return;
       }
       if (!manual && !release.mandatory && this.ctx.globalState.get<string>(SKIPPED_KEY) === release.version) return;
@@ -127,7 +127,7 @@ export class Updater implements vscode.Disposable {
       const message = e instanceof Error ? e.message : String(e);
       this.out.appendLine(`update check failed: ${message}`);
       // Offline is normal; only speak up when the person asked.
-      if (manual) void vscode.window.showWarningMessage(`Could not check for Claude Review updates: ${message}`);
+      if (manual) void vscode.window.showWarningMessage(`Could not check for Claude Reviewer updates: ${message}`);
     } finally {
       this.busy = false;
     }
@@ -138,13 +138,13 @@ export class Updater implements vscode.Disposable {
     const NOTES = "What's New";
     const SKIP = 'Skip This Version';
     const buttons = release.mandatory ? [UPDATE] : [UPDATE, NOTES, SKIP];
-    const text = `Claude Review ${release.version} is available (you have ${current}).${release.mandatory ? ' This update is required.' : ''}`;
+    const text = `Claude Reviewer ${release.version} is available (you have ${current}).${release.mandatory ? ' This update is required.' : ''}`;
     for (;;) {
       const choice = await vscode.window.showInformationMessage(text, ...buttons);
       if (choice === NOTES) {
         const doc = await vscode.workspace.openTextDocument({
           language: 'markdown',
-          content: `# Claude Review ${release.version}\n\n${release.notes || 'No release notes.'}\n`,
+          content: `# Claude Reviewer ${release.version}\n\n${release.notes || 'No release notes.'}\n`,
         });
         await vscode.window.showTextDocument(doc, { preview: true });
         continue;
@@ -156,7 +156,7 @@ export class Updater implements vscode.Disposable {
         } catch (e) {
           const message = e instanceof Error ? e.message : String(e);
           this.out.appendLine(`update install failed: ${message}`);
-          void vscode.window.showWarningMessage(`Could not update Claude Review: ${message}`);
+          void vscode.window.showWarningMessage(`Could not update Claude Reviewer: ${message}`);
         }
       } else if (choice === SKIP) await this.ctx.globalState.update(SKIPPED_KEY, release.version);
       return;
@@ -176,7 +176,7 @@ export class Updater implements vscode.Disposable {
 
   private async install(release: Release): Promise<void> {
     const file = await vscode.window.withProgress(
-      { location: vscode.ProgressLocation.Notification, title: `Downloading Claude Review ${release.version}` },
+      { location: vscode.ProgressLocation.Notification, title: `Downloading Claude Reviewer ${release.version}` },
       () => this.download(release),
     );
     try {
@@ -190,7 +190,7 @@ export class Updater implements vscode.Disposable {
     }
     this.out.appendLine(`update installed: ${release.version}`);
     const RELOAD = 'Reload Window';
-    const choice = await vscode.window.showInformationMessage(`Claude Review ${release.version} is installed. Reload the window to use it.`, RELOAD);
+    const choice = await vscode.window.showInformationMessage(`Claude Reviewer ${release.version} is installed. Reload the window to use it.`, RELOAD);
     if (choice === RELOAD) void vscode.commands.executeCommand('workbench.action.reloadWindow');
   }
 

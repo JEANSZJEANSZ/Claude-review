@@ -428,7 +428,7 @@ describe('show changes', () => {
     } finally {
       spy.mockRestore();
     }
-    expect(vs.progress).toEqual(['Claude Review: reading the changes…']);
+    expect(vs.progress).toEqual(['Claude Reviewer: reading the changes…']);
   });
 
   it('a file that is now a folder does not stop the others', async () => {

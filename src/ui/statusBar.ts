@@ -12,7 +12,7 @@ export class ReviewStatusBar implements vscode.Disposable {
   private notices: string[] = [];
 
   constructor(private readonly set: StoreSet) {
-    this.item.name = 'Claude Review';
+    this.item.name = 'Claude Reviewer';
     this.item.command = 'claudeReview.openOverview';
     this.sub = set.onDidChange(() => this.update());
     this.update();
@@ -42,7 +42,7 @@ export class ReviewStatusBar implements vscode.Disposable {
     const pending = this.set.shown();
     this.item.command = this.stale && this.set.running ? 'claudeReview.unlock' : 'claudeReview.openOverview';
     if (this.stale && this.set.running) {
-      this.item.text = 'Claude Review: locked (stale)';
+      this.item.text = 'Claude Reviewer: locked (stale)';
       this.item.tooltip = 'Claude has been running for over 30 minutes with no activity. Click to unlock.';
     } else if (this.set.running) {
       this.item.text = '$(sync~spin) Claude editing…';
@@ -54,8 +54,8 @@ export class ReviewStatusBar implements vscode.Disposable {
       const hunks = counted.reduce((n, p) => n + (p.file.hunks.length || 1), 0);
       this.item.text =
         counted.length > 0
-          ? `$(diff) Claude Review: ${plural(counted.length, 'file')}, ${plural(hunks, 'change')}`
-          : `$(diff) Claude Review: ${plural(pending.length, 'binary file')}`;
+          ? `$(diff) Claude Reviewer: ${plural(counted.length, 'file')}, ${plural(hunks, 'change')}`
+          : `$(diff) Claude Reviewer: ${plural(pending.length, 'binary file')}`;
       this.item.tooltip = 'Show Claude changes';
     } else {
       this.item.text = '';

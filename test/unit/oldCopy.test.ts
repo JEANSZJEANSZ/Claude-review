@@ -23,7 +23,7 @@ beforeEach(() => {
   tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cr-old-'));
   vi.stubEnv('CLAUDE_REVIEW_HOME', path.join(tmp, 'store'));
   extRoot = path.join(tmp, 'extensions');
-  newExt = path.join(extRoot, 'jeanszjeansz.claude-review-1.0.1');
+  newExt = path.join(extRoot, 'jeanszjeansz.claude-reviewer-1.0.1');
   hook = path.join(newExt, 'dist', 'hook.js');
 });
 afterEach(() => {
@@ -42,7 +42,7 @@ describe('the copy with the old extension ID', () => {
     expect(isEnabled(read(dir))).toBe(false);
     expect(await putHooksBack(list, hook, true, () => undefined)).toEqual([]);
     expect(read(dir).model).toBe('x');
-    expect(allCommands(read(dir)).every((c) => c.includes('jeanszjeansz.claude-review-1.0.1'))).toBe(true);
+    expect(allCommands(read(dir)).every((c) => c.includes('jeanszjeansz.claude-reviewer-1.0.1'))).toBe(true);
   });
 
   it('remembers only projects with hooks, and keeps the ones from before', () => {
@@ -78,9 +78,14 @@ describe('the copy with the old extension ID', () => {
   it('sees whether the old copy is still on the disk', () => {
     fs.mkdirSync(newExt, { recursive: true });
     expect(oldCopyOnDisk(newExt)).toBe(false);
-    const old = path.join(extRoot, 'marqochocolate.claude-review-1.0.0');
-    fs.mkdirSync(old);
-    fs.writeFileSync(path.join(old, 'package.json'), '{}');
-    expect(oldCopyOnDisk(newExt)).toBe(true);
+    fs.writeFileSync(path.join(newExt, 'package.json'), '{}');
+    expect(oldCopyOnDisk(newExt)).toBe(false);
+    for (const name of ['marqochocolate.claude-review-1.0.0', 'jeanszjeansz.claude-review-1.0.1']) {
+      const old = path.join(extRoot, name);
+      fs.mkdirSync(old);
+      fs.writeFileSync(path.join(old, 'package.json'), '{}');
+      expect(oldCopyOnDisk(newExt)).toBe(true);
+      fs.rmSync(old, { recursive: true });
+    }
   });
 });

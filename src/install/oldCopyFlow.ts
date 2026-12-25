@@ -1,6 +1,6 @@
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import { OLD_COPY_KEY, OLD_ID, oldCopyOnDisk, projectsToRemember, putHooksBack } from './oldCopy';
+import { OLD_COPY_KEY, OLD_IDS, oldCopyOnDisk, projectsToRemember, putHooksBack } from './oldCopy';
 
 const REMOVE = 'Remove Old Copy';
 const POLL_MS = 2000;
@@ -10,24 +10,24 @@ const remembered = (ctx: vscode.ExtensionContext): string[] => ctx.globalState.g
 
 /** True when the copy with the old ID is installed: the caller must not register anything, the old copy still works. */
 export function waitForOldCopy(ctx: vscode.ExtensionContext, out: vscode.OutputChannel): boolean {
-  const old = vscode.extensions.getExtension(OLD_ID);
-  if (!old || old.id.toLowerCase() === ctx.extension.id.toLowerCase()) return false;
-  out.appendLine(`${OLD_ID} ${old.packageJSON?.version ?? ''} is still installed: this copy waits until it is removed.`);
+  const old = OLD_IDS.filter((id) => vscode.extensions.getExtension(id));
+  if (old.length === 0) return false;
+  out.appendLine(`${old.join(' and ')} is still installed: this copy waits until it is removed.`);
   void (async () => {
     try {
       // Before the question: the old copy can also be removed in the Extensions view.
       await ctx.globalState.update(OLD_COPY_KEY, projectsToRemember(remembered(ctx)));
       const choice = await vscode.window.showWarningMessage(
-        'Claude Review has a new publisher, and the old copy is still installed. Remove the old copy to use this one. Your changes in review, History and settings stay. The window reloads.',
+        'Claude Review is now called Claude Reviewer, and the old copy is still installed. Remove the old copy to use this one. Your changes in review, History and settings stay. The window reloads.',
         REMOVE,
       );
       if (choice !== REMOVE) return;
       await ctx.globalState.update(OLD_COPY_KEY, projectsToRemember(remembered(ctx)));
-      await vscode.commands.executeCommand('workbench.extensions.uninstallExtension', OLD_ID);
+      for (const id of old) await vscode.commands.executeCommand('workbench.extensions.uninstallExtension', id);
       await vscode.commands.executeCommand('workbench.action.reloadWindow');
     } catch (e) {
       out.appendLine(`removing the old copy failed: ${e instanceof Error ? e.message : String(e)}`);
-      void vscode.window.showErrorMessage('Claude Review: the old copy could not be removed. Uninstall Claude Review by MarqoChocolate in the Extensions view, then reload the window.');
+      void vscode.window.showErrorMessage('Claude Reviewer: the old copy could not be removed. Uninstall Claude Review in the Extensions view, then reload the window.');
     }
   })();
   return true;

@@ -9,7 +9,7 @@ import { baselinePath, storageDirFor } from '../../src/shared/paths';
 import { retryTransient } from '../../src/shared/retry';
 
 async function testApi(): Promise<any> {
-  const ext = vscode.extensions.getExtension('JEANSZJEANSZ.claude-review')!;
+  const ext = vscode.extensions.getExtension('JEANSZJEANSZ.claude-reviewer')!;
   return (await ext.activate())._test;
 }
 
@@ -139,7 +139,7 @@ suite('turn lifecycle', () => {
     assert.ok(api.statusBar.text.includes('editing'), api.statusBar.text);
     clock += 2 * 60_000;
     api.lifecycle.check();
-    assert.strictEqual(api.statusBar.text, 'Claude Review: locked (stale)');
+    assert.strictEqual(api.statusBar.text, 'Claude Reviewer: locked (stale)');
     assert.strictEqual(api.statusBar.command, 'claudeReview.unlock');
 
     const prompts: string[] = [];
@@ -164,7 +164,7 @@ suite('turn lifecycle', () => {
     api.lifecycle.check();
     clock += 31 * 60_000;
     api.lifecycle.check();
-    assert.strictEqual(api.statusBar.text, 'Claude Review: locked (stale)');
+    assert.strictEqual(api.statusBar.text, 'Claude Reviewer: locked (stale)');
     w.showWarningMessage = async () => 'Unlock';
     await vscode.commands.executeCommand('claudeReview.unlock');
     await allRunning(false);
@@ -180,7 +180,7 @@ suite('turn lifecycle', () => {
     api.lifecycle.check();
     w.showWarningMessage = async () => undefined;
     await vscode.commands.executeCommand('claudeReview.unlock');
-    assert.strictEqual(api.statusBar.text, 'Claude Review: locked (stale)');
+    assert.strictEqual(api.statusBar.text, 'Claude Reviewer: locked (stale)');
     assert.ok([...api.stores.values()].every((s: any) => s.running));
   });
 
@@ -225,7 +225,7 @@ suite('turn lifecycle', () => {
     await allRunning(true);
     clock += 31 * 60_000;
     api.lifecycle.check();
-    assert.strictEqual(api.statusBar.text, 'Claude Review: locked (stale)');
+    assert.strictEqual(api.statusBar.text, 'Claude Reviewer: locked (stale)');
     w.showWarningMessage = async () => {
       // Claude wakes up and records a new baseline while the modal is showing.
       await captureBaseline(wsDir(), 'a.txt', process.env);
@@ -236,7 +236,7 @@ suite('turn lifecycle', () => {
     const infos: string[] = [];
     w.showInformationMessage = async (m: string) => void infos.push(m);
     await vscode.commands.executeCommand('claudeReview.unlock');
-    assert.deepStrictEqual(infos, ['Claude Review: still locked, because Claude is active.']);
+    assert.deepStrictEqual(infos, ['Claude Reviewer: still locked, because Claude is active.']);
     assert.ok([...api.stores.values()].every((s: any) => s.running));
     assert.ok(api.statusBar.text.includes('editing'), api.statusBar.text);
   });
@@ -268,7 +268,7 @@ suite('turn lifecycle', () => {
     await allRunning(true);
     clock += 31 * 60_000;
     api.lifecycle.check();
-    assert.strictEqual(api.statusBar.text, 'Claude Review: locked (stale)');
+    assert.strictEqual(api.statusBar.text, 'Claude Reviewer: locked (stale)');
     w.showWarningMessage = async () => {
       const before = stateStamps(api);
       await new Promise((r) => setTimeout(r, 5));

@@ -126,14 +126,14 @@ export async function checkPrograms(run: Run, remote = false, find: Find = findP
       node.code === 0 && Number(/^v(\d+)/.exec(node.stdout.trim())?.[1] ?? MIN_NODE) < MIN_NODE
         ? {
             status: 'problem',
-            text: `Node.js is too old (${firstLine(node.stdout)}). Claude Review needs version ${MIN_NODE} or newer.`,
+            text: `Node.js is too old (${firstLine(node.stdout)}). Claude Reviewer needs version ${MIN_NODE} or newer.`,
             fix: `Install a newer Node.js on this machine, then ${restart}.`,
           }
         : node.code === 0
         ? { status: 'ok', text: `Node.js was found (${firstLine(node.stdout)}).` }
         : {
             status: 'problem',
-            text: 'Node.js was not found. Claude Review cannot see any change without it.',
+            text: 'Node.js was not found. Claude Reviewer cannot see any change without it.',
             fix: `Install Node.js on this machine, then ${restart}. If "node --version" already works in a terminal, VS Code does not know its folder: the same restart, or a Node.js installed for all users, usually helps.`,
           },
     git:
@@ -258,7 +258,7 @@ function accountName(): string {
 /** Whether the storage folder can be written, where it is and which account writes it. */
 export function checkStorage(root: string = storageRoot(), home: string = os.homedir(), user: string = accountName()): Check {
   const probe = path.join(root, `.check-${process.pid}.tmp`);
-  const where = `Claude Review runs as the user "${user}". Its storage folder is ${shownFolder(root, home)}`;
+  const where = `Claude Reviewer runs as the user "${user}". Its storage folder is ${shownFolder(root, home)}`;
   try {
     fs.mkdirSync(root, { recursive: true, mode: 0o700 });
     fs.writeFileSync(probe, '');
@@ -312,20 +312,20 @@ export function checkFolder(dir: string, extensionDir: string, now: number = Dat
     settings = {};
   }
   if (!isEnabled(settings)) {
-    return [{ status: 'problem', text: 'Claude Review is not turned on for this folder.', fix: 'Run "Claude Review: Enable for this Workspace".' }];
+    return [{ status: 'problem', text: 'Claude Reviewer is not turned on for this folder.', fix: 'Run "Claude Reviewer: Enable for this Workspace".' }];
   }
   const checks: Check[] = [];
   checks.push(
     hooksUpToDate(settings, normPath(extensionDir), normPath)
       ? { status: 'ok', text: 'The hooks are installed and belong to this version.' }
-      : { status: 'problem', text: 'The hooks belong to another version or another editor.', fix: 'Run "Claude Review: Enable for this Workspace" again.' },
+      : { status: 'problem', text: 'The hooks belong to another version or another editor.', fix: 'Run "Claude Reviewer: Enable for this Workspace" again.' },
   );
   const files = [path.join(dir, '.claude', 'settings.local.json'), path.join(dir, '.claude', 'settings.json'), path.join(env.CLAUDE_CONFIG_DIR ?? path.join(home, '.claude'), 'settings.json')];
   if (files.map(hooksSwitchedOff).find((v) => v !== undefined)) {
     checks.push({ status: 'problem', text: 'All Claude Code hooks are switched off ("disableAllHooks" in a Claude Code settings file).', fix: 'Remove "disableAllHooks" from that file.' });
   }
   if (openedThroughLink(dir)) {
-    checks.push({ status: 'info', text: 'This folder is opened through a symbolic link.', fix: 'Nothing to do: Claude Review uses the real folder for both.' });
+    checks.push({ status: 'info', text: 'This folder is opened through a symbolic link.', fix: 'Nothing to do: Claude Reviewer uses the real folder for both.' });
   }
   // A folder that another user made there (for example with sudo) stops the hooks only for this project.
   const storage = storageDirFor(dir, env);

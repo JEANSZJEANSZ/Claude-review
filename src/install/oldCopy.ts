@@ -1,4 +1,4 @@
-// The extension ID changed in 1.0.1 (another publisher), so the editor sees the copy from before as another extension.
+// The extension ID changed in 1.0.1 (another publisher and name), so the editor sees the copy from before as another extension.
 // Both register the same commands, so only one can run. And the uninstall script of the old copy removes every hook
 // entry of this editor, also the entries of this copy: they are put back here.
 import * as fs from 'node:fs';
@@ -8,7 +8,8 @@ import { knownProjects } from './removeAll';
 import { isEnabled, mergeHooks, parseSettings } from './settings';
 import { linkLeavingProject, normPath, readText, registerProject, settingsFilePath, updateCreated, writeSettings } from './settingsFile';
 
-export const OLD_ID = 'MarqoChocolate.claude-review';
+/** The second one was only in test builds of 1.0.1. */
+export const OLD_IDS = ['MarqoChocolate.claude-review', 'JEANSZJEANSZ.claude-review'];
 /** globalState key: the projects that had hooks while the old copy was installed. */
 export const OLD_COPY_KEY = 'claudeReview.oldCopyProjects';
 
@@ -27,7 +28,7 @@ export function projectsToRemember(before: readonly string[], known: readonly st
   return [...all.values()];
 }
 
-/** The user turned Claude Review off in these projects: do not turn it on again. */
+/** The user turned Claude Reviewer off in these projects: do not turn it on again. */
 export async function forgetProjects(state: Memento, projectDirs: readonly string[]): Promise<void> {
   const before = state.get<string[]>(OLD_COPY_KEY, []);
   const off = new Set(projectDirs.map(normPath));
@@ -44,7 +45,7 @@ export function forgetDisabled(state: Memento): Promise<void> {
 export function oldCopyOnDisk(extensionDir: string): boolean {
   try {
     const dir = path.dirname(extensionDir);
-    return fs.readdirSync(dir).some((n) => n.toLowerCase().startsWith(`${OLD_ID.toLowerCase()}-`) && fs.existsSync(path.join(dir, n, 'package.json')));
+    return fs.readdirSync(dir).some((n) => OLD_IDS.some((id) => n.toLowerCase().startsWith(`${id.toLowerCase()}-`)) && fs.existsSync(path.join(dir, n, 'package.json')));
   } catch {
     return false;
   }

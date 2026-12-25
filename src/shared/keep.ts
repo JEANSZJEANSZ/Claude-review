@@ -77,7 +77,7 @@ export async function keepPendingBaselines(storageDir: string, opts: AutoKeepOpt
     }
     if (isNewerRecord(rec)) {
       res.skipped++;
-      log(`auto-keep: ${names[i]} was saved by a newer version of Claude Review; left as it is`);
+      log(`auto-keep: ${names[i]} was saved by a newer version of Claude Reviewer; left as it is`);
       continue;
     }
     if (!rec || rec.version !== 1 || typeof rec.relPath !== 'string' || !rec.relPath || names[i] !== `${fileId(rec.relPath)}.json`) {

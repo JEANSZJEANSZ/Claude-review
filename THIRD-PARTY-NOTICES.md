@@ -1,6 +1,6 @@
 # Third-party notices
 
-Claude Review includes code from the projects below. `scripts/notices.mjs` writes this file; do not edit it by hand.
+Claude Reviewer includes code from the projects below. `scripts/notices.mjs` writes this file; do not edit it by hand.
 
 ## @shikijs/core 3.23.0
 
@@ -568,7 +568,7 @@ texts:
 - [Grammar notices](licenses/tm-grammars-NOTICE.txt)
 - [Theme notices](licenses/tm-themes-NOTICE.txt)
 
-These files list everything in the two packages. The parts under the GPL are not in Claude Review: the grammars
+These files list everything in the two packages. The parts under the GPL are not in Claude Reviewer: the grammars
 ada, gnuplot, nginx, racket and the theme aurora-x.
 
 ## vscode-oniguruma and Oniguruma

@@ -13,7 +13,7 @@ npm run build                         # bundle src/ into dist/
 npx tsc --noEmit -p tsconfig.json     # type check
 npm test                              # unit tests
 npm run test:int                      # tests in a real VS Code window (downloads VS Code once)
-npm run package                       # make claude-review-<version>.vsix
+npm run package                       # make claude-reviewer-<version>.vsix
 node scripts/notices.mjs              # after a dependency changes: update THIRD-PARTY-NOTICES.md
 ```
 

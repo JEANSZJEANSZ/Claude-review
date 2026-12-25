@@ -79,7 +79,7 @@ export class Lifecycle implements vscode.Disposable {
   }
 
   private async unlock(): Promise<void> {
-    const refused = () => void vscode.window.showInformationMessage('Claude Review: still locked, because Claude is active.');
+    const refused = () => void vscode.window.showInformationMessage('Claude Reviewer: still locked, because Claude is active.');
     this.check();
     if (!this.stale) {
       if (this.set.running) refused();
@@ -116,7 +116,7 @@ export class Lifecycle implements vscode.Disposable {
         if ((await withSnapshotLock(dir, unlock)) === undefined) await unlock(); // the user asked: a stuck lock does not stop it
       }
     } catch (e) {
-      void vscode.window.showErrorMessage(`Claude Review: could not unlock: ${e instanceof Error ? e.message : String(e)}`);
+      void vscode.window.showErrorMessage(`Claude Reviewer: could not unlock: ${e instanceof Error ? e.message : String(e)}`);
     }
     if (active) refused();
   }

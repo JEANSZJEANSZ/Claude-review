@@ -126,7 +126,7 @@ export async function runRelease({ root, argv, env, run, fetch, log }) {
   const repo = remote ? `${remote.owner}/${remote.repo}` : '<owner>/<repo>';
   const ghArgs = [
     'release', 'create', tag, join(root, file), join(site, shaFile),
-    '--repo', repo, '--target', sha ?? '<commit>', '--title', `Claude Review ${pkg.version}`, '--notes-file', join(site, 'notes.md'),
+    '--repo', repo, '--target', sha ?? '<commit>', '--title', `Claude Reviewer ${pkg.version}`, '--notes-file', join(site, 'notes.md'),
   ];
   const byHand =
     `open https://github.com/${repo}/releases/new, create the tag ${tag} on commit ${sha}, attach ${file} and release/${shaFile}, ` +
@@ -212,8 +212,8 @@ function ovsxBin(root) {
 
 /**
  * The release/ folder is the whole update site; each deploy replaces it:
- *   claude-review-<version>.vsix          the release, and its .sha256
- *   claude-review-latest.vsix             a stable link for first-time installs
+ *   claude-reviewer-<version>.vsix          the release, and its .sha256
+ *   claude-reviewer-latest.vsix             a stable link for first-time installs
  *   metadata.json                         what the update checker reads (no-cache, so a new release shows at once)
  *   notes.md                              the text of the GitHub release
  *   _headers                              Cloudflare Pages cache and content-type rules

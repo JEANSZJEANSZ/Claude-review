@@ -15,7 +15,7 @@ const COMMAND = 'claudeReview.inlineEdit';
 const LOCKED = 'Claude is still working — wait until it finishes.';
 
 async function testApi(): Promise<any> {
-  const ext = vscode.extensions.getExtension('JEANSZJEANSZ.claude-review')!;
+  const ext = vscode.extensions.getExtension('JEANSZJEANSZ.claude-reviewer')!;
   return (await ext.activate())._test;
 }
 

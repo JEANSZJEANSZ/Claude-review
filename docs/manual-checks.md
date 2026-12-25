@@ -2,8 +2,8 @@
 
 For a clean machine before a release. You need VS Code, Claude Code, Node.js, git, and an empty test folder.
 
-- [ ] Install the VSIX. Open the test folder. The **Claude Review** icon is in the activity bar.
-- [ ] Run **Claude Review: Check Setup** before Enable. It says the folder is not turned on.
+- [ ] Install the VSIX. Open the test folder. The **Claude Reviewer** icon is in the activity bar.
+- [ ] Run **Claude Reviewer: Check Setup** before Enable. It says the folder is not turned on.
 - [ ] Run **Enable for this Workspace**. A preview opens. Choose **Write**.
 - [ ] Run Check Setup again: `Result: no problems found.`
 - [ ] Ask Claude to create two files. While it works, the status bar shows `Claude editing…`.

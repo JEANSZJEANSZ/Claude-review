@@ -39,7 +39,7 @@ suite('Remove Hooks From All Folders', () => {
     origHome = h;
     const ws = vscode.workspace.workspaceFolders![0].uri.fsPath;
     assert.ok(real(ws).startsWith(real(os.tmpdir())), 'workspace must be under tmpdir');
-    const ext = vscode.extensions.getExtension('JEANSZJEANSZ.claude-review')!;
+    const ext = vscode.extensions.getExtension('JEANSZJEANSZ.claude-reviewer')!;
     await ext.activate();
     hookJs = path.join(ext.extensionPath, 'dist', 'hook.js');
     wsFile = settingsFilePath(ws);
@@ -99,7 +99,7 @@ suite('Remove Hooks From All Folders', () => {
     }
   }
 
-  const outChannel = () => vscode.window.createOutputChannel('Claude Review tests');
+  const outChannel = () => vscode.window.createOutputChannel('Claude Reviewer tests');
   const runCommand = (budgetMs?: number): Promise<string[]> =>
     capture(() => (budgetMs === undefined ? runRemoveAllHooks(outChannel()) : runRemoveAllHooks(outChannel(), budgetMs)));
 
@@ -179,7 +179,7 @@ suite('Remove Hooks From All Folders', () => {
     const shown = await capture(async () => void (await vscode.commands.executeCommand('claudeReview.removeAllHooks')));
 
     assert.deepStrictEqual(prompts, [], 'no modal');
-    assert.deepStrictEqual(shown, ['No folders with Claude Review hooks were found.']);
+    assert.deepStrictEqual(shown, ['No folders with Claude Reviewer hooks were found.']);
   });
 
   test('a malformed settings file is named in the summary; the other folders are still cleaned', async () => {

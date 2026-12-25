@@ -34,7 +34,7 @@ const HUNK_COMMANDS = new Map<string, string>([
 ]);
 
 /**
- * The `Claude Review` editor tab: every pending change as a diff with Undo / Keep buttons, file actions and a
+ * The `Claude Reviewer` editor tab: every pending change as a diff with Undo / Keep buttons, file actions and a
  * floating Undo All / Keep All bar, and the history of each folder. A view over the stores, no state of its own.
  */
 export class OverviewPanel implements vscode.Disposable {
@@ -103,7 +103,7 @@ export class OverviewPanel implements vscode.Disposable {
     } else {
       const panel = vscode.window.createWebviewPanel(
         'claudeReview.overview',
-        'Claude Review',
+        'Claude Reviewer',
         { viewColumn: vscode.ViewColumn.Active, preserveFocus: background },
         { enableScripts: true, retainContextWhenHidden: true },
       );

@@ -139,7 +139,7 @@ async function guarded(set: StoreSet, out: vscode.OutputChannel, target?: EditTa
     await edit(set, out, target);
   } catch (e) {
     out.appendLine(`edit: ${e instanceof Error ? e.stack ?? e.message : String(e)}`);
-    void vscode.window.showErrorMessage(e instanceof ReviewLockedError ? MSG_LOCKED : noLinks(`Claude Review: ${message(e)}`));
+    void vscode.window.showErrorMessage(e instanceof ReviewLockedError ? MSG_LOCKED : noLinks(`Claude Reviewer: ${message(e)}`));
   } finally {
     cancelCurrent = undefined;
   }

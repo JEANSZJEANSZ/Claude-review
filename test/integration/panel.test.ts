@@ -13,7 +13,7 @@ import { createVscodeIO } from '../../src/ui/vscodeIO';
 const real = (p: string) => fs.realpathSync(p).toLowerCase();
 
 async function testApi(): Promise<any> {
-  const ext = vscode.extensions.getExtension('JEANSZJEANSZ.claude-review')!;
+  const ext = vscode.extensions.getExtension('JEANSZJEANSZ.claude-reviewer')!;
   const exports = await ext.activate();
   return exports._test;
 }
@@ -171,11 +171,11 @@ suite('review panel', () => {
     const sb = (await testApi()).statusBar;
     assert.strictEqual(sb.visible, false);
     await simulateClaude({ modify: 'a.txt', create: 'new.txt' });
-    await waitFor(() => sb.text === '$(diff) Claude Review: 2 files, 2 changes' && sb.visible);
+    await waitFor(() => sb.text === '$(diff) Claude Reviewer: 2 files, 2 changes' && sb.visible);
     await writeState(storage(), true);
     await waitFor(() => sb.text === '$(sync~spin) Claude editing…' && sb.visible);
     await writeState(storage(), false);
-    await waitFor(() => sb.text === '$(diff) Claude Review: 2 files, 2 changes');
+    await waitFor(() => sb.text === '$(diff) Claude Reviewer: 2 files, 2 changes');
     await vscode.commands.executeCommand('claudeReview.acceptAll');
     assert.strictEqual(sb.visible, false);
   });
@@ -313,7 +313,7 @@ suite('review panel', () => {
     await simulateClaude({ create: 'new.txt' });
     await waitFor(async () => (await treeLabels()).includes('new.txt'));
     // The "not running" state can land after the tree shows the file: wait for it, or rejectFile is refused.
-    await waitFor(async () => (await testApi()).statusBar.text === '$(diff) Claude Review: 1 file, 1 change');
+    await waitFor(async () => (await testApi()).statusBar.text === '$(diff) Claude Reviewer: 1 file, 1 change');
     const orig = w.showWarningMessage;
     const prompts: string[] = [];
     let answer: 'yes' | 'no' = 'no';

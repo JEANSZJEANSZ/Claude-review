@@ -3,8 +3,8 @@
 Find the entry that matches what you see.
 
 **First step for most problems:** open the Command Palette (`Ctrl+Shift+P`, Mac: `Cmd+Shift+P`) and run
-**Claude Review: Check Setup**. It runs the hooks in a throwaway folder and writes a report. The report is in the
-**Output** panel, under **Claude Review**. It does not call Claude and does not change your project. Lines that start
+**Claude Reviewer: Check Setup**. It runs the hooks in a throwaway folder and writes a report. The report is in the
+**Output** panel, under **Claude Reviewer**. It does not call Claude and does not change your project. Lines that start
 with `[PROBLEM]` also say what to do.
 
 - [No changes show up](#no-changes-show-up)
@@ -24,7 +24,7 @@ Claude edited files, but the review is empty. Run Check Setup and find the messa
 
 | Message in the report | What to do |
 |---|---|
-| `Claude Review is not turned on for this folder.` | Run **Claude Review: Enable for this Workspace**. |
+| `Claude Reviewer is not turned on for this folder.` | Run **Claude Reviewer: Enable for this Workspace**. |
 | `The hooks belong to another version or another editor.` | Run Enable again. |
 | `All Claude Code hooks are switched off ("disableAllHooks" in a Claude Code settings file).` | Remove `disableAllHooks` from that file. It can be `.claude/settings.local.json` or `.claude/settings.json` in the project, or `settings.json` in your Claude Code folder. |
 | `.claude/settings.local.json cannot be read (...)` | Correct that file. It must be plain JSON, without comments. |
@@ -52,17 +52,17 @@ This is normal while Claude works. If Claude has finished or was stopped:
   unlocks at once. The version of the Claude Code extension counts; without the extension, that of the command-line tool. Older versions do not. The review unlocks when the next turn in this folder ends normally, or
   when you unlock it.
 - **Claude crashed or was closed.** After 30 minutes without activity the status bar shows
-  `Claude Review: locked (stale)`. Click it and choose **Unlock**. You can also run
-  **Claude Review: Unlock Stale Review**. The command is only listed while the review is stale. Unlock does not
+  `Claude Reviewer: locked (stale)`. Click it and choose **Unlock**. You can also run
+  **Claude Reviewer: Unlock Stale Review**. The command is only listed while the review is stale. Unlock does not
   change your files.
-- **You see `Claude Review: still locked, because Claude is active.`** Claude did something in the meantime. Wait
+- **You see `Claude Reviewer: still locked, because Claude is active.`** Claude did something in the meantime. Wait
   until it finishes.
 
 `Claude is running in this folder; try again when it stops.` is the same lock, seen by Disable and Clean Up Storage.
 
 ## Node.js was not found
 
-Check Setup says `Node.js was not found. Claude Review cannot see any change without it.`, or `Node.js is too old`
+Check Setup says `Node.js was not found. Claude Reviewer cannot see any change without it.`, or `Node.js is too old`
 (version 18 or newer is needed). The hooks are run by `node`.
 
 1. Install [Node.js](https://nodejs.org) on the machine where Claude Code runs.
@@ -81,7 +81,7 @@ Direct edits are shown without git. Changes by shell commands (`rm`, `mv`, code 
   restart VS Code as above.
 - After git was missing, or a project had too many files, shell tracking in that folder is off for 1 hour. To start
   at once, delete `shadow-skip.json` in the folder's [storage folder](storage-format.md#which-folder-is-mine).
-- A warning starts with `Claude Review may have missed shell changes in`. **Show Log** opens the details.
+- A warning starts with `Claude Reviewer may have missed shell changes in`. **Show Log** opens the details.
   - `snapshot ... timed out`: the project is large. Git goes on in the background, so the next turn is faster. You
     can raise `claudeReview.snapshotBudgetSeconds` (at most 50).
   - `files is over the limit of 20,000`: add build output and dependencies to `.gitignore`.
@@ -92,7 +92,7 @@ Some shell changes are never shown, for example in ignored folders. See
 
 ## A remote server (Remote - SSH)
 
-Claude Review must be installed **on the server**, not only on your PC.
+Claude Reviewer must be installed **on the server**, not only on your PC.
 
 1. Connect to the server with Remote - SSH.
 2. In that window, install the extension: **Extensions**, `...`, **Install from VSIX...**.
@@ -105,7 +105,7 @@ with the same account, or they use different folders.
 
 ## A container
 
-Install Claude Review, Claude Code, Node.js and git inside the container, then run Enable and Check Setup there.
+Install Claude Reviewer, Claude Code, Node.js and git inside the container, then run Enable and Check Setup there.
 
 - `~/.claude-review` is inside the container. It is lost when the container is rebuilt, unless you keep that folder
   on a volume.
@@ -115,7 +115,7 @@ Install Claude Review, Claude Code, Node.js and git inside the container, then r
 
 ## Enable does not work
 
-- `... is a link that leads outside this project, so Claude Review does not write there.` `.claude`, or the settings file
+- `... is a link that leads outside this project, so Claude Reviewer does not write there.` `.claude`, or the settings file
   in it, is a symbolic link to another place. Enable would change the file there, which other projects may use too.
   Replace the link with a real folder or file, then run Enable again.
 - `settings.local.json is not valid JSON: ...` Fix `.claude/settings.local.json`. Comments and trailing commas are

@@ -1,6 +1,6 @@
 {
-  "name": "claude-review",
-  "displayName": "Claude Review",
+  "name": "claude-reviewer",
+  "displayName": "Claude Reviewer",
   "description": "Review, keep or undo every change that Claude Code makes: one change, one file or everything at once. With History to go back to before any recent prompt. Independent project, not made by Anthropic.",
   "categories": [
     "AI",
@@ -36,7 +36,7 @@
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": false,
-      "description": "Claude Review runs Git, Node.js and the Claude Code CLI and changes files, so it works only in trusted folders."
+      "description": "Claude Reviewer runs Git, Node.js and the Claude Code CLI and changes files, so it works only in trusted folders."
     }
   },
   "activationEvents": [
@@ -77,155 +77,155 @@
     "commands": [
       {
         "command": "claudeReview.enable",
-        "title": "Claude Review: Enable for this Workspace"
+        "title": "Claude Reviewer: Enable for this Workspace"
       },
       {
         "command": "claudeReview.disable",
-        "title": "Claude Review: Disable for this Workspace"
+        "title": "Claude Reviewer: Disable for this Workspace"
       },
       {
         "command": "claudeReview.checkSetup",
-        "title": "Claude Review: Check Setup"
+        "title": "Claude Reviewer: Check Setup"
       },
       {
         "command": "claudeReview.cleanUpStorage",
-        "title": "Claude Review: Clean Up Storage"
+        "title": "Claude Reviewer: Clean Up Storage"
       },
       {
         "command": "claudeReview.removeAllHooks",
-        "title": "Claude Review: Remove Hooks From All Folders"
+        "title": "Claude Reviewer: Remove Hooks From All Folders"
       },
       {
         "command": "claudeReview.acceptAll",
         "title": "Accept All",
-        "category": "Claude Review",
+        "category": "Claude Reviewer",
         "icon": "$(check-all)"
       },
       {
         "command": "claudeReview.rejectAll",
         "title": "Reject All",
-        "category": "Claude Review",
+        "category": "Claude Reviewer",
         "icon": "$(discard)"
       },
       {
         "command": "claudeReview.acceptFile",
         "title": "Accept File",
-        "category": "Claude Review",
+        "category": "Claude Reviewer",
         "icon": "$(check)"
       },
       {
         "command": "claudeReview.rejectFile",
         "title": "Reject File",
-        "category": "Claude Review",
+        "category": "Claude Reviewer",
         "icon": "$(close)"
       },
       {
         "command": "claudeReview.openFile",
         "title": "Open Changes",
-        "category": "Claude Review"
+        "category": "Claude Reviewer"
       },
       {
         "command": "claudeReview.reveal",
         "title": "Show Changes",
-        "category": "Claude Review"
+        "category": "Claude Reviewer"
       },
       {
         "command": "claudeReview.acceptHunk",
         "title": "Accept Hunk",
-        "category": "Claude Review",
+        "category": "Claude Reviewer",
         "icon": "$(check)"
       },
       {
         "command": "claudeReview.rejectHunk",
         "title": "Reject Hunk",
-        "category": "Claude Review",
+        "category": "Claude Reviewer",
         "icon": "$(close)"
       },
       {
         "command": "claudeReview.nextHunk",
         "title": "Next Change",
-        "category": "Claude Review",
+        "category": "Claude Reviewer",
         "icon": "$(arrow-down)"
       },
       {
         "command": "claudeReview.prevHunk",
         "title": "Previous Change",
-        "category": "Claude Review",
+        "category": "Claude Reviewer",
         "icon": "$(arrow-up)"
       },
       {
         "command": "claudeReview.openOverview",
         "title": "Open Review Tab",
-        "category": "Claude Review",
+        "category": "Claude Reviewer",
         "icon": "$(list-flat)"
       },
       {
         "command": "claudeReview.undoAll",
         "title": "Undo All",
-        "category": "Claude Review",
+        "category": "Claude Reviewer",
         "icon": "$(discard)"
       },
       {
         "command": "claudeReview.keepAll",
         "title": "Keep All",
-        "category": "Claude Review",
+        "category": "Claude Reviewer",
         "icon": "$(check-all)"
       },
       {
         "command": "claudeReview.acceptBinaries",
         "title": "Keep All Binaries",
-        "category": "Claude Review"
+        "category": "Claude Reviewer"
       },
       {
         "command": "claudeReview.rejectBinaries",
         "title": "Undo All Binaries",
-        "category": "Claude Review"
+        "category": "Claude Reviewer"
       },
       {
         "command": "claudeReview.unlock",
         "title": "Unlock Stale Review",
-        "category": "Claude Review"
+        "category": "Claude Reviewer"
       },
       {
         "command": "claudeReview.checkForUpdates",
-        "title": "Claude Review: Check for Updates"
+        "title": "Claude Reviewer: Check for Updates"
       },
       {
         "command": "claudeReview.generateCommitMessage",
         "title": "Generate Commit Message with Claude",
-        "category": "Claude Review",
+        "category": "Claude Reviewer",
         "icon": "$(sparkle)"
       },
       {
         "command": "claudeReview.showCheckpoint",
         "title": "Show a Prompt's Changes",
-        "category": "Claude Review",
+        "category": "Claude Reviewer",
         "icon": "$(diff-multiple)"
       },
       {
         "command": "claudeReview.restoreCheckpoint",
         "title": "Restore Files to Before a Prompt",
-        "category": "Claude Review",
+        "category": "Claude Reviewer",
         "icon": "$(history)"
       },
       {
         "command": "claudeReview.inlineEdit",
-        "title": "Claude Review: Edit with Claude",
+        "title": "Claude Reviewer: Edit with Claude",
         "shortTitle": "Edit with Claude"
       },
       {
         "command": "claudeReview.nextFile",
-        "title": "Claude Review: Next Changed File",
+        "title": "Claude Reviewer: Next Changed File",
         "icon": "$(chevron-right)"
       },
       {
         "command": "claudeReview.prevFile",
-        "title": "Claude Review: Previous Changed File",
+        "title": "Claude Reviewer: Previous Changed File",
         "icon": "$(chevron-left)"
       },
       {
         "command": "claudeReview.fixWithClaude",
-        "title": "Claude Review: Fix with Claude"
+        "title": "Claude Reviewer: Fix with Claude"
       },
       {
         "command": "claudeReview.inlineEditSend",
@@ -238,7 +238,7 @@
       },
       {
         "command": "claudeReview.inlineEditModel",
-        "title": "Claude Review: Choose Model for Edit with Claude",
+        "title": "Claude Reviewer: Choose Model for Edit with Claude",
         "shortTitle": "Choose Model",
         "icon": "$(settings-gear)"
       }
@@ -247,7 +247,7 @@
       "activitybar": [
         {
           "id": "claudeReview",
-          "title": "Claude Review",
+          "title": "Claude Reviewer",
           "icon": "$(diff)"
         }
       ]
@@ -263,7 +263,7 @@
         {
           "type": "webview",
           "id": "claudeReview.chatBar",
-          "name": "Claude Review",
+          "name": "Claude Reviewer",
           "when": "claudeReview.hasPending && claudeReview.claudeCodeInstalled && !claude-code:doesNotSupportSecondarySidebar"
         }
       ],
@@ -271,7 +271,7 @@
         {
           "type": "webview",
           "id": "claudeReview.chatBarPrimary",
-          "name": "Claude Review",
+          "name": "Claude Reviewer",
           "when": "claudeReview.hasPending && claudeReview.claudeCodeInstalled && claude-code:doesNotSupportSecondarySidebar"
         }
       ]
@@ -532,7 +532,7 @@
       }
     ],
     "configuration": {
-      "title": "Claude Review",
+      "title": "Claude Reviewer",
       "properties": {
         "claudeReview.trackBash": {
           "type": "boolean",
@@ -546,7 +546,7 @@
           "default": 20,
           "minimum": 5,
           "maximum": 50,
-          "description": "Longest time, in seconds, the snapshot taken before each shell call may take on a big project. Claude waits for the hook on every shell call, so values above 50 are not allowed and the whole hook run is held to about 45 seconds regardless, to keep each call responsive. When a snapshot runs out of time, shell changes may be missed and Claude Review warns you."
+          "description": "Longest time, in seconds, the snapshot taken before each shell call may take on a big project. Claude waits for the hook on every shell call, so values above 50 are not allowed and the whole hook run is held to about 45 seconds regardless, to keep each call responsive. When a snapshot runs out of time, shell changes may be missed and Claude Reviewer warns you."
         },
         "claudeReview.storage.pruneDays": {
           "type": "number",
@@ -581,12 +581,12 @@
           "type": "boolean",
           "scope": "application",
           "default": true,
-          "description": "List binary files (images, databases, archives) in the Claude Review tab and tree, in a collapsed Binary files group. When off, they are hidden from every view but still captured, and Keep All / Undo All still act on them."
+          "description": "List binary files (images, databases, archives) in the Claude Reviewer tab and tree, in a collapsed Binary files group. When off, they are hidden from every view but still captured, and Keep All / Undo All still act on them."
         },
         "claudeReview.openOverviewOnStop": {
           "type": "boolean",
           "default": true,
-          "description": "Open the Claude Review tab when Claude finishes a turn with pending changes."
+          "description": "Open the Claude Reviewer tab when Claude finishes a turn with pending changes."
         },
         "claudeReview.update.mode": {
           "type": "string",
@@ -602,7 +602,7 @@
             "Install new versions without asking, then offer a reload.",
             "Never check in the background (the Check for Updates command still works)."
           ],
-          "description": "How Claude Review handles new versions."
+          "description": "How Claude Reviewer handles new versions."
         },
         "claudeReview.update.url": {
           "type": "string",

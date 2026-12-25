@@ -205,7 +205,7 @@ describe('a copy made by a newer version', () => {
     expect(store.files.map((f) => f.relPath)).not.toContain(REL);
     expect(store.newerData).toBe(true);
     expect(await holdsNewerData(storage)).toBe(true);
-    expect(MSG_NEWER_DATA).toContain('newer version of Claude Review');
+    expect(MSG_NEWER_DATA).toContain('newer version of Claude Reviewer');
   });
 
   test('survives Keep All, Undo All and auto-keep', async () => {

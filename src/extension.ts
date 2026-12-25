@@ -114,7 +114,7 @@ function syncHookConfig(ctx: vscode.ExtensionContext): void {
 let activeHunkView: HunkView | undefined;
 
 export function activate(ctx: vscode.ExtensionContext) {
-  const out = vscode.window.createOutputChannel('Claude Review');
+  const out = vscode.window.createOutputChannel('Claude Reviewer');
   ctx.subscriptions.push(out);
   if (waitForOldCopy(ctx, out)) return undefined;
   let liveNotices: NoticeWatcher | undefined;

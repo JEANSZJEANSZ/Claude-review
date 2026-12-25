@@ -16,7 +16,7 @@ const DAY = 86_400_000;
 const real = (p: string) => fs.realpathSync(p).toLowerCase();
 
 async function testApi(): Promise<any> {
-  const ext = vscode.extensions.getExtension('JEANSZJEANSZ.claude-review')!;
+  const ext = vscode.extensions.getExtension('JEANSZJEANSZ.claude-reviewer')!;
   return (await ext.activate())._test;
 }
 
@@ -207,7 +207,7 @@ suite('storage Disable', function () {
     assert.ok(hooksOn(), 'hooks stay: the running turn still needs its Stop hook');
     assert.strictEqual(baselineCount(), 2, 'baselines remain');
     assert.deepStrictEqual(warnings, [
-      `Claude Review: not disabled in ${vscode.workspace.workspaceFolders![0].name} (Claude is running). Try again when Claude has finished.`,
+      `Claude Reviewer: not disabled in ${vscode.workspace.workspaceFolders![0].name} (Claude is running). Try again when Claude has finished.`,
     ]);
   });
 
@@ -241,7 +241,7 @@ suite('storage Disable', function () {
     await vscode.commands.executeCommand('claudeReview.disable');
     assert.ok(!hooksOn());
     assert.strictEqual(baselineCount(), 0);
-    assert.ok(infos.some((m) => m.startsWith('Claude Review disabled in')), infos.join('|'));
+    assert.ok(infos.some((m) => m.startsWith('Claude Reviewer disabled in')), infos.join('|'));
   });
 
   test('running: no prompt, exact message, hooks and storage untouched', async () => {
@@ -516,11 +516,11 @@ suite('storage Clean Up', () => {
   });
 
   test('the command is declared in package.json', async () => {
-    const ext = vscode.extensions.getExtension('JEANSZJEANSZ.claude-review')!;
+    const ext = vscode.extensions.getExtension('JEANSZJEANSZ.claude-reviewer')!;
     const cmds = ext.packageJSON.contributes.commands as { command: string; title: string }[];
-    assert.ok(cmds.some((c) => c.command === 'claudeReview.cleanUpStorage' && c.title === 'Claude Review: Clean Up Storage'));
+    assert.ok(cmds.some((c) => c.command === 'claudeReview.cleanUpStorage' && c.title === 'Claude Reviewer: Clean Up Storage'));
     assert.ok((await vscode.commands.getCommands(true)).includes('claudeReview.cleanUpStorage'));
-    assert.ok(cmds.some((c) => c.command === 'claudeReview.removeAllHooks' && c.title === 'Claude Review: Remove Hooks From All Folders'));
+    assert.ok(cmds.some((c) => c.command === 'claudeReview.removeAllHooks' && c.title === 'Claude Reviewer: Remove Hooks From All Folders'));
     assert.ok((await vscode.commands.getCommands(true)).includes('claudeReview.removeAllHooks'));
   });
 });

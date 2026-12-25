@@ -1,10 +1,10 @@
-# Claude Review
+# Claude Reviewer
 
-Claude Review is an independent project that works with Claude Code. It is not made or endorsed by Anthropic.
+Claude Reviewer is an independent project that works with Claude Code. It is not made or endorsed by Anthropic.
 
 **Review, keep or undo every change that Claude Code makes, in VS Code.**
 
-Claude Code writes its edits straight to your files. Claude Review waits until Claude has finished, then shows every
+Claude Code writes its edits straight to your files. Claude Reviewer waits until Claude has finished, then shows every
 change in one tab. You keep or undo single changes, whole files, or everything at once. You don't need git for this.
 
 ## Features
@@ -28,17 +28,17 @@ change in one tab. You keep or undo single changes, whole files, or everything a
 You need VS Code 1.90 or newer, [Claude Code](https://claude.com/product/claude-code), and
 [Node.js](https://nodejs.org) on your `PATH`.
 
-1. In VS Code, open **Extensions** (`Ctrl+Shift+X`), search for **Claude Review** by JEANSZJEANSZ and click **Install**.
-2. Open your project and run **Claude Review: Enable for this Workspace** from the Command Palette (`Ctrl+Shift+P`).
+1. In VS Code, open **Extensions** (`Ctrl+Shift+X`), search for **Claude Reviewer** by JEANSZJEANSZ and click **Install**.
+2. Open your project and run **Claude Reviewer: Enable for this Workspace** from the Command Palette (`Ctrl+Shift+P`).
    It shows what it adds to `.claude/settings.local.json` and asks before it writes.
 
-**No changes show up?** Run **Claude Review: Check Setup**. It says what works on this machine and what is missing.
+**No changes show up?** Run **Claude Reviewer: Check Setup**. It says what works on this machine and what is missing.
 On a remote server, the extension must be installed on the server too, through VS Code's Remote - SSH.
 More problems: [troubleshooting](https://github.com/JEANSZJEANSZ/claude-review/blob/main/docs/troubleshooting.md).
 
 VS Code updates the extension for you.
 
-**Without the Marketplace:** download [claude-review-latest.vsix](https://claude-review.pages.dev/claude-review-latest.vsix),
+**Without the Marketplace:** download [claude-reviewer-latest.vsix](https://claude-review.pages.dev/claude-reviewer-latest.vsix),
 then in **Extensions** click `...` and choose **Install from VSIX...**. This copy checks for updates itself and tells you
 when there is a new version.
 
@@ -58,7 +58,7 @@ first, or go back later with **History**. If you stopped Claude with Esc, its ch
 | Next / previous change | `Alt+F5` / `Shift+Alt+F5` |
 | Edit the selected code with Claude | `Alt+I` (Mac: `Ctrl+Alt+J`) |
 
-The file shortcuts work in the diff editor. The arrows above the diff go to the next or previous changed file. Closed the tab? Run **Claude Review: Open Review Tab**.
+The file shortcuts work in the diff editor. The arrows above the diff go to the next or previous changed file. Closed the tab? Run **Claude Reviewer: Open Review Tab**.
 
 ## Settings
 
@@ -75,20 +75,20 @@ The file shortcuts work in the diff editor. The arrows above the diff go to the 
 | `claudeReview.commitMessage.model` | `haiku` | Model for commit messages: `haiku`, `sonnet` or `opus`. |
 | `claudeReview.update.mode` | `notify` | Only in the downloaded copy: `notify`, `auto` (install without asking) or `off`. |
 
-The rest are in VS Code's settings under **Claude Review**. Settings that decide what is tracked, shown, deleted or
+The rest are in VS Code's settings under **Claude Reviewer**. Settings that decide what is tracked, shown, deleted or
 installed count for all your projects: a project's own settings cannot change them. Only the two History limits can be set
 per project.
 
 ## Privacy
 
-- To undo changes, Claude Review keeps copies of changed files, and the first 500 characters of each prompt, in
+- To undo changes, Claude Reviewer keeps copies of changed files, and the first 500 characters of each prompt, in
   `~/.claude-review` on your PC. Copies can include small git-ignored files such as `.env`.
   [What is stored and sent](https://github.com/JEANSZJEANSZ/claude-review/blob/main/docs/privacy.md).
-- Claude Review itself sends your code to Claude only when you use commit messages, Edit with Claude or Fix with Claude, or
+- Claude Reviewer itself sends your code to Claude only when you use commit messages, Edit with Claude or Fix with Claude, or
   turn on History summaries. Commit messages and summaries leave out files that look like secrets by their name. An edit
   sends what you selected and up to 60 lines around it, from any file.
 - Only the downloaded copy checks for updates itself: it reads a small file from `claude-review.pages.dev`.
-- **Claude Review: Clean Up Storage** shows and deletes what is stored.
+- **Claude Reviewer: Clean Up Storage** shows and deletes what is stored.
 - Data saved by older versions keeps working. If you go back to an older version, data saved by the newer one is left as
   it is, and you are asked to update.
 
@@ -107,7 +107,7 @@ npm install
 npm run build      # bundle src/ into dist/
 npm test           # unit tests
 npm run test:int   # tests in a real VS Code window
-npm run package    # create claude-review-<version>.vsix
+npm run package    # create claude-reviewer-<version>.vsix
 npm run package:store   # the same for the Marketplace
 ```
 

@@ -1,6 +1,6 @@
 # Storage format
 
-Everything Claude Review stores is below one folder, the **storage root**: `~/.claude-review/`, or the folder in the
+Everything Claude Reviewer stores is below one folder, the **storage root**: `~/.claude-review/`, or the folder in the
 environment variable `CLAUDE_REVIEW_HOME`. All files are UTF-8. Times are milliseconds since 1970 unless noted.
 
 Writers: **hook** is `hook.js`, run by Claude Code. **Extension** is the VS Code extension. **Uninstall** is the
@@ -36,7 +36,7 @@ On Linux and macOS only you can open this folder and the project folders in it (
 The project id is the first 16 characters of the SHA-1 of the project folder's full path, with forward slashes and no
 slash at the end; on Windows in lower case. On Linux and macOS symbolic links in the path are resolved first. 0.8.0 and
 older did not do this: data they saved for a project opened through a link stays on the disk under the old id and is not used. The easiest way to find a folder: open `project.json` in each, or run
-**Claude Review: Clean Up Storage**, which lists them by project.
+**Claude Reviewer: Clean Up Storage**, which lists them by project.
 
 ## Files of one project
 
@@ -125,7 +125,7 @@ Folders named `history/.del-*` are being deleted. The oldest entries are deleted
 | `shadow-skip.json` | `{ reason: "git-missing" \| "too-many-files", until }`: no snapshots until then (1 hour). |
 | `shadow-gc.stamp` | Time of the last `git gc`, at most once a day. |
 
-All written by the hook. **Claude Review: Clean Up Storage**, **Compact**, runs `git gc` on these repositories.
+All written by the hook. **Claude Reviewer: Clean Up Storage**, **Compact**, runs `git gc` on these repositories.
 
 ## Older and newer versions
 
@@ -148,4 +148,4 @@ Data of older versions stays readable:
 - `fs-probe.json` entries without `v2:` are kept and not used.
 
 A project folder that holds a copy or a `turn.json` with a higher `version` is not deleted (Disable, Clean Up, automatic
-cleanup). Update Claude Review first.
+cleanup). Update Claude Reviewer first.

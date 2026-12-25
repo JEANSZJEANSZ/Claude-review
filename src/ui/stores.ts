@@ -189,7 +189,7 @@ export class StoreSet implements vscode.Disposable {
       store.onDidChange(() => {
         if (store.newerData && !this.toldNewer.has(key)) {
           this.toldNewer.add(key);
-          void vscode.window.showWarningMessage(noLinks(`Claude Review (${folder.name}): ${MSG_NEWER_DATA}`));
+          void vscode.window.showWarningMessage(noLinks(`Claude Reviewer (${folder.name}): ${MSG_NEWER_DATA}`));
         }
         this.emitter.fire();
       }),

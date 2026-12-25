@@ -24,7 +24,7 @@ import {
 import type { StoreSet } from './stores';
 
 const MSG_GONE = 'That prompt is no longer in the history.';
-const MSG_READING = 'Claude Review: reading the changes…';
+const MSG_READING = 'Claude Reviewer: reading the changes…';
 /** How long reading may take before it says so. */
 const SLOW_MS = 500;
 /** Files of Show changes that are read at the same time. */
@@ -77,7 +77,7 @@ export function registerHistoryCommands(ctx: vscode.ExtensionContext, stores: St
         await fn(...args);
       } catch (e) {
         log(e);
-        void vscode.window.showErrorMessage(noLinks(`Claude Review: ${errText(e)}`));
+        void vscode.window.showErrorMessage(noLinks(`Claude Reviewer: ${errText(e)}`));
       }
     };
 
@@ -168,7 +168,7 @@ export function registerHistoryCommands(ctx: vscode.ExtensionContext, stores: St
       }
     }
     if (ready.length === 0) {
-      void vscode.window.showErrorMessage(noLinks(`Claude Review: cannot restore. ${unplanned.map((f) => f.message).join(' ')}`));
+      void vscode.window.showErrorMessage(noLinks(`Claude Reviewer: cannot restore. ${unplanned.map((f) => f.message).join(' ')}`));
       return;
     }
 

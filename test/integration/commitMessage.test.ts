@@ -10,7 +10,7 @@ import { NO_CHANGES } from '../../src/commitMsg/generate';
 const COMMAND = 'claudeReview.generateCommitMessage';
 
 async function testApi(): Promise<any> {
-  const ext = vscode.extensions.getExtension('JEANSZJEANSZ.claude-review')!;
+  const ext = vscode.extensions.getExtension('JEANSZJEANSZ.claude-reviewer')!;
   return (await ext.activate())._test;
 }
 
@@ -206,7 +206,7 @@ suite('generate commit message', () => {
   });
 
   test('claudePath is declared machine-scoped so workspace settings cannot set it', () => {
-    const pkg = vscode.extensions.getExtension('JEANSZJEANSZ.claude-review')!.packageJSON;
+    const pkg = vscode.extensions.getExtension('JEANSZJEANSZ.claude-reviewer')!.packageJSON;
     const props = pkg.contributes.configuration.properties;
     assert.strictEqual(props['claudeReview.commitMessage.claudePath'].scope, 'machine');
     const menu = pkg.contributes.menus['scm/title'].find((m: any) => m.command === COMMAND);

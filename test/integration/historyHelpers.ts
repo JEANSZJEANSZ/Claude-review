@@ -13,7 +13,7 @@ import { retryTransient } from '../../src/shared/retry';
 export const DIR = 'history-it';
 
 export async function testApi(): Promise<any> {
-  const ext = vscode.extensions.getExtension('JEANSZJEANSZ.claude-review')!;
+  const ext = vscode.extensions.getExtension('JEANSZJEANSZ.claude-reviewer')!;
   return (await ext.activate())._test;
 }
 
@@ -52,7 +52,7 @@ export class Claude {
   ) {}
 
   private async hook(event: string, input: object = {}): Promise<void> {
-    const js = path.join(vscode.extensions.getExtension('JEANSZJEANSZ.claude-review')!.extensionPath, 'dist', 'hook.js');
+    const js = path.join(vscode.extensions.getExtension('JEANSZJEANSZ.claude-reviewer')!.extensionPath, 'dist', 'hook.js');
     await new Promise<void>((resolve, reject) => {
       const child = spawn('node', [js, '--claude-review', event], {
         env: { ...process.env, CLAUDE_PROJECT_DIR: this.folder.uri.fsPath },

@@ -12,7 +12,7 @@ export class PositionStatus implements vscode.Disposable {
     private readonly set: StoreSet,
     private readonly view: HunkView,
   ) {
-    this.item.name = 'Claude Review position';
+    this.item.name = 'Claude Reviewer position';
     this.item.command = 'claudeReview.nextHunk';
     this.item.tooltip = 'Next change';
     this.subs = [
