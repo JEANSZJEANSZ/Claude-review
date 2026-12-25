@@ -55,6 +55,16 @@ describe('overview model', () => {
     for (const b of buttons.filter((x) => /data-action="(open|next|prev)"/.test(x))) expect(b).not.toContain('disabled');
   });
 
+  it('wraps long code lines, so that nothing is cut off, and lets an extremely long one scroll', () => {
+    const html = renderOverviewHtml(buildOverviewModel(false, [entry(file('a.ts'))]), 'n', 'c');
+    const txt = html.match(/\.line \.txt \{([^}]*)\}/)?.[1] ?? '';
+    expect(txt).toContain('white-space: pre-wrap');
+    expect(txt).toContain('overflow-wrap: anywhere');
+    expect(txt).toMatch(/max-height: \d+em/);
+    expect(txt).toContain('overflow: auto');
+    expect(txt).not.toContain('hidden');
+  });
+
   it('renders each change as a diff with Undo / Keep pills carrying the hunk id and key hints', () => {
     const base = 'one\ntwo\nthree\n';
     const f = file('a.ts', { hunks: [{ id: 'h-2', baseStart: 1, baseLines: ['two\n'], curStart: 1, curLines: ['<TWO>\n'] }] });

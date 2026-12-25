@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.1
+
+- Fixed: long lines in the Review tab were cut off at the edge. They now wrap, so you see all of the code. An extremely
+  long line, as in a minified file, gets its own scrollbar.
+
 ## 1.0.0
 
 The first stable version. It holds everything that was planned as 0.8.0 and 0.9.0, which were not published.

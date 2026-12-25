@@ -135,7 +135,7 @@ header.top h1 { font-size: 1.05em; font-weight: 600; margin: 0; flex: 1; }
 .line { display: grid; grid-template-columns: 3.2em 3.2em 1.4em 1fr; white-space: pre; }
 .line .no { text-align: right; padding-right: 8px; color: var(--vscode-editorLineNumber-foreground); user-select: none; }
 .line .sign { user-select: none; opacity: .7; }
-.line .txt { overflow: hidden; padding-right: 12px; }
+.line .txt { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 45em; overflow: auto; padding-right: 12px; }
 .line.del { background: var(--vscode-diffEditor-removedLineBackground, rgba(255,0,0,.15)); }
 .line.add { background: var(--vscode-diffEditor-insertedLineBackground, rgba(0,255,0,.12)); }
 .line.del .sign, .line.del .no { color: var(--vscode-gitDecoration-deletedResourceForeground); }
