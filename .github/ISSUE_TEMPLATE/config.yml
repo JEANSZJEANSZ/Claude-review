@@ -1,8 +1,8 @@
 blank_issues_enabled: true
 contact_links:
   - name: Security problem
-    url: https://github.com/JEANSZJEANSZ/claude-review/security/policy
+    url: https://github.com/JEANSZJEANSZ/Claude-reviewer/security/policy
     about: Report it in private, not as an issue.
   - name: Troubleshooting
-    url: https://github.com/JEANSZJEANSZ/claude-review/blob/main/docs/troubleshooting.md
+    url: https://github.com/JEANSZJEANSZ/Claude-reviewer/blob/main/docs/troubleshooting.md
     about: Look here first.

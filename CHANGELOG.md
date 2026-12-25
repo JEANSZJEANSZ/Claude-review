@@ -51,8 +51,8 @@ The first stable version. It holds everything that was planned as 0.8.0 and 0.9.
 - Ada, Gnuplot, Nginx and Racket files are shown without colors, because the license of their grammars does not allow
   them in this package.
 - The package now includes the licenses of the code from other projects that it contains.
-- New guides: [troubleshooting](https://github.com/JEANSZJEANSZ/claude-review/blob/main/docs/troubleshooting.md) and
-  [privacy](https://github.com/JEANSZJEANSZ/claude-review/blob/main/docs/privacy.md).
+- New guides: [troubleshooting](https://github.com/JEANSZJEANSZ/Claude-reviewer/blob/main/docs/troubleshooting.md) and
+  [privacy](https://github.com/JEANSZJEANSZ/Claude-reviewer/blob/main/docs/privacy.md).
 - Fixed: Accept and Reject in the hover did not work for a file with a bracket in its name.
 - Fixed: **Undo restore** did nothing when the end of an earlier prompt was never reported, for example after its terminal
   was closed.

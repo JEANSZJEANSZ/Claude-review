@@ -136,7 +136,7 @@ Do one of the two. The setting is used by commit messages, Edit with Claude, Fix
 
 ## Still stuck
 
-[Open an issue](https://github.com/JEANSZJEANSZ/claude-review/issues/new/choose) and paste the Check Setup report.
+[Open an issue](https://github.com/JEANSZJEANSZ/Claude-reviewer/issues/new/choose) and paste the Check Setup report.
 The report has folder names and the name of your account on this machine, but no paths. Read it before you post it, and remove names you do not want to share.
 
 `hook.log` in the storage folder has more detail, but it contains full paths of your project. Remove them before you

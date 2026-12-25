@@ -34,7 +34,7 @@ You need VS Code 1.90 or newer, [Claude Code](https://claude.com/product/claude-
 
 **No changes show up?** Run **Claude Reviewer: Check Setup**. It says what works on this machine and what is missing.
 On a remote server, the extension must be installed on the server too, through VS Code's Remote - SSH.
-More problems: [troubleshooting](https://github.com/JEANSZJEANSZ/claude-review/blob/main/docs/troubleshooting.md).
+More problems: [troubleshooting](https://github.com/JEANSZJEANSZ/Claude-reviewer/blob/main/docs/troubleshooting.md).
 
 VS Code updates the extension for you.
 
@@ -83,7 +83,7 @@ per project.
 
 - To undo changes, Claude Reviewer keeps copies of changed files, and the first 500 characters of each prompt, in
   `~/.claude-review` on your PC. Copies can include small git-ignored files such as `.env`.
-  [What is stored and sent](https://github.com/JEANSZJEANSZ/claude-review/blob/main/docs/privacy.md).
+  [What is stored and sent](https://github.com/JEANSZJEANSZ/Claude-reviewer/blob/main/docs/privacy.md).
 - Claude Reviewer itself sends your code to Claude only when you use commit messages, Edit with Claude or Fix with Claude, or
   turn on History summaries. Commit messages and summaries leave out files that look like secrets by their name. An edit
   sends what you selected and up to 60 lines around it, from any file.
@@ -98,7 +98,7 @@ per project.
 - Ignored folders such as `node_modules`, and ignored files over 1 MB, are not tracked for shell commands.
 - Before you uninstall, close the Review tabs. Uninstalling removes the hooks and leaves `~/.claude-review`.
 
-How it works, storage and all known limits: [reference](https://github.com/JEANSZJEANSZ/claude-review/blob/main/docs/reference.md).
+How it works, storage and all known limits: [reference](https://github.com/JEANSZJEANSZ/Claude-reviewer/blob/main/docs/reference.md).
 
 ## Development
 
@@ -111,10 +111,10 @@ npm run package    # create claude-reviewer-<version>.vsix
 npm run package:store   # the same for the Marketplace
 ```
 
-Found a bug or have an idea? [Open an issue](https://github.com/JEANSZJEANSZ/claude-review/issues).
-See [CONTRIBUTING](https://github.com/JEANSZJEANSZ/claude-review/blob/main/CONTRIBUTING.md). Security problems: [SECURITY](https://github.com/JEANSZJEANSZ/claude-review/blob/main/SECURITY.md).
+Found a bug or have an idea? [Open an issue](https://github.com/JEANSZJEANSZ/Claude-reviewer/issues).
+See [CONTRIBUTING](https://github.com/JEANSZJEANSZ/Claude-reviewer/blob/main/CONTRIBUTING.md). Security problems: [SECURITY](https://github.com/JEANSZJEANSZ/Claude-reviewer/blob/main/SECURITY.md).
 
 ## License
 
-[MIT](https://github.com/JEANSZJEANSZ/claude-review/blob/main/LICENSE). Licenses of the code from other projects in the package:
-[third-party notices](https://github.com/JEANSZJEANSZ/claude-review/blob/main/THIRD-PARTY-NOTICES.md).
+[MIT](https://github.com/JEANSZJEANSZ/Claude-reviewer/blob/main/LICENSE). Licenses of the code from other projects in the package:
+[third-party notices](https://github.com/JEANSZJEANSZ/Claude-reviewer/blob/main/THIRD-PARTY-NOTICES.md).

@@ -4,7 +4,7 @@
 
 Please do not open a public issue for a security problem.
 
-1. Open the [Security tab](https://github.com/JEANSZJEANSZ/claude-review/security) of this repository.
+1. Open the [Security tab](https://github.com/JEANSZJEANSZ/Claude-reviewer/security) of this repository.
 2. Choose **Report a vulnerability**.
 
 Only the maintainers see the report. If the button is not there, open an issue that only asks for a private way to
