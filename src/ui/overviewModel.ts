@@ -131,19 +131,29 @@ header.top h1 { font-size: 1.05em; font-weight: 600; margin: 0; flex: 1; }
 .counts { opacity: .85; font-variant-numeric: tabular-nums; }
 .plus { color: var(--vscode-gitDecoration-addedResourceForeground); }
 .minus { color: var(--vscode-gitDecoration-deletedResourceForeground); }
-.code { font-family: var(--vscode-editor-font-family); font-size: var(--vscode-editor-font-size); line-height: 1.5; }
-.line { display: grid; grid-template-columns: 3.2em 3.2em 1.4em 1fr; white-space: pre; }
+.code { font-family: var(--vscode-editor-font-family); font-size: var(--vscode-editor-font-size); line-height: 1.5; container-type: inline-size; overflow-x: auto; scrollbar-width: none; }
+.code::-webkit-scrollbar { display: none; }
+.rows { width: max-content; min-width: 100%; }
+/* The scrollbar of .code, at the bottom of the window while the file is longer than the window. */
+.hbar { position: sticky; bottom: 0; z-index: 2; overflow-x: auto; overflow-y: hidden; background: var(--vscode-editor-background); }
+.hbar > div { height: 1px; }
+.line { --row: transparent; background: var(--row); display: grid; grid-template-columns: 3.2em 3.2em 1.4em 1fr; white-space: pre; tab-size: 4; }
+/* These stay in place while the code scrolls sideways, so they must hide the code behind them. */
+.line .no, .line .sign { position: sticky; left: 0; z-index: 1; background: linear-gradient(var(--row), var(--row)), var(--vscode-editor-background); }
+.line .no + .no { left: 3.2em; }
+.line .sign { left: 6.4em; }
 .line .no { text-align: right; padding-right: 8px; color: var(--vscode-editorLineNumber-foreground); user-select: none; }
-.line .sign { user-select: none; opacity: .7; }
-.line .txt { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 45em; overflow: auto; padding-right: 12px; }
-.line.del { background: var(--vscode-diffEditor-removedLineBackground, rgba(255,0,0,.15)); }
-.line.add { background: var(--vscode-diffEditor-insertedLineBackground, rgba(0,255,0,.12)); }
+.line .sign { user-select: none; }
+.line .txt { padding-right: 12px; }
+.line.del { --row: var(--vscode-diffEditor-removedLineBackground, rgba(255,0,0,.15)); }
+.line.add { --row: var(--vscode-diffEditor-insertedLineBackground, rgba(0,255,0,.12)); }
 .line.del .sign, .line.del .no { color: var(--vscode-gitDecoration-deletedResourceForeground); }
 .line.add .sign, .line.add .no { color: var(--vscode-gitDecoration-addedResourceForeground); }
 .gap, .more { padding: 2px 0 2px 7.8em; color: var(--vscode-descriptionForeground); background: var(--vscode-editorGutter-background, transparent); font-style: italic; user-select: none; }
 .more a { color: var(--vscode-textLink-foreground); cursor: pointer; font-style: normal; }
 .hunk { position: relative; scroll-margin: 96px; }
-.hunk.current::before { content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--vscode-focusBorder); z-index: 1; }
+.hunk.current .no:first-child, .hunk.current .end, .hunk.current .more { box-shadow: inset 3px 0 var(--vscode-focusBorder); }
+.end, .gap, .more { position: sticky; left: 0; width: 100cqw; }
 .end { display: flex; justify-content: flex-end; gap: 6px; padding: 4px 12px 6px; }
 button { font-family: inherit; font-size: inherit; cursor: pointer; border: 1px solid transparent; }
 button[disabled] { opacity: .45; cursor: default; }
@@ -339,12 +349,14 @@ window.addEventListener('message', (e) => {
   }
   document.getElementById('top').innerHTML = m.top;
   const focused = historyFocus();
+  const was = sideways();
   document.getElementById('files').innerHTML = m.files;
   document.getElementById('bar').innerHTML = m.bar;
   document.getElementById('bar').hidden = !m.bar;
   restoreOpen();
   focusHistory(focused);
   measureTop();
+  measureWidth(was);
   // After an action from this page, go to the next stop below it (a change, or a file with no changes) and scroll
   // there. On Claude's or other updates, keep the same change current and never scroll.
   if (after) goTo(nextStop(after));
@@ -357,6 +369,28 @@ function probe() {
   const s = document.querySelector('.txt span[class]');
   vscode.postMessage({ type: 'probe', cls: s ? s.className : '', color: s ? getComputedStyle(s).color : '', rules: document.getElementById('hl').sheet.cssRules.length });
 }
+/** How far each file is scrolled sideways, so that a redraw keeps it. */
+function sideways() {
+  return new Map([...document.querySelectorAll('.code')].map((c) => [fileKey(c), c.scrollLeft]));
+}
+const fileKey = (c) => JSON.stringify([c.parentElement.dataset.folder, c.parentElement.dataset.path]);
+/** Show a scrollbar under each file that has a line wider than the page. */
+function measureWidth(was) {
+  document.querySelectorAll('.code').forEach((c) => {
+    const bar = c.nextElementSibling;
+    bar.firstElementChild.style.width = c.scrollWidth + 'px';
+    bar.hidden = c.scrollWidth <= c.clientWidth;
+    if (was) c.scrollLeft = was.get(fileKey(c)) || 0;
+    bar.scrollLeft = c.scrollLeft;
+  });
+}
+document.addEventListener('scroll', (e) => {
+  const c = e.target.classList;
+  if (!c) return;
+  const other = c.contains('code') ? e.target.nextElementSibling : c.contains('hbar') ? e.target.previousElementSibling : null;
+  if (other && other.scrollLeft !== e.target.scrollLeft) other.scrollLeft = e.target.scrollLeft;
+}, true);
+window.addEventListener('resize', () => measureWidth());
 function measureTop() {
   const top = document.getElementById('top');
   if (top) document.documentElement.style.setProperty('--top-h', top.offsetHeight + 'px');
@@ -364,6 +398,7 @@ function measureTop() {
 window.addEventListener('resize', measureTop);
 measureTop();
 restoreOpen();
+measureWidth();
 setCurrent(currentIndex(), false);
 probe();
 // After a reload (the page is rebuilt from its first HTML) the host answers with the current content.
@@ -435,7 +470,7 @@ function renderFile(r: OverviewRow, disabled: boolean, keys: OverviewKeys): stri
     }
     body += chunk;
   }
-  return `<section class="file" ${data}>${head}<div class="code">${body}</div></section>`;
+  return `<section class="file" ${data}>${head}<div class="code"><div class="rows">${body}</div></div><div class="hbar" tabindex="-1" aria-hidden="true" hidden><div></div></div></section>`;
 }
 
 /** One folder's collapsed `Binary files (N)` group: header buttons for the whole group, each row keeps its own. */

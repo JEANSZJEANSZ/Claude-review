@@ -55,14 +55,14 @@ describe('overview model', () => {
     for (const b of buttons.filter((x) => /data-action="(open|next|prev)"/.test(x))) expect(b).not.toContain('disabled');
   });
 
-  it('wraps long code lines, so that nothing is cut off, and lets an extremely long one scroll', () => {
-    const html = renderOverviewHtml(buildOverviewModel(false, [entry(file('a.ts'))]), 'n', 'c');
-    const txt = html.match(/\.line \.txt \{([^}]*)\}/)?.[1] ?? '';
-    expect(txt).toContain('white-space: pre-wrap');
-    expect(txt).toContain('overflow-wrap: anywhere');
-    expect(txt).toMatch(/max-height: \d+em/);
-    expect(txt).toContain('overflow: auto');
-    expect(txt).not.toContain('hidden');
+  it('keeps a long code line on one line and gives the file a sideways scrollbar', () => {
+    const f = file('a.ts', { hunks: [hunk('1', ['x\n'], ['y\n'])] });
+    const html = renderOverviewHtml(buildOverviewModel(false, [{ ...entry(f), baseText: 'x\n' }]), 'n', 'c');
+    const rule = (sel: string) => html.split('\n').find((l) => l.startsWith(sel + ' {')) ?? '';
+    expect(rule('.line')).toContain('white-space: pre;');
+    expect(rule('.line .txt')).not.toMatch(/hidden|wrap/);
+    expect(rule('.code')).toContain('overflow-x: auto');
+    expect(html).toMatch(/<div class="code"><div class="rows">.*<\/div><\/div><div class="hbar"/s);
   });
 
   it('renders each change as a diff with Undo / Keep pills carrying the hunk id and key hints', () => {

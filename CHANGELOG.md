@@ -2,8 +2,8 @@
 
 ## 1.0.1
 
-- Fixed: long lines in the Review tab were cut off at the edge. They now wrap, so you see all of the code. An extremely
-  long line, as in a minified file, gets its own scrollbar.
+- Fixed: long lines in the Review tab were cut off at the edge. Each file now has a sideways scrollbar, also
+  `Shift` + mouse wheel. Line numbers and the Undo and Keep buttons stay in place.
 
 ## 1.0.0
 
