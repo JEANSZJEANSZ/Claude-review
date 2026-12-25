@@ -1,7 +1,21 @@
 {
   "name": "claude-review",
   "displayName": "Claude Review",
-  "description": "Cursor-style batch review of Claude Code edits: review, accept or reject every change Claude makes, per hunk, per file or all at once.",
+  "description": "Review, keep or undo every change that Claude Code makes: one change, one file or everything at once. With History to go back to before any recent prompt. Independent project, not made by Anthropic.",
+  "categories": [
+    "AI",
+    "Other"
+  ],
+  "keywords": [
+    "claude",
+    "claude code",
+    "ai",
+    "code review",
+    "diff",
+    "undo",
+    "checkpoint",
+    "commit message"
+  ],
   "icon": "media/icon.png",
   "version": "1.0.0",
   "publisher": "MarqoChocolate",
@@ -10,6 +24,10 @@
   "repository": {
     "type": "git",
     "url": "https://github.com/JEANSZJEANSZ/Claude-review.git"
+  },
+  "homepage": "https://github.com/JEANSZJEANSZ/Claude-review#readme",
+  "bugs": {
+    "url": "https://github.com/JEANSZJEANSZ/Claude-review/issues"
   },
   "engines": {
     "vscode": "^1.90.0"

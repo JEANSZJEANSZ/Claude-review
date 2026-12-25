@@ -28,18 +28,19 @@ change in one tab. You keep or undo single changes, whole files, or everything a
 You need VS Code 1.90 or newer, [Claude Code](https://claude.com/product/claude-code), and
 [Node.js](https://nodejs.org) on your `PATH`.
 
-1. Download [claude-review-latest.vsix](https://claude-review.pages.dev/claude-review-latest.vsix).
-2. In VS Code, open **Extensions**, click `...` and choose **Install from VSIX...**.
-3. Open your project and run **Claude Review: Enable for this Workspace** from the Command Palette (`Ctrl+Shift+P`).
+1. In VS Code, open **Extensions** (`Ctrl+Shift+X`), search for **Claude Review** by MarqoChocolate and click **Install**.
+2. Open your project and run **Claude Review: Enable for this Workspace** from the Command Palette (`Ctrl+Shift+P`).
    It shows what it adds to `.claude/settings.local.json` and asks before it writes.
 
 **No changes show up?** Run **Claude Review: Check Setup**. It says what works on this machine and what is missing.
 On a remote server, the extension must be installed on the server too, through VS Code's Remote - SSH.
 More problems: [troubleshooting](https://github.com/JEANSZJEANSZ/claude-review/blob/main/docs/troubleshooting.md).
 
-Claude Review checks for updates and tells you when there is a new version. A copy installed from an extension
-store is updated by the store: **Check for Updates** opens its page there, and the `claudeReview.update.*` settings do
-not exist.
+VS Code updates the extension for you.
+
+**Without the Marketplace:** download [claude-review-latest.vsix](https://claude-review.pages.dev/claude-review-latest.vsix),
+then in **Extensions** click `...` and choose **Install from VSIX...**. This copy checks for updates itself and tells you
+when there is a new version.
 
 ## Use it
 
@@ -72,7 +73,7 @@ The file shortcuts work in the diff editor. The arrows above the diff go to the 
 | `claudeReview.storage.pruneDays` | `30` | Delete the stored data of folders not used for this many days. `0` turns it off. |
 | `claudeReview.inlineEdit.model` | `sonnet` | Model for Edit with Claude and Fix with Claude: `haiku`, `sonnet` or `opus`. You can also choose it in the box (`Alt+M`). |
 | `claudeReview.commitMessage.model` | `haiku` | Model for commit messages: `haiku`, `sonnet` or `opus`. |
-| `claudeReview.update.mode` | `notify` | `notify`, `auto` (install without asking) or `off`. |
+| `claudeReview.update.mode` | `notify` | Only in the downloaded copy: `notify`, `auto` (install without asking) or `off`. |
 
 The rest are in VS Code's settings under **Claude Review**. Settings that decide what is tracked, shown, deleted or
 installed count for all your projects: a project's own settings cannot change them. Only the two History limits can be set
@@ -86,7 +87,7 @@ per project.
 - Claude Review itself sends your code to Claude only when you use commit messages, Edit with Claude or Fix with Claude, or
   turn on History summaries. Commit messages and summaries leave out files that look like secrets by their name. An edit
   sends what you selected and up to 60 lines around it, from any file.
-- Checking for updates downloads a small file from `claude-review.pages.dev`.
+- Only the downloaded copy checks for updates itself: it reads a small file from `claude-review.pages.dev`.
 - **Claude Review: Clean Up Storage** shows and deletes what is stored.
 - Data saved by older versions keeps working. If you go back to an older version, data saved by the newer one is left as
   it is, and you are asked to update.
@@ -107,6 +108,7 @@ npm run build      # bundle src/ into dist/
 npm test           # unit tests
 npm run test:int   # tests in a real VS Code window
 npm run package    # create claude-review-<version>.vsix
+npm run package:store   # the same for the Marketplace
 ```
 
 Found a bug or have an idea? [Open an issue](https://github.com/JEANSZJEANSZ/claude-review/issues).

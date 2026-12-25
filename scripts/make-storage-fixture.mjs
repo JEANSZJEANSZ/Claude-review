@@ -14,7 +14,7 @@ import { build } from 'esbuild';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const out = path.join(repo, 'test', 'fixtures', 'storage');
-const VERSIONS = { '0.4.1': '54a8de1', '0.5.0': '9f9546b', '0.6.0': 'b004426', '0.7.1': 'd367f6c', '0.8.0': '8d0495b' };
+const VERSIONS = { '0.4.1': 'db23d03', '0.5.0': '25e25b7', '0.6.0': 'ef01a65', '0.7.1': 'e3affb6', '0.8.0': '9af344b' };
 
 const bytes = (text) => Buffer.from(text, 'utf8');
 const BOM = '\ufeff';
