@@ -38,7 +38,9 @@ export function waitForOldCopy(ctx: vscode.ExtensionContext, out: vscode.OutputC
  * folder is gone the script is done, and the hooks it removed are written again. If that takes longer, the next window does it.
  */
 export function restoreAfterOldCopy(ctx: vscode.ExtensionContext, out: vscode.OutputChannel, turnEnd: () => Promise<boolean>, written: () => void): void {
-  if (remembered(ctx).length === 0) return;
+  // Also when the old copy was removed before this one was installed: its script has not run while its folder is there.
+  const due = oldCopyOnDisk(ctx.extensionPath);
+  if (!due && remembered(ctx).length === 0) return;
   const until = Date.now() + POLL_FOR_MS;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let disposed = false;
@@ -56,7 +58,14 @@ export function restoreAfterOldCopy(ctx: vscode.ExtensionContext, out: vscode.Ou
       out.appendLine(`putting hooks back failed: ${e instanceof Error ? e.message : String(e)}`);
     }
   };
-  void look();
+  void (async () => {
+    try {
+      if (due) await ctx.globalState.update(OLD_COPY_KEY, projectsToRemember(remembered(ctx)));
+    } catch (e) {
+      out.appendLine(`remembering the projects failed: ${e instanceof Error ? e.message : String(e)}`);
+    }
+    await look();
+  })();
   ctx.subscriptions.push({
     dispose: () => {
       disposed = true;

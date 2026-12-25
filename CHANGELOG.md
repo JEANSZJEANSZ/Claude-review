@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.2
+
+- Fixed: if you uninstalled the old Claude Review and reloaded the window before you installed Claude Reviewer, the next
+  start of VS Code turned Claude Reviewer off in your projects. It now turns itself on again there. If VS Code was closed
+  in between, run **Claude Reviewer: Enable for this Workspace** once in each project.
+
 ## 1.0.1
 
 - The extension is now called **Claude Reviewer**, because another extension in the Marketplace has the old name. Its ID is
